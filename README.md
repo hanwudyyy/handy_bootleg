@@ -85,8 +85,11 @@ bootleg sync show.mp4 recorder.wav
 # 先看偏移、置信度和将要执行的命令，不生成文件
 bootleg sync show.mp4 recorder.wav --dry-run
 
-# 长时间录像：修正时钟漂移，并保留原声为第二音轨
-bootleg sync show.mp4 recorder.wav --fix-drift --keep-original
+# 保留原声为第二音轨
+bootleg sync show.mp4 recorder.wav --keep-original
+
+# 换声音格式；降编码的参数与 export 相同，见下文
+bootleg sync show.mp4 recorder.wav --audio-depth 24
 
 # 对齐的同时只导出一段
 bootleg sync show.mp4 recorder.wav --start 00:03:10 --end 01:45:00 -o final.mkv
@@ -99,6 +102,9 @@ bootleg cut show.mp4 --start 00:03:10 --end 01:45:00
 ```
 
 时间可写成 `90`、`01:30` 或 `00:01:30.5`，一律以原视频为准。已有的输出文件默认不覆盖，加 `-y` 覆盖。
+
+**声音格式**：32 bit float 的录音默认仍输出 32 bit float，超过 0 dB 的部分完整保留；其他录音用 FLAC / ALAC 无损保存。
+想要更小的文件，用 `--audio-codec lossless`（24 bit，超过 0 dB 会削顶，会有提示）或 `--audio-bitrate 256`。
 
 **偏移的正负**：正值 = 录音比视频晚开始（开头补静音）；负值 = 录音先开始（裁掉录音开头）。
 
@@ -216,10 +222,10 @@ bootleg export show.toml -o show.m4a --audio-bitrate 320                      # 
 
 ## 没有视频
 
-`new` 省略 `--video` 即可，其余命令相同：
+`new` 只列出录音即可，其余命令相同：
 
 ```bash
-bootleg new live.toml --mic1 1a.wav 1b.wav --mic2 2.wav
+bootleg new live.toml 1a.wav 1b.wav 2.wav
 bootleg export live.toml -o live.wav                      # 只要声音
 
 bootleg picture live.toml --image poster.jpg              # 从开头起显示，默认是黑场
@@ -237,27 +243,28 @@ bootleg export live.toml -o live.mp4                      # 配上画面做成�
 
 | 容器 | 外部录音编码 | 说明 |
 |---|---|---|
-| `.mkv`（默认） | FLAC；32-bit 录音用 PCM | 兼容几乎所有编码 |
-| `.mov` | ALAC；32-bit 录音用 PCM | 适合 QuickTime、ProRes |
+| `.mkv`（默认） | FLAC | 兼容几乎所有编码 |
+| `.mov` | ALAC | 适合 QuickTime、ProRes |
 | `.mp4` | ALAC | 不支持 ProRes 等编码 |
-| `.wav` | 24 bit PCM | 只有声音，仅限工程导出；超过 4 GB 时自动用 RF64 |
-| `.m4a` | AAC | 只有声音，仅限工程导出 |
+| `.wav` | 24 bit PCM | 只有声音；超过 4 GB 时自动用 RF64 |
+| `.m4a` | AAC | 只有声音 |
 
-降编码时，音轨改用所选的 AAC 或 PCM。
+选了 AAC 或 PCM 时改用所选的；`sync` 遇到 32 bit float 录音时默认用 32 bit float PCM。
+成片的声音总是双声道：单声道录音放到左右两边，多于两个声道的混成双声道。
 
 ## 需要知道的事
 
 - **裁剪起点会退到前一个关键帧**（降编码时不会），可能比指定时间早几秒，日志会显示实际起点。
 - **置信度低时会停止**，不生成文件。可用 `--offset` 手动指定，或加 `--force` 继续。
-- **漂移**总会检测，累计超过 20 ms 时提示加 `--fix-drift`。修正需要重采样外部录音。
+- **漂移**总会检测并修正，全程累计不到 1 毫秒时不处理。修正需要重采样录音。`sync --fix-drift` 仍可写，但不再需要。
 - 录音没有覆盖到的视频段落会补静音。
-- 每次处理一个视频和一个录音。相机自动分段的文件需要逐段 `sync`。
+- `sync` 每次处理一个视频和一个录音；相机自动分段的文件请用 `new` 建工程，或用界面。
 
 ## 代码结构
 
 - `bootleg/cli.py`：命令行入口
 - `bootleg/tui.py`：全屏界面，用 [Textual](https://github.com/Textualize/textual) 实现
-- `bootleg/pipeline.py`：命令行和界面共用的流程：导出工程、sync、cut
+- `bootleg/pipeline.py`：命令行和界面共用的流程：导出、摘要、cut；sync 是一个用完就丢的工程
 - `bootleg/project.py`：多段素材工程，`show.toml` 的读写与全部文件的统一对齐
 - `bootleg/render.py`：工程的导出与预览
 - `bootleg/compress.py`：降编码的设置、码率换算和编码器
