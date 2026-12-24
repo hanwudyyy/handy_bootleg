@@ -9,10 +9,12 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import ffmpeg, levels, mp4
-from .ffmpeg import BootlegError
+from .compress import SPEED, Sound, Video, hardware
+from .ffmpeg import BootlegError, frame_rate, rotation
 from .pipeline import SEEK_MARGIN
-from .project import GAP, ORIGINALS, TRACK_NAMES, Level, look, rotation
+from .project import GAP, ORIGINALS, TRACK_NAMES, Level, look
 
+SOUND_ONLY = (".wav", ".m4a")
 FILL_SECONDS = 10  # 空档画面只编码这么长，更长的空档重复使用
 FILL_ENCODERS = {
     "h264": ["libx264", "-preset", "veryfast", "-bf", "0"],
@@ -31,20 +33,20 @@ CONVERT_ENCODERS = {  # 转换真实画面，画质优先
 
 
 def export(project, output, audio="mic1", attach=(), mix=None, fill=False, start=None, end=None,
-           dry_run=False, overwrite=False, log=print, run=ffmpeg.run):
+           video=None, sound=None, dry_run=False, overwrite=False, log=print, run=ffmpeg.run):
     """audio 为音轨名（original、mic1 等，见 project.TRACKS）或 mix；mix 是 {音轨: dB}；fill 用原声补录音空档。
 
-    输出 .wav 时只要声音；没有视频时画面用工程里设置的黑场或图片。
+    输出 .wav、.m4a 时只要声音；没有视频时画面用工程里设置的黑场或图片。
+    video、sound 是降编码的设置（compress.Video、compress.Sound 的各项），不给就原样复制画面、无损保存声音。
     """
     project.check()
     output = Path(output)
-    sound_only = output.suffix.lower() == ".wav"
+    sound_only = output.suffix.lower() in SOUND_ONLY
+    video, sound = _compression(project, output, attach, video, sound)
     mix = _check_audio(project, audio, attach, mix)
-    codec = _source(project).video["codec_name"]
-    if sound_only:
-        if attach:
-            raise BootlegError("wav 只能放一条音轨，不能附带其他音轨")
-    else:
+    target = video.media(_source(project)) if video else _source(project)
+    codec = target.video["codec_name"]
+    if not sound_only:
         ffmpeg.check_container(output, codec, [])
     if any(ffmpeg.same_file(output, c.file)
            for c in project.files):
@@ -62,9 +64,13 @@ def export(project, output, audio="mic1", attach=(), mix=None, fill=False, start
         inputs, filters, maps, fills, listing = [], [], [], [], ""
         base, trimmed = start or 0.0, False
         if not sound_only:
-            entries, fills, begin, trimmed = (_video_entries if project.videos else _picture_entries)(
-                project, base, stop, Path(tmp), dry_run, log, run, output.suffix.lower())
-            listing = _concat_list(entries, stop, project.reference.file.resolve() if project.videos else None)
+            if video:
+                entries, begin = _compress(project, video, target, base, stop, Path(tmp), dry_run, log, run), base
+            else:
+                entries, fills, begin, trimmed = (_video_entries if project.videos else _picture_entries)(
+                    project, base, stop, Path(tmp), dry_run, log, run, output.suffix.lower())
+            listing = _concat_list(entries, stop, project.reference.file.resolve()
+                                   if project.videos and not video else None)
             list_path = Path(tmp, "list.ffconcat")
             list_path.write_text(listing, encoding="utf-8")
             # 从关键帧前一点开始，避免取整误差跳过该关键帧
@@ -82,17 +88,21 @@ def export(project, output, audio="mic1", attach=(), mix=None, fill=False, start
         for n, track in enumerate(tracks):
             if track == "mix":
                 _mix(project, mix, base, stop, fill, inputs, filters, f"out{n}", log)
-                sixteen = False
+                rate, sixteen = _mix_rate(project, mix), False
             else:
                 rate = int(project.clips(track)[0].media.audio[0]["sample_rate"])
                 _track(project, track, base, stop, rate, fill, inputs, filters, f"out{n}")
                 sixteen = _is_sixteen_bit(project, track, rate, fill)
                 _warn_overload(project, track, log)
-            maps += ["-map", f"[out{n}]", f"-c:a:{n}"]
+            if sound:
+                filters.append(f"[out{n}]{sound.filter(rate)}[small{n}]")
+            maps += ["-map", f"[{'small' if sound else 'out'}{n}]", f"-c:a:{n}"]
             if sound_only:
-                maps += ["pcm_s24le", "-rf64", "auto"]  # 超过 4 GB 时自动换用 RF64
+                maps += sound.encoder(n) if sound else ["pcm_s24le"]
+                if output.suffix.lower() == ".wav":
+                    maps += ["-rf64", "auto"]  # 超过 4 GB 时自动换用 RF64
                 break
-            maps += (["flac", f"-sample_fmt:a:{n}", "s16" if sixteen else "s32"]
+            maps += (sound.encoder(n) if sound else ["flac", f"-sample_fmt:a:{n}", "s16" if sixteen else "s32"]
                      if output.suffix.lower() == ".mkv"
                      else ["alac", f"-sample_fmt:a:{n}", "s16p" if sixteen else "s32p"])
             maps += [f"-metadata:s:a:{n}", f"title={TRACK_NAMES.get(track, '混音')}",
@@ -146,18 +156,18 @@ def preview(project, **options):
         subprocess.run(render_preview(project, tmp, **options))
 
 
-def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, start=None, end=None):
+def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, start=None, end=None,
+             video=None, sound=None):
     """导出前的摘要：[(项目, 内容)]。需要先测量过电平。"""
     project.check()
     mix = _check_audio(project, audio, attach, mix)
     start, stop = start or 0.0, min(end or project.end, project.end)
     if start >= stop:
         raise BootlegError(f"时间范围无效：起点必须早于终点，且在总长 {project.end:.3f} 秒以内")
-    sound_only = Path(output).suffix.lower() == ".wav"
-    if sound_only and attach:
-        raise BootlegError("wav 只能放一条音轨，不能附带其他音轨")
-    stream = _source(project).video
-    count, size, converted, lanes = 0, 0.0, [], {}
+    sound_only = Path(output).suffix.lower() in SOUND_ONLY
+    video, sound = _compression(project, Path(output), attach, video, sound)
+    stream = (video.media(_source(project)) if video else _source(project)).video
+    count, size, converted, lanes, work = 0, 0.0, [], {}, 0.0
     for scene in () if sound_only else project.scenes():
         clip, used = scene.clip, min(stop, scene.end) - max(start, scene.start)
         if used > 0:
@@ -165,13 +175,16 @@ def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, sta
             lanes[scene.video] = lanes.get(scene.video, 0.0) + used
             if clip in project.converted:
                 converted.append(used)
-            sound = sum(int(s.get("bit_rate", 0)) for s in clip.media.audio) / 8
-            size += max(0.0, clip.file.stat().st_size / clip.media.duration - sound) * used
+            # 实测用时：读原片约占三分之一，编码成片约占三分之二
+            work += sum(n * s["width"] * s["height"] * frame_rate(s) / 3
+                        for n, s in ((1, clip.media.video), (2, stream))) * used
+            own = sum(int(s.get("bit_rate", 0)) for s in clip.media.audio) / 8
+            size += max(0.0, clip.file.stat().st_size / clip.media.duration - own) * used
     gaps = [(min(b, stop) - max(a, start), p) for a, b, p in project.visuals() if a < stop and b > start]
     pictures = {"图片" if p else "黑场" for _, p in gaps}
     shape = f"{stream['codec_name']} {stream['width']}x{stream['height']}"
     if sound_only:
-        scene = [("输出", "只要声音，wav 24 bit")]
+        scene = [("输出", f"只要声音，{Path(output).suffix.lower()[1:]}{'' if sound else ' 24 bit'}")]
     elif not project.videos:
         images = len({p for _, p in gaps if p})
         scene = [("画面", "、".join(x for x in (f"{images} 张图片" if images else "",
@@ -180,14 +193,19 @@ def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, sta
         pictures = {"停在上一帧"}
     if project.videos and not sound_only:
         scene = [("画面", f"{count} 段，{shape}，" + (
+                     f"约 {video.mbps(stream):g} Mbps，全部重新编码" if video else
                      f"{len(converted)} 段规格不同需转换（{clock(sum(converted))}），其余不重编码"
                      if converted else "不重编码")),
                  ("空档", f"{len(gaps)} 个，共 {clock(sum(g for g, _ in gaps))}，{'、'.join(sorted(pictures))}"
                   if gaps else "无")]
         if len(project.lanes) > 1:
             scene.insert(1, ("来源", "，".join(f"视频{n} {clock(t)}" for n, t in sorted(lanes.items()))))
+        if video and hardware():
+            scene.insert(1, ("用时", f"大约 {clock(work / SPEED)}，视电脑而定"))
     sources = lambda track: list(mix) if track == "mix" else [track]
-    peaks = []
+    peaks, rates, before = [], [], size  # before 是不降编码时的大小
+    if video:
+        size = video.mbps(stream) * 1e6 / 8 * (stop - start)
     for track in (audio, *attach):
         if track == "mix":
             peak = _mix_peak(project, mix, lambda text: None)
@@ -197,7 +215,9 @@ def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, sta
         peaks.append(f"{TRACK_NAMES.get(track, '混音')} {levels.signed(peak)} dB"
                      f"{'（会削顶）' if peak > 0.05 else ''}")
         rate = int(project.clips(sources(track)[0])[0].media.audio[0]["sample_rate"])
-        size += rate * 2 * 3 * (stop - start)  # 双声道 24 bit 未压缩时的大小
+        rates.append(rate)
+        before += rate * 2 * 3 * (stop - start)  # 双声道 24 bit 未压缩时的大小
+        size += (sound.bits(rate) / 8 if sound else rate * 2 * 3) * (stop - start)
     silent = [f"{TRACK_NAMES[t]} {clock(missing)}" for t in sources(audio) if (missing := sum(
         b - a for a, b, _, clip in _pieces(project, t, start, stop, False) if clip is None)) >= 0.5]
     free = shutil.disk_usage(output.parent).free if output.parent.is_dir() else None
@@ -206,10 +226,12 @@ def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, sta
         *scene,
         ("音轨", "、".join(TRACK_NAMES.get(t, "混音") + ("（主）" if t == audio and attach else "")
                          for t in (audio, *attach))),
+        *([("编码", sound.describe(rates[0]))] if sound else []),
         ("峰值", "，".join(peaks)),
         ("无录音", ("，".join(silent) + ("，用原声补上" if fill and audio not in ORIGINALS else "，静音"))
          if silent else "无"),
-        ("大小", f"约 {_size(size)}" + (f"，磁盘剩余 {_size(free)}" if free is not None else "")
+        ("大小", f"约 {_size(size)}"
+         + (f"（不降编码约 {_size(before)}{'，不会变小' if size >= before else ''}）" if video or sound else "") + (f"，磁盘剩余 {_size(free)}" if free is not None else "")
          + ("（空间不够）" if free is not None and free < size else "")),
     ]
 
@@ -239,7 +261,54 @@ def _check_audio(project, audio, attach, mix):
     return mix
 
 
+def _compression(project, output, attach, video, sound):
+    """检查降编码的设置与输出格式是否相配，返回 (Video 或 None, Sound 或 None)。"""
+    ext = output.suffix.lower()
+    video, sound = Video(**video) if video else None, Sound(**sound) if sound else None
+    if ext in SOUND_ONLY:
+        if attach:
+            raise BootlegError(f"{ext[1:]} 只能放一条音轨，不能附带其他音轨")
+        if ext == ".m4a":
+            sound = sound or Sound()
+        if sound and (sound.codec == "aac") != (ext == ".m4a"):
+            raise BootlegError("只要声音时，AAC 请保存为 .m4a，PCM 请保存为 .wav")
+        return None, sound
+    if video and not project.videos:
+        raise BootlegError("没有视频时，画面是生成的，本来就很小，不需要降编码")
+    return video, sound
+
+
 # ---- 视频 ----
+
+
+def _compress(project, video, target, start, stop, tmp, dry_run, log, run):
+    """降编码：把 [start, stop) 的每一段画面、空档都编码成 target 的规格，返回 entries。"""
+    parts = [(max(s.start, start), min(s.end, stop), s.clip, None) for s in project.scenes()]
+    parts += [(max(a, start), min(b, stop), None, picture) for a, b, picture in project.visuals()]
+    parts = sorted((p for p in parts if p[1] - p[0] > 0.001), key=lambda p: p[0])
+    encoder, fps, entries = video.encoder(target.video), frame_rate(target.video), []
+    log(f"降编码  画面 {target.video['codec_name']} {target.video['width']}x{target.video['height']}，"
+        f"约 {video.mbps(target.video):g} Mbps")
+    for n, (a, b, clip, picture) in enumerate(parts, 1):
+        step, path = f"压缩 {n}/{len(parts)}", tmp / f"part{n}.mp4"
+        if clip:
+            if not dry_run:
+                _convert(clip, target, a - clip.zero, b - a, path, run, encoder, f"{step} {clip.file.name}")
+            entries.append((a, path))
+            continue
+        if picture and not picture.is_file():
+            raise BootlegError(f"找不到空档图片：{picture}")
+        log(f"空档    {clock(a)} 起（{b - a:.1f} 秒）：{picture.name if picture else '黑场'}")
+        frames, size = max(1, round((b - a) * fps)), round(FILL_SECONDS * fps)
+        for offset in range(0, frames, size):
+            count = min(size, frames - offset)
+            path = tmp / f"part{n}-{count}.mp4"
+            if not dry_run and not path.exists():
+                _encode_fill(target, picture, count, path, run, f"{step} 空档", encoder=encoder)
+            entries.append((a + offset / fps, path))
+    if not entries:
+        raise BootlegError("这个时间范围里没有画面")
+    return entries
 
 
 def _video_entries(project, start, stop, tmp, dry_run, log, run, suffix):
@@ -375,7 +444,7 @@ def _extract(clip, stream, start, end, output, run):
          *_timescale(stream, output), "-y", str(output)], output, end - start, f"取出 {clip.file.name}")
 
 
-def _convert(clip, media, start, duration, output, run):
+def _convert(clip, media, start, duration, output, run, encoder=None, step=None):
     """把一段视频的 [start, start + duration)（文件内时间）转换成 media 的规格。"""
     fps = frame_rate(media.video)
     here, there = (s.get("color_transfer") for s in (clip.media.video, media.video))
@@ -384,13 +453,14 @@ def _convert(clip, media, start, duration, output, run):
         color = f":out_transfer={there or 'bt709'}:out_primaries={media.video.get('color_primaries', 'bt709')}"
     # TS 等文件跳转可能落在后面的关键帧，所以从前一个关键帧之前开始解码，再裁到准确的起点
     lead = start - max(0.0, ffmpeg.keyframe_before(clip.media, start) - 1)
-    source = [*(["-ss", f"{start - lead:.6f}"] if start > lead else []), "-i", str(clip.file)]
+    source = [*(["-hwaccel", "videotoolbox"] if encoder and hardware() else []),
+              *(["-ss", f"{start - lead:.6f}"] if start > lead else []), "-i", str(clip.file)]
     chain = (f"trim=start={max(0.0, lead - 0.001):.6f},setpts=PTS-{lead:.6f}/TB,"
              f"fps={media.video['avg_frame_rate']}:start_time=0,scale=iw*sar:ih,setsar=1,")
     cmd = _encoder(media, source, chain, output,
-                   CONVERT_ENCODERS[media.video["codec_name"]], 2, color)
+                   encoder or CONVERT_ENCODERS[media.video["codec_name"]], 2, color)
     run([*cmd, "-map", "0:V:0", "-frames:v", str(max(1, round(duration * fps))), "-y", str(output)],
-        output, duration, f"转换 {clip.file.name}")
+        output, duration, step or f"转换 {clip.file.name}")
 
 
 def _source(project):
@@ -512,7 +582,7 @@ def _gap_entries(project, number, start, end, tmp, dry_run, log, run):
     return entries, description
 
 
-def _encode_fill(media, picture, frames, output, run, step, keyframe=2):
+def _encode_fill(media, picture, frames, output, run, step, keyframe=2, encoder=None):
     """编码一段与原片规格相同的黑场或图片，每 keyframe 秒一个关键帧。"""
     s, repeat = media.video, ""
     if picture:
@@ -524,7 +594,7 @@ def _encode_fill(media, picture, frames, output, run, step, keyframe=2):
     else:
         source = ["-f", "lavfi", "-i", f"color=black:s={s['width']}x{s['height']}:r={s['avg_frame_rate']}"]
         chain = None
-    cmd = _encoder(media, source, chain, output, FILL_ENCODERS[s["codec_name"]], keyframe,
+    cmd = _encoder(media, source, chain, output, encoder or FILL_ENCODERS[s["codec_name"]], keyframe,
                    after=repeat)
     run([*cmd, "-frames:v", str(frames), "-y", str(output)], output, frames / frame_rate(s), step)
 
@@ -570,11 +640,6 @@ def _timescale(stream, output):
     if output.suffix.lower() not in (".mp4", ".mov", ".m4v"):
         return []
     return ["-video_track_timescale", stream["time_base"].split("/")[1]]
-
-
-def frame_rate(stream):
-    num, den = map(int, stream["avg_frame_rate"].split("/"))
-    return num / den
 
 
 # ---- 音频 ----
@@ -675,8 +740,12 @@ def _track(project, track, start, stop, rate, fill, inputs, filters, label, mixi
     filters.append(f"{''.join(names)}concat=n={len(names)}:v=0:a=1[{label}]")
 
 
+def _mix_rate(project, mix):
+    return int(project.clips(next(iter(mix)))[0].media.audio[0]["sample_rate"])
+
+
 def _mix(project, mix, start, stop, fill, inputs, filters, label, log):
-    rate = int(project.clips(next(iter(mix)))[0].media.audio[0]["sample_rate"])
+    rate = _mix_rate(project, mix)
     names = []
     for track, gain in mix.items():
         name = f"{label}{track}"

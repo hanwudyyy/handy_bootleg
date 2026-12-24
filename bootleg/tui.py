@@ -31,6 +31,7 @@ from textual.widgets import (
 
 from . import ffmpeg, findings, levels, pipeline, project, render, wave
 from .cli import format_time, parse_time
+from .compress import DEPTHS, HEIGHTS, KBPS, RATES, SAMPLE_RATES, Sound, Video
 from .levels import clip_spots
 from .ffmpeg import BootlegError
 from .project import (
@@ -40,6 +41,8 @@ from .project import (
 PAGES = ("文件", "时间线", "电平", "导出")
 FILES, TIMELINE, LEVELS, EXPORT = range(4)
 FORMATS = ("mkv", "mp4", "mov")
+VIDEO_CODECS = ("", "h265", "h264")  # 与导出页的选项对应，空为不降编码
+SOUND_CODECS = ("", "aac", "pcm")
 SOUNDS = (*TRACKS, "mix")
 SIZE_NAMES = {"1920x1080": "1080p", "3840x2160": "4K", "photo": "照片原尺寸"}
 IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".heif",
@@ -407,13 +410,13 @@ def signed_time(seconds):
     return ("-" if round(seconds, 3) < 0 else "") + format_time(abs(seconds))
 
 
-def number(text):
+def number(text, example="dB 数，如 -3"):
     try:
         value = float(text or 0)
     except ValueError:
         value = math.nan
     if not math.isfinite(value):
-        raise BootlegError(f"无效数值 {text!r}，请填 dB 数，如 -3")
+        raise BootlegError(f"无效数值 {text!r}，请填 {example}")
     return value
 
 
@@ -485,6 +488,7 @@ class BootlegApp(App):
     #options .row > Label { width: 9; margin: 0; }
     #status { width: 1fr; padding: 0 1; }
     .hint { width: auto; text-style: dim; padding: 0 1; }
+    #videosection, #soundsection { height: auto; }
     #keys { width: 1fr; content-align: right middle; }
     ModalScreen { align: center middle; }
     .dialog { width: 70; max-width: 95%; height: auto; border: heavy ansi_default; padding: 1 2; }
@@ -521,6 +525,7 @@ class BootlegApp(App):
         self.cursor_time = 0.0
         self.shown = {}  # 各输入框里程序填入或已生效的文字
         self.default_output = None
+        self.compression = {}  # 降编码最近一次的选择，选回“原样”再打开时还在
         self.messages = []
         self.cancel = threading.Event()
         self.busy = self.quitting = False
@@ -637,6 +642,46 @@ class BootlegApp(App):
                                 for _ in range(3):
                                     yield Radio("")
                         yield Static(id="sizehint", classes="hint")
+                        with Vertical(id="videosection"):
+                            with Horizontal(classes="row"):
+                                yield Label("视频编码")
+                                with RadioSet(id="vcodec"):
+                                    for name in ("原样", "H.265", "H.264"):
+                                        yield Radio(name)
+                            with Horizontal(classes="row", id="vraterow"):
+                                yield Label("  码率")
+                                with RadioSet(id="vrate"):
+                                    for name in ("高", "中", "低", "自填"):
+                                        yield Radio(name)
+                                yield Field(id="mbps", classes="short")
+                                yield Label("Mbps")
+                            with Horizontal(classes="row", id="vheightrow"):
+                                yield Label("  分辨率")
+                                with RadioSet(id="vheight"):
+                                    for name in ("原样", "4K", "1080p", "720p"):
+                                        yield Radio(name)
+                        with Vertical(id="soundsection"):
+                            with Horizontal(classes="row"):
+                                yield Label("音频编码")
+                                with RadioSet(id="acodec"):
+                                    for name in ("无损", "AAC", "PCM"):
+                                        yield Radio(name)
+                            with Horizontal(classes="row", id="akbpsrow"):
+                                yield Label("  码率")
+                                with RadioSet(id="akbps"):
+                                    for kbps in KBPS:
+                                        yield Radio(str(kbps))
+                                yield Label("kbps")
+                            with Horizontal(classes="row", id="adepthrow"):
+                                yield Label("  位深")
+                                with RadioSet(id="adepth"):
+                                    for depth in DEPTHS:
+                                        yield Radio(f"{depth} bit")
+                            with Horizontal(classes="row", id="araterow"):
+                                yield Label("  采样率")
+                                with RadioSet(id="arate"):
+                                    for _ in range(4):
+                                        yield Radio("")
                         with Horizontal(classes="row", id="formatrow"):
                             yield Label("格式")
                             with RadioSet(id="format"):
@@ -940,7 +985,7 @@ class BootlegApp(App):
         """只有一段视频、没有录音也没调过电平：声音画面都能原样复制。"""
         p = self.project
         return (len(p.videos) == 1 and not p.mics and all(p.levels[t] == Level() for t in ORIGINALS)
-                and self.format != "wav")
+                and self.format != "wav" and not p.export.video and not p.export.sound)
 
     def show_export(self):
         tracks = self.project.tracks
@@ -952,6 +997,7 @@ class BootlegApp(App):
             self.press("kind", int(self.format != "wav"))
             self.press("format", FORMATS.index(self.format if self.format in FORMATS else self.video_format))
         self.show_sizes()
+        self.show_compression()
         self.query_one("#formatrow").display = self.format != "wav"
         self.fold("audio", len(available))
         self.fold("attaches", len(tracks))
@@ -964,7 +1010,7 @@ class BootlegApp(App):
         self.query_one("#fillrow").display = any(t in ORIGINALS for t in tracks) and any(t in MICS for t in tracks)
         # 换了素材就更新默认文件名；用户自己改过的不动
         default = str(pipeline.default_output(
-            self.first_file, "_cut" if self.cut_only else "_synced", "." + self.format))
+            self.first_file, "_cut" if self.cut_only else "_synced", "." + self.extension))
         if self.query_one("#output").value in ("", self.default_output):
             self.fill("output", default)
         self.default_output = default
@@ -975,6 +1021,65 @@ class BootlegApp(App):
         widget = self.query_one(f"#{id}")
         widget.set_class(count > 5, "many")
         widget.parent.set_class(count > 5, "-double")
+
+    def show_compression(self):
+        """降编码的两个板块：只列出能降的选项。"""
+        p = self.project
+        for id, chosen, defaults in (("video", p.export.video, Video()), ("sound", p.export.sound, Sound())):
+            if chosen or id not in self.compression:
+                self.compression[id] = {**vars(defaults), **chosen}
+        video, sound = Video(**self.compression["video"]), Sound(**self.compression["sound"])
+        self.query_one("#videosection").display = bool(p.videos and p.tracks) and self.format != "wav"
+        self.query_one("#soundsection").display = bool(p.tracks)
+        if not p.tracks:
+            return
+        self.query_one("#vraterow").display = bool(p.export.video)
+        self.query_one("#akbpsrow").display = bool(p.export.sound) and sound.codec == "aac"
+        self.query_one("#adepthrow").display = bool(p.export.sound) and sound.codec == "pcm"
+        heights = [0]
+        with self.quiet():
+            if p.videos:
+                source = render._source(p)
+                full = Video(video.codec).media(source).video
+                heights += [h for h in HEIGHTS if h < min(full["width"], full["height"])]
+                self.press("vcodec", VIDEO_CODECS.index(video.codec) if p.export.video else 0)
+                self.press("vrate", [*RATES, video.rate].index(video.rate))
+                self.fill("mbps", f"{video.mbps(video.media(source).video):g}")
+                for height, radio in zip((0, *HEIGHTS), self.query_one("#vheight").query(Radio)):
+                    radio.display, radio.disabled = height in heights, height not in heights
+                self.press("vheight", (0, *HEIGHTS).index(video.height if video.height in heights else 0))
+            self.press("acodec", SOUND_CODECS.index(sound.codec) if p.export.sound else 0)
+            self.press("akbps", KBPS.index(sound.kbps))
+            self.press("adepth", DEPTHS.index(sound.depth))
+            track = self.sound if self.sound != "mix" else next((t for t in MICS if t in p.tracks), "original")
+            source = int(p.clips(track)[0].media.audio[0]["sample_rate"])
+            top = Sound(sound.codec).sample_rate(source)
+            self.rates = [top, *(r for r in SAMPLE_RATES if r < top)]
+            for i, radio in enumerate(self.query_one("#arate").query(Radio)):
+                radio.display = i < len(self.rates)
+                radio.disabled = not radio.display
+                if radio.display:
+                    radio.label = f"{self.rates[i] / 1000:g} kHz"
+            self.press("arate", self.rates.index(sound.sample_rate(source)))
+        self.query_one("#vheightrow").display = bool(p.export.video) and len(heights) > 1
+        self.query_one("#araterow").display = bool(p.export.sound) and len(self.rates) > 1
+
+    def compress(self, kind, **changes):
+        """改降编码的设置；codec 为空表示不降。"""
+        new = {}
+        if changes.get("codec") != "":
+            new = {**self.compression[kind], **changes}
+            {"video": Video, "sound": Sound}[kind](**new)  # 检查内容
+        setattr(self.project.export, kind, new)
+        self.save()
+        self.rename_output()
+        self.show_export()
+
+    def rename_output(self):
+        """用户自己起的名字只换扩展名；默认的名字由 show_export 更新。"""
+        output = self.query_one("#output").value.strip()
+        if output not in ("", self.default_output):
+            self.fill("output", str(Path(output).with_suffix("." + self.extension)))
 
     def show_sizes(self):
         """成片尺寸：默认的在最前；素材规格超过三种时只列总时长最长的，但选中的总会列出。"""
@@ -1006,8 +1111,13 @@ class BootlegApp(App):
 
     @property
     def format(self):
-        """导出文件的扩展名；wav 表示只要声音。"""
+        """导出格式；wav 表示只要声音。"""
         return self.project.export.format or ("mkv" if self.project.videos else "wav")
+
+    @property
+    def extension(self):
+        aac = self.project.export.sound.get("codec") == "aac"
+        return "m4a" if self.format == "wav" and aac else self.format
 
     @property
     def first_file(self):
@@ -1045,7 +1155,8 @@ class BootlegApp(App):
             attach=[t for t in TRACKS if self.query_one(f"#attach-{t}").value],
             mix={t: number(text[f"mix-{t}"]) for t in TRACKS if text[f"mix-{t}"]},
             fill=self.query_one("#fill").pressed_index == 1,
-            start=text["start"], end=text["end"], format=self.project.export.format)
+            start=text["start"], end=text["end"], format=self.project.export.format,
+            video=self.project.export.video, sound=self.project.export.sound)
         if new != self.project.export:
             self.project.export = new
             self.save()
@@ -1078,7 +1189,9 @@ class BootlegApp(App):
             [t for t in tracks if t != self.sound and self.query_one(f"#attach-{t}").value],
             fill=self.query_one("#fill").pressed_index == 1,
             start=parse_time(value["start"]) if value["start"] else None,
-            end=parse_time(value["end"]) if value["end"] else None)
+            end=parse_time(value["end"]) if value["end"] else None,
+            **{k: v for k, v in (("video", self.project.videos and self.format != "wav" and self.project.export.video),
+                                 ("sound", self.project.export.sound)) if v})
 
     # ---- 光标与缩放 ----
 
@@ -1330,10 +1443,17 @@ class BootlegApp(App):
                 if not paths:
                     raise BootlegError(f"找不到图片：{text}")
                 self.set_picture(paths[0])
+            elif id == "mbps":
+                self.compress("video", rate=number(text, "Mbps 数，如 8"))
             else:
                 self.shown[id] = text
-                if id == "output" and (ext := Path(text).suffix.lower()[1:]) in (*FORMATS, "wav"):
-                    self.project.export.format = ext
+                if id == "output" and (ext := Path(text).suffix.lower()[1:]) in (*FORMATS, "wav", "m4a"):
+                    export = self.project.export
+                    export.format = "wav" if ext == "m4a" else ext
+                    if ext == "m4a":
+                        export.sound = {**self.compression["sound"], "codec": "aac"}
+                    elif ext == "wav" and export.sound.get("codec") == "aac":
+                        export.sound = {}
                     self.save()
                     self.show_export()
                 self.show_choices()
@@ -1429,10 +1549,27 @@ class BootlegApp(App):
             self.project.export.format = (
                 FORMATS[index] if id == "format" else self.video_format if index else "wav")
             self.save()
-            output = self.query_one("#output").value.strip()
-            if output not in ("", self.default_output):  # 用户自己起的名字只换扩展名
-                self.fill("output", str(Path(output).with_suffix("." + self.format)))
+            self.rename_output()
             self.show_export()
+        elif id in ("vcodec", "vrate", "vheight", "acodec", "akbps", "adepth", "arate"):
+            if not self.ready:
+                return
+            if id == "vcodec":
+                self.compress("video", codec=VIDEO_CODECS[index])
+            elif id == "vrate" and index == len(RATES):
+                self.query_one("#mbps").focus()
+            elif id == "vrate":
+                self.compress("video", rate=[*RATES][index])
+            elif id == "vheight":
+                self.compress("video", height=(0, *HEIGHTS)[index])
+            elif id == "acodec":
+                self.compress("sound", codec=SOUND_CODECS[index])
+            elif id == "akbps":
+                self.compress("sound", kbps=KBPS[index])
+            elif id == "adepth":
+                self.compress("sound", depth=DEPTHS[index])
+            else:
+                self.compress("sound", rate=self.rates[index] if index else 0)
         elif self.ready:
             if id == "audio":
                 self.project.export.audio = SOUNDS[index]

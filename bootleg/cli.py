@@ -6,7 +6,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import ffmpeg, findings, levels, pipeline, project, render, wave
+from . import compress, ffmpeg, findings, levels, pipeline, project, render, wave
 
 
 def parse_time(text):
@@ -163,13 +163,52 @@ def _add_project_commands(commands):
     preview.add_argument("--duration", type=parse_time, default=30.0, metavar="TIME", help="默认 30 秒")
 
     export = commands.add_parser("export", parents=[audio], help="工程：导出成片")
-    export.add_argument("-o", "--output", required=True, help="输出路径（.mkv / .mp4 / .mov；.wav 只要声音）")
+    export.add_argument("-o", "--output", required=True, help="输出路径（.mkv / .mp4 / .mov；.wav、.m4a 只要声音）")
     export.add_argument("--attach", nargs="+", choices=project.TRACKS, default=[],
                         help="附带的其他音轨，可在播放器里切换")
     export.add_argument("--start", type=parse_time, metavar="TIME", help="起始时间，以时间线为准")
     export.add_argument("--end", type=parse_time, metavar="TIME", help="结束时间，以时间线为准")
     export.add_argument("--dry-run", action="store_true", help="只打印 ffmpeg 命令")
     export.add_argument("-y", "--overwrite", action="store_true", help="覆盖已有输出文件")
+    small = export.add_argument_group("视频降编码（不加这些参数时原样复制）")
+    small.add_argument("--video-codec", choices=compress.NAMES, help="默认 h265")
+    small.add_argument("--video-bitrate", type=_bitrate, metavar="RATE",
+                       help="high、mid（默认）、low，按画面大小换算；或 Mbps 数，如 12")
+    small.add_argument("--video-height", type=int, choices=compress.HEIGHTS, help="缩小到 4K、1080p 或 720p")
+    small = export.add_argument_group("音频降编码（不加这些参数时无损）")
+    small.add_argument("--audio-codec", choices=("aac", "pcm"))
+    small.add_argument("--audio-bitrate", type=int, choices=compress.KBPS, help="AAC 的 kbps，默认 256")
+    small.add_argument("--audio-depth", type=int, choices=compress.DEPTHS, help="PCM 的位深，默认 24")
+    small.add_argument("--audio-rate", type=int, choices=compress.SAMPLE_RATES, help="采样率，只降不升")
+
+
+def _bitrate(text):
+    if text in compress.RATES:
+        return text
+    try:
+        return float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"无效码率 {text!r}，请用 high、mid、low 或 Mbps 数") from None
+
+
+def _compression(args):
+    """取出 export 的降编码参数，换成 render.export 的 video 和 sound；没给编码时从其他参数推断。"""
+    take = lambda **names: {k: v for k, name in names.items() if (v := args.pop(name)) is not None}
+    video = take(codec="video_codec", rate="video_bitrate", height="video_height")
+    sound = take(codec="audio_codec", kbps="audio_bitrate", depth="audio_depth", rate="audio_rate")
+    if "kbps" in sound and ("depth" in sound or sound.get("codec") == "pcm"):
+        raise ffmpeg.BootlegError("--audio-bitrate 只用于 AAC，PCM 请用 --audio-depth")
+    if sound.get("codec") == "aac" and "depth" in sound:
+        raise ffmpeg.BootlegError("--audio-depth 只用于 PCM，AAC 请用 --audio-bitrate")
+    if sound and "codec" not in sound:
+        aac = "kbps" in sound or args["output"].lower().endswith(".m4a")
+        if not aac and "depth" not in sound and not args["output"].lower().endswith(".wav"):
+            raise ffmpeg.BootlegError("--audio-rate 需要与 --audio-codec 一起使用")
+        sound["codec"] = "aac" if aac else "pcm"
+    if video:
+        args["video"] = {"codec": "h265", **video}
+    if sound:
+        args["sound"] = sound
 
 
 def print_project(p):
@@ -305,6 +344,8 @@ def run_project_command(command, args):
         if size not in (None, "auto", *p.sizes):
             raise ffmpeg.BootlegError(f"没有这种尺寸：{size}（可选 auto、{'、'.join(p.sizes)}）")
         p.size = size or p.size
+        if command == "export":
+            _compression(args)
         (render.preview if command == "preview" else render.export)(p, **args)
 
 

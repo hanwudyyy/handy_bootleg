@@ -20,7 +20,8 @@ from pathlib import Path
 import numpy as np
 
 from . import align, ffmpeg
-from .ffmpeg import BootlegError
+from .compress import Sound, Video
+from .ffmpeg import BootlegError, rotation
 
 VIDEOS = ("video", "video2", "video3", "video4")  # 各路视频在工程里的名字
 MICS = ("mic1", "mic2", "mic3", "mic4")
@@ -86,10 +87,6 @@ class Clip:
 
     def to_timeline(self, time):
         return self.zero + time / (1 - self.drift)
-
-
-def rotation(stream):
-    return next((int(d["rotation"]) for d in stream.get("side_data_list", ()) if "rotation" in d), 0) % 360
 
 
 def look(clip):
@@ -164,6 +161,8 @@ class Export:
     start: str = ""
     end: str = ""
     format: str = ""  # 空表示没有特意选过；wav 表示只要声音
+    video: dict = field(default_factory=dict)  # 降编码，compress.Video 的各项；空表示原样复制
+    sound: dict = field(default_factory=dict)  # 降编码，compress.Sound 的各项；空表示无损
 
 
 @dataclass
@@ -483,6 +482,7 @@ def load(path):
                 or (set(export.attach) | set(export.mix)) - set(TRACKS)
                 or not isinstance(export.start, str) or not isinstance(export.end, str)):
             raise ValueError("[export] 的内容无效")
+        Video(**export.video), Sound(**export.sound)  # 检查内容
         pictures = [Picture(float(x["start"]), str(x.get("image", "black")))
                     for x in data.get("picture", [])] or [Picture()]
         cuts = sorted((Cut(float(x["start"]), x["video"]) for x in data.get("cut", [])), key=lambda c: c.start)

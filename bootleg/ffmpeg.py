@@ -54,6 +54,15 @@ class Media:
         return [s for s in self.streams if s["codec_type"] == "audio"]
 
 
+def rotation(stream):
+    return next((int(d["rotation"]) for d in stream.get("side_data_list", ()) if "rotation" in d), 0) % 360
+
+
+def frame_rate(stream):
+    num, den = map(int, stream["avg_frame_rate"].split("/"))
+    return num / den
+
+
 def check_tools():
     missing = [t for t in ("ffmpeg", "ffprobe") if not shutil.which(t)]
     if missing:
