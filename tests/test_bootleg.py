@@ -7,8 +7,9 @@ import pytest
 from scipy.io import wavfile
 from scipy.signal import butter, correlate, sosfilt, sosfiltfilt
 
-from bootleg import align, cli, ffmpeg, pipeline
+from bootleg import align, cli, ffmpeg, pipeline, render
 from bootleg.ffmpeg import BootlegError
+from bootleg.project import Clip, Project
 
 SR = 48000
 LEAD = 7.3456  # 录音比视频早开始的秒数
@@ -59,6 +60,21 @@ def media(tmp_path_factory):
     return d
 
 
+def sound_packets(path, track=0):
+    """每个声音包的内容哈希；复制过去的声音应当与原片一样。"""
+    out = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-map", f"0:a:{track}", "-c", "copy",
+                          "-bsf:a", "aac_adtstoasc",
+                          "-f", "framemd5", "-"], check=True, capture_output=True, text=True).stdout
+    return [line.split(",")[5].strip() for line in out.splitlines() if line[0] != "#"]
+
+
+def between_tracks_ms(out, at):
+    """原声与外部录音在成片 at 秒处相差多少。"""
+    a, b = (decode(out, track).astype(float) for track in (1, 0))
+    piece = b[round(at * SR):][: 4 * SR]
+    return (correlate(a[round((at - 0.5) * SR):][: 5 * SR], piece, "valid").argmax() / SR - 0.5) * 1000
+
+
 def packets(path):
     """每个视频包的内容哈希（统一转成 Annex B，排除容器差异）。"""
     out = subprocess.run(
@@ -96,6 +112,10 @@ def test_sync_is_lossless_and_aligned(media, tmp_path, name, keep):
     assert packets(out) == packets(media / name)
     assert abs(sync_error_ms(out, media / "rec.wav", 0)) <= 1
     assert len(ffmpeg.probe(out).audio) == (2 if keep else 1)
+    if keep:
+        kept, original = sound_packets(out, 1), sound_packets(media / name)
+        assert kept == original[-len(kept):] and len(original) - len(kept) <= 1  # 第一帧画面之前的那一包可以不要
+        assert abs(between_tracks_ms(out, 5)) <= 1 and abs(between_tracks_ms(out, 30)) <= 1
 
 
 @pytest.mark.parametrize("name", ["cam.mp4", "cam.mkv", "cam.ts"])
@@ -108,6 +128,10 @@ def test_sync_with_cut_stays_aligned(media, tmp_path, name):
     assert result == source[200 : 200 + len(result)]
     assert abs(len(result) / 25 - 22) < 0.2
     assert abs(sync_error_ms(out, media / "rec.wav", 200)) <= 1
+    kept, original = sound_packets(out, 1), sound_packets(media / name)
+    first = original.index(kept[0])
+    assert kept == original[first:first + len(kept)] and abs(len(kept) * 1024 / SR - len(result) / 25) < 0.1
+    assert abs(between_tracks_ms(out, 5)) <= 1.5 and abs(between_tracks_ms(out, 15)) <= 1.5  # mkv 的时间只精确到毫秒
 
 
 @pytest.mark.parametrize("name", ["cam.mp4", "cam.mkv", "cam.ts"])
@@ -222,6 +246,29 @@ def test_float_recording(media, tmp_path, capsys):
                              check=True, capture_output=True).stdout
         assert peak is None or abs(abs(np.frombuffer(raw, np.float32)).max() - peak) < 0.01
     assert cli.main([*args, "-o", str(tmp_path / "e.mkv"), "--audio-depth", "24", "--audio-codec", "aac"]) == 1
+
+
+def test_when_the_original_is_copied(media, tmp_path):
+    """选了 AAC、16/24 bit PCM，调过电平，或视频不止一段时，附带的原声不能直接复制。"""
+    p = Project(tmp_path / "p.toml", [Clip(media / "cam.mp4", 0.0)], [Clip(media / "rec.wav", 0.0)], [])
+    out = tmp_path / "o.mkv"
+
+    def second(**options):
+        text = dict(render.describe(p, out, attach=["original"], end=8, **options))["音轨"]
+        render.export(p, out, attach=["original"], end=8, overwrite=True, log=lambda text: None, **options)
+        codec = ffmpeg.probe(out).audio[1]["codec_name"]
+        assert ("原样复制" in text) == (codec == "aac")
+        return codec
+
+    assert second() == "aac"
+    assert second(sound={"codec": "pcm", "depth": 32}) == "aac"
+    assert second(video={"codec": "h264"}) == "aac"  # 画面重新编码时，声音照样复制
+    assert second(sound={"codec": "pcm", "depth": 24}) == "pcm_s24le"
+    p.levels["original"].gain = -3
+    assert second() == "flac"
+    p.levels["original"].gain = 0.0
+    p.video.append(Clip(media / "cam.mkv", 45.0))
+    assert second() == "flac"
 
 
 def test_same_as_a_project(media, tmp_path):

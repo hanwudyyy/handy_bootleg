@@ -72,7 +72,8 @@ def frame_times(path):
 
 def stereo(path, track=0):
     raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-map", f"0:a:{track}",
-                          "-ar", str(SR), "-c:a", "pcm_f32le", "-f", "f32le", "-"],
+                          "-af", f"aresample={SR}:async=1:first_pts=0",  # 音轨晚开始时补上空白，与播放时一样
+                          "-ac", "2", "-c:a", "pcm_f32le", "-f", "f32le", "-"],
                          check=True, capture_output=True).stdout
     return np.frombuffer(raw, np.float32).reshape(-1, 2)
 

@@ -79,6 +79,17 @@ def export(project, output, audio="mic1", attach=(), mix=None, fill=False, start
             maps = ["-map", "0:V:0", "-c:v", "copy"]
         tracks = [audio, *attach]
         for n, track in enumerate(tracks):
+            title = [f"-metadata:s:a:{n}", f"title={TRACK_NAMES.get(track, '混音')}",
+                     f"-disposition:a:{n}", "0" if n else "default"]
+            if n and (clip := _copied(project, track, output, sound)):
+                number, seek = inputs.count("-i"), clip.to_file(base)
+                if "mpegts" in clip.media.format and (late := ffmpeg.audio_start(clip.media) - seek) > 0:
+                    inputs += ["-itsoffset", f"{late:.6f}"]  # 只取声音时，ffmpeg 会把 0 秒改到声音的起点
+                inputs += ["-ss", f"{seek:.6f}", "-i", str(clip.file)]
+                maps += ["-map", f"{number}:a:0", f"-c:a:{n}", "copy", *title]
+                if start:
+                    maps += [f"-copypriorss:a:{n}", "0"]  # 丢弃起点之前的包；从头导出时开头那个包要留着
+                continue
             if track == "mix":
                 _mix(project, mix, base, stop, fill, inputs, filters, f"out{n}", log)
                 rate, sixteen = _mix_rate(project, mix), False
@@ -99,8 +110,7 @@ def export(project, output, audio="mic1", attach=(), mix=None, fill=False, start
             maps += (sound.encoder(n) if sound else ["flac", f"-sample_fmt:a:{n}", "s16" if sixteen else "s32"]
                      if output.suffix.lower() == ".mkv"
                      else ["alac", f"-sample_fmt:a:{n}", "s16p" if sixteen else "s32p"])
-            maps += [f"-metadata:s:a:{n}", f"title={TRACK_NAMES.get(track, '混音')}",
-                     f"-disposition:a:{n}", "0" if n else "default"]
+            maps += title
         cmd += [*inputs, "-filter_complex", ";".join(filters), *maps]
         # H.265 的空档画面与原片解码参数不同：MKV 让每个关键帧自带参数，MP4/MOV 事后补登说明
         hevc_fill = codec == "hevc" and fills
@@ -205,16 +215,23 @@ def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, sta
     peaks, rates, before = [], [], size  # before 是不降编码时的大小
     if video:
         size = video.mbps(stream) * 1e6 / 8 * (stop - start)
-    for track in (audio, *attach):
+    names = []
+    for n, track in enumerate((audio, *attach)):
+        copied = _copied(project, track, Path(output), sound) if n else None
+        names.append(TRACK_NAMES.get(track, "混音") + ("（主）" if attach and not n else "（原样复制）" if copied else ""))
         if track == "mix":
             peak = _mix_peak(project, mix, lambda text: None)
             peak = min(peak, levels.TARGET_PEAK) if peak > 0 else peak
         else:
             peak = levels.peak_after(project, track)
         peaks.append(f"{TRACK_NAMES.get(track, '混音')} {levels.signed(peak)} dB"
-                     f"{'' if peak <= 0.05 else '（超过 0 dB，float 会保留）' if sound and sound.float else '（会削顶）'}")
+                     f"{'' if peak <= 0.05 or copied else '（超过 0 dB，float 会保留）' if sound and sound.float else '（会削顶）'}")
         rate = int(project.clips(sources(track)[0])[0].media.audio[0]["sample_rate"])
         rates.append(rate)
+        if copied:
+            same = int(copied.media.audio[0].get("bit_rate", 0)) / 8 * (stop - start)
+            before, size = before + same, size + same
+            continue
         before += rate * 2 * 3 * (stop - start)  # 双声道 24 bit 未压缩时的大小
         size += (sound.bits(rate) / 8 if sound else rate * 2 * 3) * (stop - start)
     silent = [f"{TRACK_NAMES[t]} {clock(missing)}" for t in sources(audio) if (missing := sum(
@@ -223,8 +240,7 @@ def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, sta
     return [
         ("总长", clock(stop - start)),
         *scene,
-        ("音轨", "、".join(TRACK_NAMES.get(t, "混音") + ("（主）" if t == audio and attach else "")
-                         for t in (audio, *attach))),
+        ("音轨", "、".join(names)),
         *([("编码", sound.describe(rates[0]))] if sound else []),
         ("峰值", "，".join(peaks)),
         ("无录音", ("，".join(silent) + ("，用原声补上" if fill and audio not in ORIGINALS else "，静音"))
@@ -773,6 +789,17 @@ def _mix_peak(project, mix, log):
     total = sum(levels.envelope(project, t, 0.0, project.end, count, log)[0] * 10 ** (g / 20)
                 for t, g in mix.items())
     return levels.db(float(total.max()))
+
+
+def _copied(project, track, output, sound):
+    """附带的原声能原样复制时，返回它的文件：只有一段视频，没调过电平，也没有选 AAC 或 16、24 bit PCM。"""
+    clips = project.clips(track)
+    if (track in ORIGINALS and len(project.videos) == 1 and project.levels[track] == Level()
+            and (not sound or sound.float)):
+        allowed = ffmpeg.AUDIO_CODECS[output.suffix.lower()]
+        if not allowed or clips[0].media.audio[0]["codec_name"] in allowed:
+            return clips[0]
+    return None
 
 
 def _is_sixteen_bit(project, track, rate, fill):
