@@ -726,7 +726,7 @@ def locate(project, log=print, on_progress=lambda fraction: None):
     edges = [e for e in edges if e[0] in placed]
     if edges:
         clock = set(range(n))
-        u, v = _solve(clips, clock, edges)
+        u, v = solve(clips, clock, edges)
         if len(videos) > 1:
             # 先用大致的位置分出各路视频。每台相机的时钟快慢不同，只能以主视频为准
             trial = [copy.copy(c) for c in videos]
@@ -739,10 +739,10 @@ def locate(project, log=print, on_progress=lambda fraction: None):
             rest = {i for i, t in enumerate(trial) if not any(t is x for x in main)}
             if main and rest & placed:
                 clock -= rest
-                u, v = _solve(clips, clock, edges)
+                u, v = solve(clips, clock, edges)
         links = _seamless(clips, n, placed, u, v)
         if links:
-            u, v = _solve(clips, clock, edges, links)
+            u, v = solve(clips, clock, edges, links)
             for i, j in links:
                 log(f"衔接    {clips[i].file.name} → {clips[j].file.name}：连续录音，无缝衔接")
         frame = [v[i] + clips[i].frames[0] for i in range(n) if i in placed] or [v[i] for i in placed]
@@ -956,7 +956,7 @@ def _seamless(clips, videos, placed, u, v):
             and abs(u[i] * clips[i].media.duration + v[i] - v[j]) < SEAMLESS]
 
 
-def _solve(clips, clock, edges, links=()):
+def solve(clips, clock, edges, links=()):
     """clock 是时间以它们为准的文件；links 里的文件视为同一段录音：漂移相同，首尾精确相接。"""
     count = len(clips)
     length = [c.media.duration for c in clips]  # 所在整段连续录音的总长

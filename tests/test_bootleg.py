@@ -121,9 +121,9 @@ def test_external_audio_is_bit_exact(media, tmp_path):
     out = pipeline.sync(media / "cam.mp4", media / "rec.wav", tmp_path / "o.mkv", offset_ms=-1000)
     raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-map", "0:a:0",
                           "-f", "s16le", "-"], check=True, capture_output=True).stdout
-    got = np.frombuffer(raw, np.int16)
     _, source = wavfile.read(media / "rec.wav")
-    assert np.array_equal(got, source[SR : SR + len(got)])
+    for got in np.frombuffer(raw, np.int16).reshape(-1, 2).T:  # 单声道录音放到左右两边
+        assert np.array_equal(got, source[SR : SR + len(got)])
 
 
 def test_positive_offset_pads_silence(media, tmp_path):
@@ -131,11 +131,11 @@ def test_positive_offset_pads_silence(media, tmp_path):
     assert ffmpeg.probe(out).audio[0]["codec_name"] == "alac"
     raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-map", "0:a:0",
                           "-f", "s16le", "-"], check=True, capture_output=True).stdout
-    got = np.frombuffer(raw, np.int16)
     _, source = wavfile.read(media / "rec.wav")
     pad = int(1.5 * SR)
-    assert not got[:pad].any()
-    assert np.array_equal(got[pad : pad + SR], source[:SR])
+    for got in np.frombuffer(raw, np.int16).reshape(-1, 2).T:
+        assert not got[:pad].any()
+        assert np.array_equal(got[pad : pad + SR], source[:SR])
 
 
 def test_drift_corrected(tmp_path):
@@ -143,7 +143,7 @@ def test_drift_corrected(tmp_path):
     write_wav(tmp_path / "rec.wav", source)
     make_video(tmp_path / "cam.mp4", camera_sound(source, 300, LEAD, ppm=200))
     out = pipeline.sync(tmp_path / "cam.mp4", tmp_path / "rec.wav", tmp_path / "o.mkv",
-                        fix_drift=True, keep_original=True)
+                        keep_original=True)
     result = align.align(decode(out, 1, align.RATE), decode(out, 0, align.RATE))
     assert abs(result.offset_at(0)) < 0.001
     assert abs(result.offset_at(300)) < 0.001
@@ -202,6 +202,46 @@ def test_dry_run_and_overwrite(media, tmp_path, capsys):
     assert out.read_text() == "keep"
 
 
+def test_float_recording(media, tmp_path, capsys):
+    """float 录音超过 0 dB 的部分默认完整保留；也可以自己选格式。"""
+    _, source = wavfile.read(media / "rec.wav")
+    loud = source / 32768 * 4
+    wavfile.write(tmp_path / "loud.wav", SR, loud.astype(np.float32))
+    top = abs(loud[round(LEAD * SR):][:40 * SR]).max()  # 只算视频拍到的部分
+    args = ["sync", str(media / "cam.mp4"), str(tmp_path / "loud.wav"), "-y"]
+    for name, extra, codec, peak in (("a.mkv", [], "pcm_f32le", top), ("a.mp4", [], "pcm_f32le", top),
+                                     ("b.mkv", ["--audio-codec", "lossless"], "flac", 1),
+                                     ("c.mov", ["--audio-depth", "24"], "pcm_s24le", 1),
+                                     ("d.mp4", ["--audio-codec", "aac"], "aac", None)):
+        capsys.readouterr()
+        assert cli.main([*args, "-o", str(tmp_path / name), *extra]) == 0
+        assert ("会削顶" in capsys.readouterr().out) == (codec != "pcm_f32le")
+        assert ffmpeg.probe(tmp_path / name).audio[0]["codec_name"] == codec
+        assert abs(sync_error_ms(tmp_path / name, media / "rec.wav", 0)) <= 1
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(tmp_path / name), "-map", "0:a:0", "-f", "f32le", "-"],
+                             check=True, capture_output=True).stdout
+        assert peak is None or abs(abs(np.frombuffer(raw, np.float32)).max() - peak) < 0.01
+    assert cli.main([*args, "-o", str(tmp_path / "e.mkv"), "--audio-depth", "24", "--audio-codec", "aac"]) == 1
+
+
+def test_same_as_a_project(media, tmp_path):
+    """sync 与建工程再导出，得到同样的画面和声音。"""
+    a = pipeline.sync(media / "cam.mp4", media / "rec.wav", tmp_path / "a.mkv", start=9.5, end=30)
+    toml = str(tmp_path / "p.toml")
+    assert cli.main(["new", toml, str(media / "cam.mp4"), str(media / "rec.wav")]) == 0
+    assert cli.main(["export", toml, "-o", str(tmp_path / "b.mkv"), "--start", "9.5", "--end", "30"]) == 0
+    assert packets(a) == packets(tmp_path / "b.mkv") and np.array_equal(decode(a), decode(tmp_path / "b.mkv"))
+
+
+def test_range_errors(media, tmp_path):
+    args = media / "cam.mp4", media / "rec.wav", tmp_path / "o.mkv"
+    with pytest.raises(BootlegError, match="时间范围无效"):
+        pipeline.sync(*args, offset_ms=0, start=50)
+    with pytest.raises(BootlegError, match="没有重叠"):
+        pipeline.sync(*args, offset_ms=35000, end=20)
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_container_checks():
     from pathlib import Path
     ffmpeg.check_container(Path("a.mkv"), "prores", ["pcm_s24le"])
@@ -233,7 +273,7 @@ def test_long_recording_keeps_time(tmp_path):
     x[at:at + 48] = 20000
     write_wav(tmp_path / "long.wav", x / 32768)
     raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(tmp_path / "long.wav"), "-af",
-                          ffmpeg.audio_filter(rate, 0, seconds, 1 + ppm * 1e-6), "-f", "f32le", "-ac", "1", "-"],
+                          ffmpeg.audio_filter(rate, seconds, 1 + ppm * 1e-6), "-f", "f32le", "-ac", "1", "-"],
                          check=True, capture_output=True).stdout
     got = np.abs(np.frombuffer(raw, np.float32)).argmax()
     assert abs(got - (at + 24) / (1 + ppm * 1e-6)) < 48  # 1 毫秒

@@ -741,7 +741,7 @@ def _track(project, track, start, stop, rate, fill, inputs, filters, label, mixi
             steps.append(f"pan=stereo|c0={left:.9f}*c0|c1={right:.9f}*c1")
         if int(stream["sample_rate"]) != rate:
             steps.append(f"aresample={rate}")
-        steps.append(ffmpeg.audio_filter(rate, 0, samples / rate, 1 - clip.drift))
+        steps.append(ffmpeg.audio_filter(rate, samples / rate, 1 - clip.drift))
         pads = "".join(f"[{number + i}:a:0]" for i in range(len(clips)))
         filters.append(f"{pads}{','.join(steps)}[{name}]")
     filters.append(f"{''.join(names)}concat=n={len(names)}:v=0:a=1[{label}]")

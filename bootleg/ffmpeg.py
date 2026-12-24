@@ -252,30 +252,13 @@ def check_container(output, video_codec, audio_codecs):
             raise BootlegError(f"{ext} 不适合封装 {codec} 音轨，请改用 .mkv 输出")
 
 
-def audio_encoder(ext, stream, resampled):
-    """为外部录音选择无损编码参数。"""
-    codec, fmt = stream["codec_name"], stream["sample_fmt"]
-    if codec.startswith(("pcm_f", "pcm_s32")) and ext != ".mp4":
-        return ["-c:a:0", "pcm_f32le" if codec.startswith("pcm_f") else "pcm_s32le"]
-    # 只有 16 bit 源且未重采样时用 16 bit，其余用 24 bit
-    bits16 = fmt.startswith("s16") and not resampled
-    if ext == ".mkv":
-        return ["-c:a:0", "flac", "-sample_fmt:a:0", "s16" if bits16 else "s32"]
-    return ["-c:a:0", "alac", "-sample_fmt:a:0", "s16p" if bits16 else "s32p"]
-
-
-def audio_filter(rate, delay, duration, speed=1.0):
-    """把外部录音放到输出时间轴上：变速 → 延迟或裁头 → 补静音或裁尾到 duration。"""
+def audio_filter(rate, duration, speed=1.0):
+    """变速，再补静音或裁尾到 duration。"""
     steps = []
     if speed != 1.0:
         a, b = _speed_ratio(speed)
         steps += ["aformat=sample_fmts=dblp", f"asetrate={a}", f"aresample={b}",
                   f"asetrate={rate}"]
-    samples = round(delay * rate)
-    if samples > 0:
-        steps.append(f"adelay={samples}S:all=1")
-    elif samples < 0:
-        steps += [f"atrim=start_sample={-samples}", "asetpts=PTS-STARTPTS"]
     steps += ["apad", f"atrim=end_sample={round(duration * rate)}"]
     return ",".join(steps)
 

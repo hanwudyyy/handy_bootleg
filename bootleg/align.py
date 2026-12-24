@@ -32,7 +32,6 @@ FINE_WINDOWS = 20
 FINE_SECONDS = 20
 FINE_MARGIN = 2.0  # 秒；在粗略偏移前后各搜索这么远
 FINE_TOLERANCE = 0.003  # 秒；与拟合直线相差在此以内算一致
-DRIFT_WARNING = 0.02  # 秒；全程累计漂移超过这个值就建议修正
 PARALLEL_FROM = 600  # 秒；素材总长不到这么多就不必并行，启动进程也要时间
 WORKERS = 4  # 再多也不会更快
 MAX_DRIFT = 500e-6  # 超过 500 ppm 不可能是正常的时钟漂移
@@ -65,18 +64,6 @@ class Alignment:
     def offset(self):
         """不修正漂移时的最佳固定偏移：取重叠区间中点，让首尾误差最小。"""
         return self.offset_at((self.start + self.end) / 2)
-
-    @property
-    def total_drift(self):
-        return self.drift * (self.end - self.start)
-
-    @property
-    def drift_ppm(self):
-        return round(self.drift * 1e6, 1) + 0.0  # 加 0.0 避免显示成 -0.0
-
-    @property
-    def drift_matters(self):
-        return abs(self.total_drift) > DRIFT_WARNING
 
     @property
     def confidence(self):

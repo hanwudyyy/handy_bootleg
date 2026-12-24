@@ -63,12 +63,12 @@ def build_parser():
     cut = commands.add_parser("cut", parents=[output], help="按关键帧无损裁剪")
     cut.add_argument("video")
 
-    sync = commands.add_parser("sync", parents=[output], help="对齐外部录音并无损合并")
+    sync = commands.add_parser("sync", parents=[output, _encoding()], help="对齐外部录音并合并，默认无损")
     sync.add_argument("video")
     sync.add_argument("audio")
     sync.add_argument("--offset", type=float, metavar="MS", dest="offset_ms",
                       help="手动指定偏移（毫秒）；正值 = 录音比视频晚开始")
-    sync.add_argument("--fix-drift", action="store_true", help="修正时钟漂移")
+    sync.add_argument("--fix-drift", action="store_true", help="漂移现在总会修正，保留这个参数只为兼容以前的命令")
     sync.add_argument("--keep-original", action="store_true", help="保留原声为第二音轨")
     sync.add_argument("--force", action="store_true", help="置信度低时仍然继续")
     _add_project_commands(commands)
@@ -169,7 +169,7 @@ def _add_project_commands(commands):
     preview.add_argument("--at", type=parse_time, default=0.0, metavar="TIME", help="从哪里开始")
     preview.add_argument("--duration", type=parse_time, default=30.0, metavar="TIME", help="默认 30 秒")
 
-    export = commands.add_parser("export", parents=[audio], help="工程：导出成片",
+    export = commands.add_parser("export", parents=[audio, _encoding()], help="工程：导出成片",
                                  description="没写的参数用工程里保存的设置（在界面的导出页调整）；写了的只管这一次。")
     export.add_argument("-o", "--output", help="输出路径，默认在第一个素材旁边（.mkv / .mp4 / .mov；.wav、.m4a 只要声音）")
     export.add_argument("--attach", nargs="+", choices=[*project.TRACKS, "none"],
@@ -178,16 +178,22 @@ def _add_project_commands(commands):
     export.add_argument("--end", type=parse_time, metavar="TIME", help="结束时间，以时间线为准")
     export.add_argument("--dry-run", action="store_true", help="只打印 ffmpeg 命令")
     export.add_argument("-y", "--overwrite", action="store_true", help="覆盖已有输出文件")
-    small = export.add_argument_group("视频降编码")
+
+
+def _encoding():
+    """sync 和 export 共用的降编码参数。"""
+    parser = argparse.ArgumentParser(add_help=False)
+    small = parser.add_argument_group("视频降编码")
     small.add_argument("--video-codec", choices=[*compress.NAMES, "copy"], help="copy 为原样复制")
     small.add_argument("--video-bitrate", type=_bitrate, metavar="RATE",
                        help="high、mid（默认）、low，按画面大小换算；或 Mbps 数，如 12")
     small.add_argument("--video-height", type=int, choices=compress.HEIGHTS, help="缩小到 4K、1080p 或 720p")
-    small = export.add_argument_group("音频降编码")
+    small = parser.add_argument_group("音频降编码")
     small.add_argument("--audio-codec", choices=("aac", "pcm", "lossless"))
     small.add_argument("--audio-bitrate", type=int, choices=compress.KBPS, help="AAC 的 kbps，默认 256")
     small.add_argument("--audio-depth", type=int, choices=compress.DEPTHS, help="PCM 的位深，默认 24；32 为浮点，超过 0 dB 也不会削顶")
     small.add_argument("--audio-rate", type=int, choices=compress.SAMPLE_RATES, help="采样率，只降不升")
+    return parser
 
 
 def _bitrate(text):
@@ -442,8 +448,11 @@ def main(argv=None):
         if command == "info":
             for path in args["files"]:
                 print_info(path)
-        elif command in ("sync", "cut"):
-            getattr(pipeline, command)(**args)
+        elif command == "cut":
+            pipeline.cut(**args)
+        elif command == "sync":
+            encoding = {k: args.pop(k) for k in list(args) if k.startswith(("video_", "audio_"))}
+            pipeline.sync(**args, adjust=lambda p: _compression(p, encoding))
         else:
             run_project_command(command, args)
     except ffmpeg.BootlegError as e:
