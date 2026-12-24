@@ -216,3 +216,24 @@ def test_parse_time():
     assert cli.parse_time("90") == 90
     with pytest.raises(Exception):
         cli.parse_time("1:x")
+
+
+@pytest.mark.parametrize("ppm", [-80, -5.127, -0.7, 0.3, 5.127, 23.4])
+def test_small_drift_is_corrected_precisely(ppm):
+    """漂移很小时也不能过头：两小时累计误差要小于 4 毫秒。"""
+    a, b = ffmpeg._speed_ratio(1 + ppm * 1e-6)
+    assert abs(a / b - (1 + ppm * 1e-6)) * 7200 < 0.004
+
+
+def test_long_recording_keeps_time(tmp_path):
+    """真的让 ffmpeg 变速半小时，结尾的位置仍然准确。"""
+    rate, seconds, ppm = 48000, 1800, 5.127
+    x = np.zeros(rate * seconds, np.int16)
+    at = rate * (seconds - 10)
+    x[at:at + 48] = 20000
+    write_wav(tmp_path / "long.wav", x / 32768)
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(tmp_path / "long.wav"), "-af",
+                          ffmpeg.audio_filter(rate, 0, seconds, 1 + ppm * 1e-6), "-f", "f32le", "-ac", "1", "-"],
+                         check=True, capture_output=True).stdout
+    got = np.abs(np.frombuffer(raw, np.float32)).argmax()
+    assert abs(got - (at + 24) / (1 + ppm * 1e-6)) < 48  # 1 毫秒

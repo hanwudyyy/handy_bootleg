@@ -420,12 +420,12 @@ def test_run_quiet_progress_and_cancel(tmp_path):
     out = tmp_path / "o.mkv"
     cmd = ["ffmpeg", "-v", "error", "-re", "-f", "lavfi", "-i", "testsrc=d=3", "-y", str(out)]
     seen = []
-    ffmpeg.run_quiet(cmd, out, 3, seen.append, threading.Event())
+    ffmpeg.run_quiet(cmd, out, 3, on_progress=lambda f, step: seen.append(f), cancel=threading.Event())
     assert out.exists() and seen == sorted(seen) and seen[-1] == 1
     assert any(0 < x < 1 for x in seen)
 
     cancel = threading.Event()
     threading.Timer(1, cancel.set).start()
     with pytest.raises(ffmpeg.Cancelled):
-        ffmpeg.run_quiet(cmd, out, 3, seen.append, cancel)
+        ffmpeg.run_quiet(cmd, out, 3, on_progress=lambda f, step: None, cancel=cancel)
     assert not out.exists()

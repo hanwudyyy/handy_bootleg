@@ -160,7 +160,7 @@ def _finish(cmd, media, trimmed, duration, output, inputs,
             cmd += ["-tag:v", "hvc1"]  # 否则 QuickTime 无法播放
     cmd += ["-t", f"{duration:.6f}", "-y", str(output)]
 
-    if any(output.resolve() == p.resolve() for p in inputs):
+    if any(ffmpeg.same_file(output, p) for p in inputs):
         raise BootlegError("输出文件不能与输入文件相同")
     if dry_run:
         log(f"命令    {shlex.join(cmd)}")

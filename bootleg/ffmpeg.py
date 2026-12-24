@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -139,6 +140,11 @@ def video_span(media):
     return first, media.duration
 
 
+def same_file(a, b):
+    """是否同一个文件；macOS 默认不分大小写，只比路径会漏掉 a.mp4 和 A.mp4。"""
+    return a.exists() and b.exists() and a.samefile(b)
+
+
 def check_container(output, video_codec, audio_codecs):
     ext = output.suffix.lower()
     if ext not in VIDEO_CODECS:
@@ -168,7 +174,7 @@ def audio_filter(rate, delay, duration, speed=1.0):
     """把外部录音放到输出时间轴上：变速 → 延迟或裁头 → 补静音或裁尾到 duration。"""
     steps = []
     if speed != 1.0:
-        a, b = _speed_ratio(rate, speed)
+        a, b = _speed_ratio(speed)
         steps += ["aformat=sample_fmts=dblp", f"asetrate={a}", f"aresample={b}",
                   f"asetrate={rate}"]
     samples = round(delay * rate)
@@ -180,16 +186,17 @@ def audio_filter(rate, delay, duration, speed=1.0):
     return ",".join(steps)
 
 
-def _speed_ratio(rate, speed):
-    """asetrate 只接受整数，单独用只能精确到约 20 ppm；用两个整数之比逼近。"""
-    b = min(range(rate, rate + 2000), key=lambda b: abs(round(b * speed) / b - speed))
-    return round(b * speed), b
+def _speed_ratio(speed):
+    """asetrate 只接受整数，用两个整数之比逼近；误差不超过百万分之 0.5，两小时累计不到 4 毫秒。"""
+    ratio = Fraction(speed).limit_denominator(1_000_000)
+    return ratio.numerator, ratio.denominator
 
 
-def run(cmd, output, duration):
+def run(cmd, output, duration, step=""):
     """执行 ffmpeg，进度直接显示在终端；失败或中断时删除不完整的输出。"""
+    stats = ["-stats"] if duration > 10 else []  # 空档画面等小片段一闪而过，不显示
     try:
-        code = subprocess.run([cmd[0], "-stats", *cmd[1:]]).returncode
+        code = subprocess.run([cmd[0], *stats, *cmd[1:]]).returncode
     except KeyboardInterrupt:
         output.unlink(missing_ok=True)
         raise
@@ -198,8 +205,9 @@ def run(cmd, output, duration):
         raise BootlegError(f"ffmpeg 执行失败（退出码 {code}）")
 
 
-def run_quiet(cmd, output, duration, on_progress, cancel):
-    """供图形界面使用：不碰终端，用 on_progress(0~1) 上报进度，cancel（Event）置位即中止。"""
+def run_quiet(cmd, output, duration, step="", *, on_progress, cancel):
+    """供图形界面使用：不碰终端，用 on_progress(0~1, 步骤名) 上报进度，cancel（Event）置位即中止。"""
+    on_progress(0.0, step)
     with tempfile.TemporaryDirectory() as tmp:
         progress, errors = Path(tmp, "progress"), Path(tmp, "errors")
         progress.touch()
@@ -213,7 +221,7 @@ def run_quiet(cmd, output, duration, on_progress, cancel):
                         raise Cancelled("已取消")
                     times = re.findall(r"out_time_us=(\d+)", progress.read_text())
                     if times:
-                        on_progress(min(1.0, int(times[-1]) / 1e6 / duration))
+                        on_progress(min(1.0, int(times[-1]) / 1e6 / duration), step)
             except BaseException:
                 process.kill()
                 process.wait()
@@ -223,7 +231,7 @@ def run_quiet(cmd, output, duration, on_progress, cancel):
             output.unlink(missing_ok=True)
             message = errors.read_text(errors="replace").strip()
             raise BootlegError(f"ffmpeg 执行失败：{message}")
-    on_progress(1.0)
+    on_progress(1.0, step)
 
 
 def _output(cmd, message):

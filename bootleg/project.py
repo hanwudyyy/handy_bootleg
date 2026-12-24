@@ -26,6 +26,7 @@ OVERLAP = 0.05  # 秒；画面重叠超过此值视为位置有误
 MIC_OVERLAP = 1.0  # 秒；两个录音重叠超过此值，说明来自不同机位
 SEAMLESS = 0.02  # 秒；两个录音首尾相距小于此值，说明是录音机自动分段，按无缝衔接处理
 CONVERTIBLE = ("h264", "hevc", "prores", "mjpeg")  # 能编码成与原片相同规格的编码
+PICTURE_SIZES = ("1920x1080", "3840x2160", "photo")  # 没有视频时可选的尺寸，photo 为照片原尺寸
 STAMPED = "时间戳"  # 按录音机写入的时间定位
 NAMED = "按文件名"  # 没有任何依据，按文件名顺序首尾相接
 ALONE = "单独"  # 只有这一个录音，就是时间线本身
@@ -75,6 +76,12 @@ def look(clip):
             "1:1" if sar in ("0:1", "N/A") else sar)
 
 
+def _shown_size(key):
+    """look() 的结果 → 观看时的尺寸。"""
+    _, width, height, turned, *_ = key
+    return f"{height}x{width}" if turned in (90, 270) else f"{width}x{height}"
+
+
 def stream_format(clip):
     """画面规格相同时，还有这些不同：重新封装就能接上，不用重新编码。"""
     s = clip.media.video
@@ -122,6 +129,7 @@ class Project:
     gaps: dict = field(default_factory=lambda: {"default": "black"})
     export: Export = field(default_factory=Export)
     pictures: list = field(default_factory=lambda: [Picture()])
+    size: str = "auto"  # 成片尺寸，见 sizes
 
     def __post_init__(self):
         for track in TRACKS:
@@ -196,13 +204,37 @@ class Project:
             raise BootlegError("各段视频规格不同，又都不是能转换的编码（H.264、H.265、ProRes、MJPEG）")
 
     @property
-    def reference(self):
-        """成片的规格以它为准：总时长最长的那种规格里的第一段。"""
-        def total(key, clip):
-            return sum(c.frames[1] - c.frames[0] for c in self.video if key(c) == key(clip))
+    def formats(self):
+        """素材里的画面规格：[(名称, 代表片段, 总时长)]，总时长最长的在前。"""
+        def total(clips):
+            return sum(c.frames[1] - c.frames[0] for c in clips)
 
-        clips = [c for c in self.segments if c.media.video["codec_name"] in CONVERTIBLE]
-        return max(clips or self.segments, key=lambda c: (total(look, c), total(stream_format, c)))
+        groups = {}
+        for clip in ([c for c in self.segments if c.media.video["codec_name"] in CONVERTIBLE]
+                     or self.segments):
+            groups.setdefault(look(clip), []).append(clip)
+        sizes = [_shown_size(key) for key in groups]
+        out = []
+        for (codec, *_, pixels, _), clips, size in zip(groups, groups.values(), sizes):
+            name = size if sizes.count(size) == 1 else f"{size} {codec} {pixels}"
+            same = lambda c: total(x for x in clips if stream_format(x) == stream_format(c))
+            out.append((name, max(clips, key=same), total(clips)))
+        return sorted(out, key=lambda f: -f[2])
+
+    @property
+    def sizes(self):
+        """成片可选的尺寸，第一个是默认的。"""
+        return [name for name, *_ in self.formats] if self.video else list(PICTURE_SIZES)
+
+    @property
+    def chosen_size(self):
+        """素材变了、选过的尺寸不再存在时，回到默认。"""
+        return self.size if self.size in self.sizes else self.sizes[0]
+
+    @property
+    def reference(self):
+        """成片的画面规格以它为准：选定的规格，默认是总时长最长的。"""
+        return next(clip for name, clip, _ in self.formats if name == self.chosen_size)
 
     @property
     def converted(self):
@@ -222,6 +254,8 @@ class Project:
             "# bootleg 工程文件，可以手动修改；用 bootleg 命令调整后会重写，自己加的注释不会保留",
             "# position：在时间线上的位置（秒）。视频指第一帧画面，录音指文件开头",
         ]
+        if self.size != "auto":
+            lines += ["", f"size = {_toml(self.size)}  # 成片尺寸；删掉这行恢复默认"]
         for name in ("video", "mic1", "mic2"):
             for clip in getattr(self, name):
                 lines += ["", f"[[{name}]]", f"file = {_toml(self.relative(clip.file))}"]
@@ -293,7 +327,8 @@ def load(path):
         raise BootlegError(f"无法读取工程文件 {path}：{e}") from e
     if not any(clips.values()) or set(levels) - set(TRACKS):
         raise BootlegError(f"工程文件 {path} 没有素材，或 levels 中有未知音轨")
-    return Project(path, **clips, levels=levels, gaps=gaps, export=export, pictures=pictures)
+    return Project(path, **clips, levels=levels, gaps=gaps, export=export, pictures=pictures,
+                   size=str(data.get("size", "auto")))
 
 
 # ---- 对齐 ----

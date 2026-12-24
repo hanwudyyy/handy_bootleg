@@ -39,7 +39,9 @@ PAGES = ("文件", "时间线", "电平", "导出")
 FILES, TIMELINE, LEVELS, EXPORT = range(4)
 FORMATS = ("mkv", "mp4", "mov")
 SOUNDS = (*TRACKS, "mix")
-IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".heic"}
+SIZE_NAMES = {"1920x1080": "1080p", "3840x2160": "4K", "photo": "照片原尺寸"}
+IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".heif",
+          ".avif", ".gif", ".jfif"}
 MEDIA = {
     ".mkv", ".mp4", ".mov", ".m4v", ".mts", ".m2ts", ".ts", ".avi", ".webm", ".toml",
     ".wav", ".flac", ".mp3", ".m4a", ".aac", ".aif", ".aiff", ".ogg", ".opus", ".wma", ".w64",
@@ -160,6 +162,8 @@ class Canvas(Widget, can_focus=True):
         Binding("n", "next"), Binding("space", "app.preview"),
     ]
 
+    reach = 0.0  # 光标离空档多近（秒）就算落在空档里
+
     @property
     def columns(self):
         return max(10, self.size.width - MARGIN)
@@ -170,7 +174,7 @@ class Canvas(Widget, can_focus=True):
 
     def action_move(self, steps):
         start, end = self.app.view
-        self.app.move_cursor(self.app.cursor_time + steps * (end - start) / self.columns)
+        self.app.move_cursor(self.app.cursor_time + steps * (end - start) / self.columns, self.reach)
 
     def action_zoom(self, factor):
         self.app.zoom(factor)
@@ -178,7 +182,7 @@ class Canvas(Widget, can_focus=True):
     def on_click(self, event):
         start, end = self.app.view
         if event.x >= MARGIN:
-            self.app.move_cursor(start + (event.x - MARGIN + 0.5) / self.columns * (end - start))
+            self.app.move_cursor(start + (event.x - MARGIN + 0.5) / self.columns * (end - start), self.reach)
 
     def render(self):
         if not self.app.ready or self.size.height < 4:
@@ -203,6 +207,12 @@ def blank(width):
 
 
 class Timeline(Canvas):
+    @property
+    def reach(self):
+        """半格：短空档占不满一格，点在它那一格上也要能选中。"""
+        start, end = self.app.view
+        return (end - start) / self.columns / 2
+
     def lines(self, p, width):
         view = self.app.view
         line, styles = blank(width)
@@ -232,8 +242,11 @@ class Timeline(Canvas):
         return [*out, ("", line, styles)]
 
     def bar(self, line, start, end, name, fill="─", ends="├┤"):
-        """画一段素材的起止和文件名，返回占用的列；太短就不写名字。"""
-        low, high = max(0, self.column(start)), min(len(line), self.column(end))
+        """画一段素材的起止和文件名，返回占用的列；再短也占一格，太短就不写名字。"""
+        if end <= self.app.view[0]:
+            return 0, 0
+        low = max(0, self.column(start))
+        high = min(len(line), max(self.column(end), self.column(start) + 1))
         if high <= low:
             return low, low
         line[low:high] = fill * (high - low)
@@ -585,6 +598,12 @@ class BootlegApp(App):
                             with Horizontal(classes="row"):
                                 yield Label(label)
                                 yield Field(placeholder=hint, id=id)
+                        with Horizontal(classes="row", id="sizerow"):
+                            yield Label("尺寸")
+                            with RadioSet(id="size"):
+                                for _ in range(3):
+                                    yield Radio("")
+                        yield Static(id="sizehint", classes="hint")
                         with Horizontal(classes="row", id="formatrow"):
                             yield Label("格式")
                             with RadioSet(id="format"):
@@ -823,6 +842,7 @@ class BootlegApp(App):
             self.press("audio", SOUNDS.index(self.sound))
             self.press("kind", int(self.format != "wav"))
             self.press("format", FORMATS.index(self.format if self.format in FORMATS else self.video_format))
+        self.show_sizes()
         self.query_one("#formatrow").display = self.format != "wav"
         self.query_one("#attachrow").display = len(tracks) > 1 and self.format != "wav"
         self.query_one("#picturerow").display = not self.project.video and self.format != "wav"
@@ -838,6 +858,28 @@ class BootlegApp(App):
             self.fill("output", default)
         self.default_output = default
         self.show_choices()
+
+    def show_sizes(self):
+        """成片尺寸：默认的在最前；素材规格超过三种时只列总时长最长的，但选中的总会列出。"""
+        p = self.project
+        images = any(picture for *_, picture in p.visuals())
+        names = [n for n in p.sizes if n != "photo" or images]
+        self.sizes = names[:3]
+        if p.chosen_size in names[3:]:
+            self.sizes[2] = p.chosen_size
+        self.query_one("#sizerow").display = len(names) > 1 and self.format != "wav"
+        self.query_one("#sizehint").display = len(names) > 1 and self.format != "wav" and bool(p.video)
+        with self.quiet():
+            for i, radio in enumerate(self.query_one("#size").query(Radio)):
+                radio.display = i < len(self.sizes)
+                radio.disabled = not radio.display
+                if radio.display:
+                    radio.label = SIZE_NAMES.get(self.sizes[i], self.sizes[i]) if not p.video else self.sizes[i]
+            self.press("size", self.sizes.index(p.chosen_size) if p.chosen_size in self.sizes else 0)
+        if p.video:
+            everything = sum(c.frames[1] - c.frames[0] for c in p.video)
+            self.query_one("#sizehint").update(Content("需要转换  " + " · ".join(
+                f"{name} {render.clock(everything - total)}" for name, _, total in p.formats if name in self.sizes)))
 
     @property
     def video_format(self):
@@ -922,9 +964,15 @@ class BootlegApp(App):
 
     # ---- 光标与缩放 ----
 
-    def move_cursor(self, time):
+    def move_cursor(self, time, reach=0.0):
+        """移动光标；reach 秒以内有空档、又没有正好落在空档里时，落到那个空档的开头。"""
         end = self.project.end
         self.cursor_time = min(max(0.0, time), end)
+        if reach and not self.in_gap():
+            near = [a for a, b, _ in self.project.visuals()
+                    if a < self.cursor_time + reach and b > self.cursor_time - reach]
+            if near:
+                self.cursor_time = min(near, key=lambda a: abs(a - self.cursor_time))
         a, b = self.view
         if not a <= self.cursor_time <= b:
             a = min(max(0.0, self.cursor_time - (b - a) / 2), end - (b - a))
@@ -1185,7 +1233,8 @@ class BootlegApp(App):
             p.gaps[str(self.gap)] = "black" if path is None else p.relative(path)
         else:
             p.change_picture(p.pictures[self.gap - 1].start, path)
-        self.write(f"{'空档' if p.video else '画面'}{self.gap}已设为{'黑场' if path is None else ' ' + path.name}")
+        self.write(f"{'空档' if p.video else '画面'}{self.gap} 现在是{'黑场' if path is None else ' ' + path.name}"
+                   "；同一张图片可以用在多处，点图或按 N 选下一处")
         self.save()
         self.show_gap()
 
@@ -1241,6 +1290,11 @@ class BootlegApp(App):
         elif id == "track":
             self.track = TRACKS[index]
             self.show_level()
+        elif id == "size":
+            if self.ready:
+                self.project.size = self.sizes[index] if index else "auto"
+                self.save()
+                self.show_export()
         elif id in ("kind", "format"):
             if not self.ready:
                 return
@@ -1359,10 +1413,13 @@ class BootlegApp(App):
 
     @work(thread=True)
     def run_job(self, label, job, done):
-        def on_progress(fraction):
+        def on_progress(fraction, step=""):
             if self.cancel.is_set():
                 raise ffmpeg.Cancelled("已取消")
-            self.call_from_thread(self.query_one(Status).show, label, fraction)
+            text = f"{label}：{step}" if step else label
+            if fraction >= 0.9995:  # 画面和声音都写完了，ffmpeg 还在整理文件
+                text += "（收尾）"
+            self.call_from_thread(self.query_one(Status).show, text, fraction)
 
         result = error = None
         try:

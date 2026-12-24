@@ -235,3 +235,75 @@ async def test_wav_from_video_only(files):
         await type_in(app, pilot, "output", str(files / "own.mov"))
         assert app.format == "mov" and app.cut_only
     assert app.outputs[0].suffix == ".wav" and abs(ffmpeg.probe(app.outputs[0]).duration - 30) < 0.1
+
+
+@pytest.mark.parametrize("ext", ["gif", "jpg", "heic"])
+def test_picture_kinds_and_photo_size(mics, tmp_path, ext):
+    """HEIC 由许多小块拼成，GIF 不能循环读取，都要能当图片用。"""
+    photo = tmp_path / f"photo.{ext}"
+    made = tmp_path / "made.png"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=1301x867", "-frames:v", "1",
+                    str(made)], check=True)
+    if ext == "heic":
+        if not shutil.which("sips"):
+            pytest.skip("只有 macOS 能生成 HEIC")
+        subprocess.run(["sips", "-s", "format", "heic", str(made), "--out", str(photo)], check=True,
+                       capture_output=True)
+    else:
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(made), str(photo)], check=True)
+    mics.change_picture(0, photo)
+    for size, want in (("auto", (1920, 1080)), ("photo", (1300, 866))):
+        mics.size = size
+        out = render.export(mics, tmp_path / f"{size}.mp4", end=2)
+        video = ffmpeg.probe(out).video
+        assert (video["width"], video["height"]) == want and center(out, 1) == "red"
+
+
+async def test_picture_size_in_ui(files):
+    app = tui.BootlegApp()
+    async with app.run_test(size=SIZE) as pilot:
+        await aligned(app, pilot, files, "2.wav")
+        app.go(tui.EXPORT)
+        app.press("kind", 1)
+        await pilot.pause()
+        assert "1080p" in screen_text(app) and "照片原尺寸" not in screen_text(app)  # 还没有照片
+        await drop(app, pilot, files / "poster.png")
+        assert "照片原尺寸" in screen_text(app)
+        app.press("size", 2)
+        await pilot.pause()
+        assert app.project.size == "photo" and "400x400" in str(app.query_one("#summary").render())
+        app.press("size", 1)
+        await pilot.pause()
+        assert "3840x2160" in str(app.query_one("#summary").render())
+        assert_no_color(app)
+
+
+async def test_one_picture_in_several_narrow_gaps(files):
+    """空档占不满一格时，点它那一格也要选中，同一张图才能放进每一个空档。"""
+    p = project.Project(files / "gaps.toml", [], [], [])
+    for i, start in enumerate((0, 31, 62.5, 1000, 1030.7, 2000)):
+        shutil.copy(files / "A.mp4", files / f"v{i}.mp4")
+        p.video.append(project.Clip(files / f"v{i}.mp4", float(start)))
+    p.save()
+    app = tui.BootlegApp()
+    async with app.run_test(size=SIZE) as pilot:
+        await drop(app, pilot, p.path)
+        await finish(app, pilot)
+        app.go(tui.TIMELINE)
+        await pilot.pause()
+        canvas, gaps = app.query_one("#timeline"), app.project.gap_list()
+        for number, (a, b) in enumerate(gaps, 1):
+            if canvas.column(a) in [canvas.column(x) for x, _ in gaps[:number - 1]]:
+                continue  # 与前一个空档在同一格，只能放大或按 N
+            await pilot.click("#timeline", offset=(tui.MARGIN + canvas.column(a), 0))
+            await pilot.pause()
+            assert app.gap == number and a <= app.cursor_time < b
+            await drop(app, pilot, files / "poster.png")
+        app.query_one("#timeline").focus()
+        await pilot.press("home")
+        for number in range(1, len(gaps) + 1):
+            await pilot.press("n")
+            assert app.gap == number
+            await drop(app, pilot, files / "poster.png")
+        assert [app.project.gap_picture(i).name for i in range(1, len(gaps) + 1)] == ["poster.png"] * len(gaps)
+        assert "可以用在多处" in app.messages[-1]

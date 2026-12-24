@@ -144,6 +144,9 @@ def _add_project_commands(commands):
                        help="混音比例，与 --audio mix 一起使用，如 mic1=0 mic2=-3")
     audio.add_argument("--fill", choices=["original"], help="录音中断处用视频原声补上（默认静音）")
 
+    audio.add_argument("--size", metavar="SIZE",
+                       help="成片尺寸：视频规格不同时从素材里选一种，如 1920x1080；没有视频时可选 "
+                            "1920x1080、3840x2160 或 photo（照片原尺寸）；auto 为默认")
     preview = commands.add_parser("preview", parents=[audio], help="工程：弹窗预览一小段合成效果")
     preview.add_argument("--at", type=parse_time, default=0.0, metavar="TIME", help="从哪里开始")
     preview.add_argument("--duration", type=parse_time, default=30.0, metavar="TIME", help="默认 30 秒")
@@ -166,6 +169,8 @@ def print_project(p):
     print("画面" if p.video else "画面（没有视频，导出成视频时使用）")
     for a, b, picture in () if p.video else p.visuals():
         print(f"  {format_time(a)} → {format_time(b)}  {picture.name if picture else '黑场'}")
+    if len(p.formats if p.video else ()) > 1:
+        print(f"  成片尺寸 {p.chosen_size}（可选 {'、'.join(p.sizes)}）")
     gaps = p.gap_list()
     for clip in p.segments:
         end = clip.to_timeline(clip.frames[1])
@@ -260,6 +265,11 @@ def run_project_command(command, args):
     else:
         args["fill"] = args["fill"] == "original"
         args["mix"] = dict(args["mix"]) if args["mix"] else None
+        size = args.pop("size")  # 只用于这一次，不写进工程
+        p.check()
+        if size not in (None, "auto", *p.sizes):
+            raise ffmpeg.BootlegError(f"没有这种尺寸：{size}（可选 auto、{'、'.join(p.sizes)}）")
+        p.size = size or p.size
         (render.preview if command == "preview" else render.export)(p, **args)
 
 

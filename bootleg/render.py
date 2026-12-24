@@ -5,6 +5,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 
 from . import ffmpeg, levels, mp4
@@ -12,12 +13,6 @@ from .ffmpeg import BootlegError
 from .pipeline import SEEK_MARGIN
 from .project import GAP, TRACK_NAMES, Level, look, rotation
 
-# 没有视频时自己生成画面的规格
-CANVAS = ffmpeg.Media(Path("画面.mp4"), "mp4", 0.0, 0.0, [{
-    "codec_type": "video", "disposition": {"attached_pic": 0}, "codec_name": "h264",
-    "width": 1920, "height": 1080, "avg_frame_rate": "25/1", "pix_fmt": "yuv420p",
-    "time_base": "1/12800", "color_range": "tv", "color_space": "bt709",
-    "color_primaries": "bt709", "color_transfer": "bt709"}])
 FILL_SECONDS = 10  # 空档画面只编码这么长，更长的空档重复使用
 FILL_ENCODERS = {
     "h264": ["libx264", "-preset", "veryfast", "-bf", "0"],
@@ -51,7 +46,7 @@ def export(project, output, audio="mic1", attach=(), mix=None, fill=False, start
             raise BootlegError("wav 只能放一条音轨，不能附带其他音轨")
     else:
         ffmpeg.check_container(output, codec, [])
-    if any(output.resolve() == c.file.resolve()
+    if any(ffmpeg.same_file(output, c.file)
            for c in project.video + project.mic1 + project.mic2):
         raise BootlegError("输出文件不能与素材相同")
     if output.exists() and not (overwrite or dry_run):
@@ -107,8 +102,7 @@ def export(project, output, audio="mic1", attach=(), mix=None, fill=False, start
         if trimmed:
             cmd += ["-copypriorss", "0"]
         if output.suffix.lower() in (".mp4", ".mov"):
-            if not hevc_fill:
-                cmd += ["-movflags", "+faststart"]
+            # 不用 +faststart：写完后要把整个文件再搬一遍，几十 GB 的成片会长时间停在 100%
             if codec in ("h264", "hevc"):
                 cmd += ["-tag:v", "avc1" if codec == "h264" else "hvc1"]
         cmd += ["-t", f"{stop - base:.6f}", "-y", str(output)]
@@ -118,7 +112,7 @@ def export(project, output, audio="mic1", attach=(), mix=None, fill=False, start
                 log("拼接列表\n" + listing.rstrip())
             log("未生成文件（--dry-run）")
             return output
-        run(cmd, output, stop - base)
+        run(cmd, output, stop - base, "合成")
         if hevc_fill and output.suffix.lower() != ".mkv":
             try:
                 mp4.add_descriptions(output, [(a - begin, b - begin, f) for a, b, f in fills])
@@ -262,7 +256,7 @@ def _video_entries(project, start, stop, tmp, dry_run, log, run, suffix):
             if b > a and begin is None and reference.media.video["codec_name"] not in ("h264", "prores", "mjpeg"):
                 log("注意    起点落在画面空档里，这种编码只能从下一段画面开始")
             elif b > a:
-                more, description = _gap_entries(project, gap_number, a, b, tmp, dry_run, log)
+                more, description = _gap_entries(project, gap_number, a, b, tmp, dry_run, log, run)
                 entries += more
                 if more:
                     fills.append((a, b, description))
@@ -293,7 +287,7 @@ def _video_entries(project, start, stop, tmp, dry_run, log, run, suffix):
         else:
             path = tmp / f"clip{n}{reference.file.suffix}"
             if not dry_run:
-                _rewrap(clip.file, reference.media.video, path)
+                _rewrap(clip.file, reference.media.video, path, run, b - first)
             entries.append((first, path))
     if begin is None or not entries:
         raise BootlegError("这个时间范围里没有画面")
@@ -307,7 +301,7 @@ def _video_entries(project, start, stop, tmp, dry_run, log, run, suffix):
             time, source = entries[index]
             path, description = tmp / f"own{index}{reference.file.suffix}", tmp / f"own{index}.desc.mp4"
             if not dry_run:
-                _rewrap(source, reference.media.video, path, parameters=True)
+                _rewrap(source, reference.media.video, path, run, b - a, parameters=True)
                 ffmpeg._output(["ffmpeg", "-v", "error", "-i", str(source), "-map", "0:V:0", "-c", "copy",
                                 "-tag:v", "hvc1", "-frames:v", "1", "-y", str(description)],
                                f"无法读取 {source} 的编码参数")
@@ -333,15 +327,15 @@ def difference(clip, reference):
     return f"{' '.join(a for a, _ in pairs)} → {' '.join(b for _, b in pairs)}"
 
 
-def _rewrap(source, stream, output, parameters=False):
+def _rewrap(source, stream, output, run, duration, parameters=False):
     """只取画面，原样重新封装成原片的时间基；parameters 为真时让每个关键帧自带解码参数。"""
     extra = []
     if parameters:
         extra = ["-bsf:v", "hevc_mp4toannexb"]
         if output.suffix.lower() in (".mp4", ".mov"):
             extra += ["-tag:v", "hev1"]
-    ffmpeg._output(["ffmpeg", "-v", "error", "-i", str(source), "-map", "0:V:0", "-c", "copy", *extra,
-                    *_timescale(stream, output), "-y", str(output)], f"无法重新封装 {source}")
+    run(["ffmpeg", "-v", "error", "-i", str(source), "-map", "0:V:0", "-c", "copy", *extra,
+         *_timescale(stream, output), "-y", str(output)], output, duration, f"重新封装 {source.name}")
 
 
 def _convert(clip, media, start, duration, output, run):
@@ -359,19 +353,46 @@ def _convert(clip, media, start, duration, output, run):
     cmd = _encoder(media, source, chain, output,
                    CONVERT_ENCODERS[media.video["codec_name"]], 2, color)
     run([*cmd, "-map", "0:V:0", "-frames:v", str(max(1, round(duration * fps))), "-y", str(output)],
-        output, duration)
+        output, duration, f"转换 {clip.file.name}")
 
 
 def _source(project):
     """成片的画面规格；没有视频时是自己生成的画面。"""
-    return project.reference.media if project.video else CANVAS
+    if project.video:
+        return project.reference.media
+    if project.chosen_size == "photo":
+        sizes = [_photo_size(p, p.stat().st_mtime) for *_, p in project.visuals() if p and p.is_file()]
+        width, height = max(sizes, key=lambda s: s[0] * s[1], default=(1920, 1080))
+    else:
+        width, height = map(int, project.chosen_size.split("x"))
+    return ffmpeg.Media(Path("画面.mp4"), "mp4", 0.0, 0.0, [{
+        "codec_type": "video", "disposition": {"attached_pic": 0}, "codec_name": "h264",
+        "width": width // 2 * 2, "height": height // 2 * 2, "avg_frame_rate": "25/1", "pix_fmt": "yuv420p",
+        "time_base": "1/12800", "color_range": "tv", "color_space": "bt709",
+        "color_primaries": "bt709", "color_transfer": "bt709"}])
+
+
+def _still(picture, output):
+    """转成 PNG：HEIC 是许多小块拼成的，GIF 等又不能循环读取，统一转一次才都能用；方向标记也一并生效。"""
+    if output.exists():
+        return output
+    ffmpeg._output(["ffmpeg", "-v", "error", "-i", str(picture), "-frames:v", "1", "-update", "1",
+                    "-compression_level", "1", "-y", str(output)], f"无法读取图片 {picture}")
+    return output
+
+
+@lru_cache(maxsize=256)
+def _photo_size(picture, modified):
+    with tempfile.TemporaryDirectory(prefix="bootleg-") as tmp:
+        stream = ffmpeg.probe(_still(picture, Path(tmp, "still.png"))).video
+    return stream["width"], stream["height"]
 
 
 def _picture_entries(project, start, stop, tmp, dry_run, log, run, suffix):
     """没有视频时，用黑场和图片排满 [start, stop)。返回值与 _video_entries 相同。"""
     fps, size = 25, FILL_SECONDS * 25
-    entries, files = [], {}
-    for a, b, picture in project.visuals():
+    entries, files, canvas = [], {}, _source(project)
+    for number, (a, b, picture) in enumerate(project.visuals(), 1):
         first = round((max(a, start) - start) * fps)
         last = math.ceil((b - start) * fps) if b >= stop else round((b - start) * fps)
         last = min(last, math.ceil((stop - start) * fps))
@@ -385,7 +406,7 @@ def _picture_entries(project, start, stop, tmp, dry_run, log, run, suffix):
             if key not in files:
                 files[key] = tmp / f"picture{len(files)}.mp4"
                 if not dry_run:
-                    _encode_fill(CANVAS, *key, files[key], keyframe=FILL_SECONDS)
+                    _encode_fill(canvas, *key, files[key], run, f"第 {number} 段画面", FILL_SECONDS)
             entries.append((start + offset / fps, files[key]))
     return entries, [], start, False
 
@@ -415,7 +436,7 @@ def _concat_start(list_path):
     return float(out.strip())
 
 
-def _gap_entries(project, number, start, end, tmp, dry_run, log):
+def _gap_entries(project, number, start, end, tmp, dry_run, log, run):
     """返回 (entries, 任一画面文件)。"""
     clip = project.reference
     stream = clip.media.video
@@ -443,7 +464,7 @@ def _gap_entries(project, number, start, end, tmp, dry_run, log):
             if stream["codec_name"] == "hevc":
                 description = files[count].with_suffix(".desc.mp4")
             if not dry_run:
-                _encode_fill(clip.media, picture, count, description)
+                _encode_fill(clip.media, picture, count, description, run, f"空档 {number} 的画面")
                 if description != files[count]:  # 再做一份关键帧自带参数的，用来拼接
                     tag = ["-tag:v", "hev1"] if clip.file.suffix.lower() in (".mp4", ".mov") else []
                     ffmpeg._output(
@@ -454,20 +475,28 @@ def _gap_entries(project, number, start, end, tmp, dry_run, log):
     return entries, description
 
 
-def _encode_fill(media, picture, frames, output, keyframe=2):
+def _encode_fill(media, picture, frames, output, run, step, keyframe=2):
     """编码一段与原片规格相同的黑场或图片，每 keyframe 秒一个关键帧。"""
-    s = media.video
+    s, repeat = media.video, ""
     if picture:
-        source, chain = ["-loop", "1", "-framerate", s["avg_frame_rate"], "-i", str(picture)], ""
+        still = output.with_name(f"still-{hash(picture)}.png")  # 同一张图只转一次
+        source, chain = ["-i", str(_still(picture, still))], ""
+        # 缩放好之后再重复，大照片只解码、缩放一次
+        fps = s["avg_frame_rate"]
+        repeat = f",loop=loop=-1:size=1,settb=AVTB,setpts=N/({fps})/TB,fps={fps}"
     else:
         source = ["-f", "lavfi", "-i", f"color=black:s={s['width']}x{s['height']}:r={s['avg_frame_rate']}"]
         chain = None
-    cmd = _encoder(media, source, chain, output, FILL_ENCODERS[s["codec_name"]], keyframe)
-    ffmpeg._output([*cmd, "-frames:v", str(frames), "-y", str(output)], "无法生成空档画面")
+    cmd = _encoder(media, source, chain, output, FILL_ENCODERS[s["codec_name"]], keyframe,
+                   after=repeat)
+    run([*cmd, "-frames:v", str(frames), "-y", str(output)], output, frames / frame_rate(s), step)
 
 
-def _encoder(media, source, chain, output, encoder, keyframe, color=""):
-    """把 source 编码成 media 规格的命令（不含输出文件）。chain 是先做的滤镜；为 None 时画幅已经一致。"""
+def _encoder(media, source, chain, output, encoder, keyframe, color="", after=""):
+    """把 source 编码成 media 规格的命令（不含输出文件）。
+
+    chain 是先做的滤镜，为 None 时画幅已经一致；after 是最后做的滤镜。
+    """
     s = media.video
     width, height = s["width"], s["height"]
     sar = s.get("sample_aspect_ratio", "1:1")
@@ -487,7 +516,7 @@ def _encoder(media, source, chain, output, encoder, keyframe, color=""):
         s.get("color_space"))
     chain = (chain or "") + f"scale={width}:{height}:out_range={'pc' if s.get('color_range') == 'pc' else 'tv'}"
     chain += (f":out_color_matrix={matrix}" if matrix else "") + color
-    chain += f",setsar={sar.replace(':', '/')},format={s['pix_fmt']}"
+    chain += f",setsar={sar.replace(':', '/')},format={s['pix_fmt']}{after}"
     cmd = ["ffmpeg", "-v", "error", *source, "-vf", chain,
            "-c:v", *encoder, "-g", str(max(1, round(frame_rate(s) * keyframe)))]
     for option, key in (("-color_range", "color_range"), ("-color_primaries", "color_primaries"),
