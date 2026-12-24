@@ -168,7 +168,7 @@ class Scene:
 
 @dataclass
 class Export:
-    """界面导出页的设置，下次打开时恢复；命令行导出以参数为准，不读这里。"""
+    """导出设置，由界面的导出页保存；命令行导出时没写的参数用这里的。"""
 
     audio: str = ""  # 空表示没有特意选过，用默认的
     attach: list = field(default_factory=list)
@@ -380,6 +380,8 @@ class Project:
     def add(self, path):
         """加入一个文件，先放在第一路，对齐后由 assign 判断归属。"""
         clip = Clip(Path(path), auto_mic=True)
+        if clip.file.suffix.lower() in IMAGES:
+            raise BootlegError(f"{clip.file.name} 是图片，请在时间线页（命令行用 gap、picture）设置")
         if any(clip.file.resolve() == c.file.resolve() for c in self.files):
             raise BootlegError(f"已经添加过：{clip.file.name}")
         if not clip.media.video and not clip.media.audio:
@@ -396,6 +398,15 @@ class Project:
         self.remove(clip)
         getattr(self, (VIDEOS if clip.media.video else MICS)[index]).append(clip)
         clip.auto_mic = False
+
+    def find(self, name):
+        """按文件名（可以不写扩展名）或路径找工程里的文件。"""
+        found = [c for c in self.files if name in (c.file.name, c.file.stem)
+                 or c.file.resolve() == Path(name).resolve()]
+        if len(found) != 1:
+            raise BootlegError(f"有几个文件都叫 {name}，请写完整路径" if found else
+                               f"工程里没有 {name}。现有：{'、'.join(c.file.name for c in self.files)}")
+        return found[0]
 
     def place(self, clip, seconds):
         clip.position, clip.match = seconds, MANUAL
@@ -419,6 +430,15 @@ class Project:
     def format(self):
         """导出格式；wav 表示只要声音。"""
         return self.export.format or ("mkv" if self.videos else "wav")
+
+    def follow_output(self, output, aac=None):
+        """按输出文件的扩展名改格式；aac 是换成 .m4a 时用的设置。"""
+        ext = Path(output).suffix.lower()[1:]
+        if ext == "m4a":
+            self.export.sound = {**(aac or {}), "codec": "aac"} if self.export.sound.get("codec") != "aac" else self.export.sound
+        elif ext == "wav" and self.export.sound.get("codec") == "aac":
+            self.export.sound = {}
+        self.export.format = "wav" if ext == "m4a" else ext
 
     @property
     def cut_only(self):
@@ -457,7 +477,7 @@ class Project:
         missing = [c.file.name for c in self.files if c.position is None]
         if missing:
             raise BootlegError(f"这些文件还没有位置：{'、'.join(missing)}。"
-                               f"请在 {self.path.name} 里填写 position（秒）")
+                               "请先填写位置（命令行用 bootleg clip 工程 文件 --position 时间）")
         shift = min(c.position for c in self.videos or self.mics)
         if shift:
             for clip in self.files:
@@ -613,8 +633,8 @@ def load(path):
 # ---- 对齐 ----
 
 
-def create(path, video, mic1, mic2=(), overwrite=False, log=print, **more):
-    """more 是其余几路：video2、mic3 等。"""
+def create(path, video=(), mic1=(), mic2=(), overwrite=False, log=print, files=(), **more):
+    """files 自动判断归属；其余参数直接指定，more 是 video2、mic3 等。"""
     path = Path(path)
     if path.exists() and not overwrite:
         raise BootlegError(f"工程文件已存在：{path}（加 -y 覆盖）")
@@ -628,12 +648,22 @@ def create(path, video, mic1, mic2=(), overwrite=False, log=print, **more):
     for clip in project.mics:
         if not clip.media.audio:
             raise BootlegError(f"{clip.file} 中没有音轨")
-    files = [c.file.resolve() for c in project.files]
-    if len(set(files)) < len(files):
+    given = [c.file.resolve() for c in project.files]
+    if len(set(given)) < len(given):
         raise BootlegError("同一个文件被指定了多次")
-    locate(project, log)
+    for path in files:
+        project.add(path)
+    if not project.files:
+        raise BootlegError("请给出视频或录音文件")
+    realign(project, log)
     project.save()
     return project
+
+
+def realign(project, log=print, on_progress=lambda fraction: None):
+    """对齐全部文件，再判断归属；手动填写的位置和归属不变。"""
+    locate(project, log, on_progress)
+    assign(project, log)
 
 
 def locate(project, log=print, on_progress=lambda fraction: None):
@@ -753,7 +783,7 @@ def locate(project, log=print, on_progress=lambda fraction: None):
             cursor += clip.media.duration
     for clip in clips:
         if clip.position is None:
-            log(f"注意    {clip.file.name} 对不上，请在工程文件里手动填写 position")
+            log(f"注意    {clip.file.name} 对不上，请手动填写位置")
 
 
 def _by_recorder_clock(mics, anchor):

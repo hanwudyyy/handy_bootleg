@@ -60,7 +60,7 @@ bootleg
   视频也一样，重叠的分到不同的路，总时长最长的是视频1。
   手动改过的不会再被覆盖。
 - **自动保存**：工程存为第一个视频（没有视频时是第一个录音）旁边的同名 `.toml`，下次直接把它拖进来即可继续，命令行也能使用。
-- **导出设置**（声音、附带、混音比例、录音中断、时间段、格式、降编码）也随工程保存，保存位置不记。命令行 `export` 仍以参数为准。
+- **导出设置**（声音、附带、混音比例、录音中断、时间段、格式、降编码）也随工程保存，保存位置不记。命令行 `export`、`preview` 也用这些设置。
 - **只有一个视频、没有录音**时，填写时间段后导出就是裁剪，画面和声音都原样复制。
 - 笔记本上可能需要按住 fn 再按 F1～F6。覆盖已有文件前会先询问。
 
@@ -71,7 +71,7 @@ bootleg
 - **`sync` / `cut`**：一个视频配一个录音，或只裁剪一个视频，一条命令直接出成片，不留工程文件。
 - **`new` / `show` / `level` / `export` 等**：素材有好几段、有几个机位或几台相机、没有视频，或要调电平、换空档图片、先预览再导出。
   先建工程，再反复调整。
-- 不想记命令，就用上面的交互界面，两种情况都能处理。
+- 不想记命令，就用上面的交互界面，两种情况都能处理。两边用的是同一个工程文件，可以随时换着用。
 
 ## 单个视频加单个录音
 
@@ -107,8 +107,15 @@ bootleg cut show.mp4 --start 00:03:10 --end 01:45:00
 视频断成几段、录音也断成几段，或有几个机位录音时，先建一个工程，再反复调整。对齐只做一次。
 
 ```bash
-# 建工程：文件顺序随意，会自动排好并找出空档
-bootleg new show.toml --video A.mp4 B.mp4 C.mp4 --mic1 1a.wav 1b.wav --mic2 2.wav      # 最多到 --mic4
+# 建工程：把全部视频和录音列上，顺序随意，自动判断是第几路视频、第几个机位，排好并找出空档
+bootleg new show.toml A.mp4 B.mp4 C.mp4 1a.wav 1b.wav 2.wav
+bootleg new show.toml --video A.mp4 B.mp4 --mic1 1a.wav 1b.wav --mic2 2.wav      # 也可以自己指定，最多到 --mic4
+
+# 之后再改：添加文件（会重新对齐）、改归属、改位置、移出工程（不删除文件）
+bootleg add show.toml D.mp4 3.wav
+bootleg clip show.toml 2.wav --track mic1
+bootleg clip show.toml D.mp4 --position 1:23.5
+bootleg clip show.toml D.mp4 --remove
 
 # 时间线、空档、置信度、峰值、左右差、爆音位置
 bootleg show show.toml
@@ -126,16 +133,17 @@ bootleg gap show.toml --image poster.jpg       # 所有空档
 bootleg gap show.toml 2 --image encore.jpg     # 只改第 2 个
 bootleg gap show.toml --black
 
-# 只要声音：输出 24 bit wav，有没有视频都可以
-bootleg export show.toml -o final.wav --audio mic1
-
 # 弹窗预览 30 秒，按 a 切换音轨，q 关闭
 bootleg preview show.toml --at 12:30
 
-# 导出
+# 导出：没写的都用工程里保存的设置（在界面的导出页调整），文件名与界面一样
+bootleg export show.toml
+
+# 写了的参数只管这一次，不会改动保存的设置
+bootleg export show.toml -o final.wav --audio mic1        # 只要声音，有没有视频都可以
 bootleg export show.toml -o final.mkv --audio mic1
-bootleg export show.toml -o final.mkv --audio mic1 --attach original mic2
-bootleg export show.toml -o final.mkv --audio mix --mix mic1=0 mic2=-3
+bootleg export show.toml -o final.mkv --audio mic1 --attach original mic2        # --attach none 为不附带
+bootleg export show.toml -o final.mkv --mix mic1=0 mic2=-3
 ```
 
 - **范围**：从第一段画面开头到最后一段画面结尾（没有视频时是全部录音的范围），可用 `--start` / `--end` 再裁，起点同样会退到关键帧。
@@ -179,7 +187,8 @@ bootleg switch show.toml 14:10 --remove    # 取消 14:10 处生效的切换
 
 ## 降编码
 
-原样复制的成片与原片一样大。要上传或分享时，可以在最后导出时压小，画面和声音各自选择，默认都不压：
+原样复制的成片与原片一样大。要上传或分享时，可以在最后导出时压小，画面和声音各自选择，默认都不压
+（工程里保存了降编码、这次想原样导出时，用 `--video-codec copy`、`--audio-codec lossless`）：
 
 ```bash
 bootleg export show.toml -o small.mp4 --video-bitrate mid --audio-bitrate 256

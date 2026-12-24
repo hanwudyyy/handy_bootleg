@@ -1372,8 +1372,7 @@ class BootlegApp(App):
                 return
 
         def job(log, on_progress):
-            project.locate(p, log, on_progress)
-            project.assign(p, log)
+            project.realign(p, log, on_progress)
             return p
 
         if not self.busy:
@@ -1481,13 +1480,8 @@ class BootlegApp(App):
                 self.compress("video", rate=number(text, "Mbps 数，如 8"))
             else:
                 self.shown[id] = text
-                if id == "output" and (ext := Path(text).suffix.lower()[1:]) in (*FORMATS, "wav", "m4a"):
-                    export = self.project.export
-                    export.format = "wav" if ext == "m4a" else ext
-                    if ext == "m4a":
-                        export.sound = {**self.compression["sound"], "codec": "aac"}
-                    elif ext == "wav" and export.sound.get("codec") == "aac":
-                        export.sound = {}
+                if id == "output" and Path(text).suffix.lower()[1:] in (*FORMATS, "wav", "m4a"):
+                    self.project.follow_output(text, self.compression["sound"])
                     self.save()
                     self.show_export()
                 self.show_choices()

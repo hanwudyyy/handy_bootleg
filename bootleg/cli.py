@@ -3,6 +3,9 @@
 import argparse
 import shutil
 import sys
+from pathlib import Path
+
+from rich.cells import set_cell_size
 
 from . import compress, ffmpeg, findings, levels, pipeline, project, render, wave
 
@@ -87,16 +90,30 @@ def _mix_entry(text):
 
 
 def _add_project_commands(commands):
-    new = commands.add_parser("new", help="多段素材：对齐全部文件并建立工程")
+    new = commands.add_parser("new", help="对齐全部文件并建立工程")
     new.add_argument("project", help="工程文件，如 show.toml")
-    new.add_argument("--video", nargs="+", default=[], metavar="FILE", help="各段视频；没有画面时省略")
-    new.add_argument("--mic1", nargs="+", required=True, metavar="FILE", help="机位1 的录音文件")
+    new.add_argument("files", nargs="*", metavar="FILE", help="全部视频和录音，自动判断是第几路视频、第几个机位")
+    new.add_argument("--video", nargs="+", default=[], metavar="FILE", help="不用自动判断时，直接指定各段视频")
+    new.add_argument("--mic1", nargs="+", default=[], metavar="FILE", help="直接指定机位1 的录音文件")
     new.add_argument("--mic2", nargs="+", default=[], metavar="FILE", help="机位2 的录音文件；还有 --mic3、--mic4")
     new.add_argument("--video2", nargs="+", default=[], metavar="FILE",
                      help="另一台相机同时拍的视频；还有 --video3、--video4")
     for name in ("mic3", "mic4", "video3", "video4"):
         new.add_argument(f"--{name}", nargs="+", default=[], help=argparse.SUPPRESS)
     new.add_argument("-y", "--overwrite", action="store_true", help="覆盖已有工程")
+
+    add = commands.add_parser("add", help="工程：添加文件并重新对齐")
+    add.add_argument("project")
+    add.add_argument("files", nargs="+", metavar="FILE")
+
+    clip = commands.add_parser("clip", help="工程：改一个文件的归属、位置，或移出工程")
+    clip.add_argument("project")
+    clip.add_argument("file", metavar="FILE", help="文件名，可以不写扩展名")
+    clip.add_argument("--track", choices=["video1", *project.VIDEOS[1:], *project.MICS],
+                      help="属于第几路视频、第几个机位")
+    clip.add_argument("--position", type=_position, metavar="TIME",
+                      help="在时间线上的位置；早于开头的写成 --position=-0:05")
+    clip.add_argument("--remove", action="store_true", help="移出工程，不删除文件")
 
     show = commands.add_parser("show", help="工程：查看时间线、空档、电平和爆音")
     show.add_argument("project")
@@ -140,12 +157,11 @@ def _add_project_commands(commands):
 
     audio = argparse.ArgumentParser(add_help=False)
     audio.add_argument("project")
-    audio.add_argument("--audio", choices=[*project.TRACKS, "mix"], default="mic1",
-                       help="输出哪条声音（默认 mic1）")
+    audio.add_argument("--audio", choices=[*project.TRACKS, "mix"], 
+                       help="输出哪条声音")
     audio.add_argument("--mix", nargs="+", type=_mix_entry, metavar="TRACK=DB",
-                       help="混音比例，与 --audio mix 一起使用，如 mic1=0 mic2=-3")
-    audio.add_argument("--fill", choices=["original"], help="录音中断处用视频原声补上（默认静音）")
-
+                       help="混音，并指定比例，如 mic1=0 mic2=-3")
+    audio.add_argument("--fill", choices=["original", "silence"], help="录音中断处用视频原声补上，还是静音")
     audio.add_argument("--size", metavar="SIZE",
                        help="成片尺寸：视频规格不同时从素材里选一种，如 1920x1080；没有视频时可选 "
                             "1920x1080、3840x2160 或 photo（照片原尺寸）；auto 为默认")
@@ -153,21 +169,22 @@ def _add_project_commands(commands):
     preview.add_argument("--at", type=parse_time, default=0.0, metavar="TIME", help="从哪里开始")
     preview.add_argument("--duration", type=parse_time, default=30.0, metavar="TIME", help="默认 30 秒")
 
-    export = commands.add_parser("export", parents=[audio], help="工程：导出成片")
-    export.add_argument("-o", "--output", required=True, help="输出路径（.mkv / .mp4 / .mov；.wav、.m4a 只要声音）")
-    export.add_argument("--attach", nargs="+", choices=project.TRACKS, default=[],
-                        help="附带的其他音轨，可在播放器里切换")
+    export = commands.add_parser("export", parents=[audio], help="工程：导出成片",
+                                 description="没写的参数用工程里保存的设置（在界面的导出页调整）；写了的只管这一次。")
+    export.add_argument("-o", "--output", help="输出路径，默认在第一个素材旁边（.mkv / .mp4 / .mov；.wav、.m4a 只要声音）")
+    export.add_argument("--attach", nargs="+", choices=[*project.TRACKS, "none"],
+                        help="附带的其他音轨，可在播放器里切换；none 为不附带")
     export.add_argument("--start", type=parse_time, metavar="TIME", help="起始时间，以时间线为准")
     export.add_argument("--end", type=parse_time, metavar="TIME", help="结束时间，以时间线为准")
     export.add_argument("--dry-run", action="store_true", help="只打印 ffmpeg 命令")
     export.add_argument("-y", "--overwrite", action="store_true", help="覆盖已有输出文件")
-    small = export.add_argument_group("视频降编码（不加这些参数时原样复制）")
-    small.add_argument("--video-codec", choices=compress.NAMES, help="默认 h265")
+    small = export.add_argument_group("视频降编码")
+    small.add_argument("--video-codec", choices=[*compress.NAMES, "copy"], help="copy 为原样复制")
     small.add_argument("--video-bitrate", type=_bitrate, metavar="RATE",
                        help="high、mid（默认）、low，按画面大小换算；或 Mbps 数，如 12")
     small.add_argument("--video-height", type=int, choices=compress.HEIGHTS, help="缩小到 4K、1080p 或 720p")
-    small = export.add_argument_group("音频降编码（不加这些参数时无损）")
-    small.add_argument("--audio-codec", choices=("aac", "pcm"))
+    small = export.add_argument_group("音频降编码")
+    small.add_argument("--audio-codec", choices=("aac", "pcm", "lossless"))
     small.add_argument("--audio-bitrate", type=int, choices=compress.KBPS, help="AAC 的 kbps，默认 256")
     small.add_argument("--audio-depth", type=int, choices=compress.DEPTHS, help="PCM 的位深，默认 24；32 为浮点，超过 0 dB 也不会削顶")
     small.add_argument("--audio-rate", type=int, choices=compress.SAMPLE_RATES, help="采样率，只降不升")
@@ -182,30 +199,52 @@ def _bitrate(text):
         raise argparse.ArgumentTypeError(f"无效码率 {text!r}，请用 high、mid、low 或 Mbps 数") from None
 
 
-def _compression(args):
-    """取出 export 的降编码参数，换成 render.export 的 video 和 sound；没给编码时从其他参数推断。"""
-    take = lambda **names: {k: v for k, name in names.items() if (v := args.pop(name)) is not None}
+def _position(text):
+    return -parse_time(text[1:]) if text.startswith("-") else parse_time(text)
+
+
+def _options(p, args):
+    """保存的设置加上命令行里写了的参数 → 导出参数。只改内存里的 p，不写进工程文件。"""
+    given = {k: v for k in ("audio", "attach", "mix", "fill", "start", "end") if (v := args.get(k)) is not None}
+    if "mix" in given:
+        given["mix"] = p.export.mix = dict(given["mix"])
+        given.setdefault("audio", "mix")
+    if "fill" in given:
+        given["fill"] = given["fill"] == "original"
+    if given.get("attach") == ["none"]:
+        given["attach"] = []
+    p.export.audio = given.get("audio", p.export.audio)
+    if args["size"] not in (None, "auto", *p.sizes):
+        raise ffmpeg.BootlegError(f"没有这种尺寸：{args['size']}（可选 auto、{'、'.join(p.sizes)}）")
+    p.size = args["size"] or p.size
+    return {**p.export_options(), **given}
+
+
+def _compression(p, args):
+    """把降编码的参数并进 p.export；没给编码时从其他参数推断。"""
+    take = lambda **names: {k: v for k, name in names.items() if (v := args[name]) is not None}
     video = take(codec="video_codec", rate="video_bitrate", height="video_height")
     sound = take(codec="audio_codec", kbps="audio_bitrate", depth="audio_depth", rate="audio_rate")
-    if "kbps" in sound and ("depth" in sound or sound.get("codec") == "pcm"):
+    codec = sound.get("codec")
+    if "kbps" in sound and ("depth" in sound or codec == "pcm"):
         raise ffmpeg.BootlegError("--audio-bitrate 只用于 AAC，PCM 请用 --audio-depth")
-    if sound.get("codec") == "aac" and "depth" in sound:
+    if codec == "aac" and "depth" in sound:
         raise ffmpeg.BootlegError("--audio-depth 只用于 PCM，AAC 请用 --audio-bitrate")
-    if sound and "codec" not in sound:
-        aac = "kbps" in sound or args["output"].lower().endswith(".m4a")
-        if not aac and "depth" not in sound and not args["output"].lower().endswith(".wav"):
-            raise ffmpeg.BootlegError("--audio-rate 需要与 --audio-codec 一起使用")
-        sound["codec"] = "aac" if aac else "pcm"
+    if (video.get("codec") == "copy" and len(video) > 1) or (codec == "lossless" and len(sound) > 1):
+        raise ffmpeg.BootlegError("copy、lossless 不能与其他降编码参数一起使用")
     if video:
-        args["video"] = {"codec": "h265", **video}
+        p.export.video = {} if video.get("codec") == "copy" else {"codec": "h265", **p.export.video, **video}
     if sound:
-        args["sound"] = sound
+        saved = p.export.sound.get("codec") or ("pcm" if p.format == "wav" else None)
+        codec = codec or ("aac" if "kbps" in sound else "pcm" if "depth" in sound else saved)
+        if not codec:
+            raise ffmpeg.BootlegError("--audio-rate 需要与 --audio-codec 一起使用")
+        p.export.sound = {} if codec == "lossless" else {**p.export.sound, **sound, "codec": codec}
 
 
 def print_project(p):
     p.check()
-    for track in p.tracks:
-        levels.summary(p, track)  # 先测量完，免得进度文字夹在表格中间
+    levels.measure_all(p)  # 先测量完，免得进度文字夹在表格中间
     print(f"{p.path}    总长 {format_time(p.end)}")
     print("画面" if p.videos else "画面（没有视频，导出成视频时使用）")
     for a, b, picture in () if p.videos else p.visuals():
@@ -268,6 +307,14 @@ def run_project_command(command, args):
     p = project.load(path)
     if command == "show":
         print_project(p)
+    elif command == "add":
+        for file in args["files"]:
+            p.add(file)
+        project.realign(p)
+        p.save()
+        print_project_summary(p)
+    elif command == "clip":
+        change_clip(p, **args)
     elif command == "wave":
         p.check()
         start, end = args["start"] or 0.0, min(args["end"] or p.end, p.end)
@@ -316,16 +363,38 @@ def run_project_command(command, args):
         print(f"已设置{'全部空档' if number is None else f'第 {number} 个空档'}："
               f"{image or '黑场'}")
     else:
-        args["fill"] = args["fill"] == "original"
-        args["mix"] = dict(args["mix"]) if args["mix"] else None
-        size = args.pop("size")  # 只用于这一次，不写进工程
         p.check()
-        if size not in (None, "auto", *p.sizes):
-            raise ffmpeg.BootlegError(f"没有这种尺寸：{size}（可选 auto、{'、'.join(p.sizes)}）")
-        p.size = size or p.size
-        if command == "export":
-            _compression(args)
-        (render.preview if command == "preview" else render.export)(p, **args)
+        if command == "preview":
+            options = {k: v for k, v in _options(p, args).items() if k in ("audio", "mix", "fill")}
+            render.preview(p, at=args["at"], duration=args["duration"], **options)
+            return
+        if args["output"]:
+            p.follow_output(args["output"])
+        _compression(p, args)
+        options = _options(p, args)
+        output = Path(args["output"] or p.default_output)
+        levels.measure_all(p)
+        for name, text in pipeline.summary(p, output, **options):
+            print(f"{set_cell_size(name, 8)}{text}")
+        pipeline.export(p, output, args["overwrite"], args["dry_run"], **options)
+
+
+def change_clip(p, file, track, position, remove):
+    clip = p.find(file)
+    if remove == (track is not None or position is not None):
+        raise ffmpeg.BootlegError("请指定 --track、--position，或单独用 --remove")
+    if remove:
+        if len(p.files) == 1:
+            raise ffmpeg.BootlegError("这是工程里最后一个文件，不能移除")
+        p.remove(clip)
+    if track:
+        if track.startswith("video") != bool(clip.media.video):
+            raise ffmpeg.BootlegError(f"{clip.file.name} 是{'视频' if clip.media.video else '录音'}，不能放到 {track}")
+        p.move(clip, int(track[-1]) - 1)
+    if position is not None:
+        p.place(clip, position)
+    p.save()
+    print_project_summary(p)
 
 
 def set_picture(p, at, image, black, remove):
@@ -345,7 +414,10 @@ def set_picture(p, at, image, black, remove):
 
 def print_project_summary(p):
     print(f"工程    {p.path}")
-    if all(c.position is not None for c in p.files):
+    missing = [c.file.name for c in p.files if c.position is None]
+    if missing:
+        print(f"对不上  {'、'.join(missing)}\n        填写位置：bootleg clip {p.path} 文件名 --position 1:23.5")
+    else:
         print_project(p)
 
 
