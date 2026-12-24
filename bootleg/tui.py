@@ -113,6 +113,19 @@ class Radio(RadioButton):
         return Content("(•)" if self.value else "( )")
 
 
+class Choice(RadioSet):
+    """选项横着排，所以左右键选，上下键留给换行。"""
+
+    BINDINGS = [
+        Binding("left", "previous_button"), Binding("right", "next_button"),
+        Binding("up", "app.row(-1)"), Binding("down", "app.row(1)"),
+    ]
+
+
+class Bar(Button, can_focus=False):
+    """页签和底部按钮：都有对应的功能键，Tab 不在这里停。"""
+
+
 class Status(Static):
     """底部一行：平时显示最新消息，处理时显示进度条。"""
 
@@ -159,12 +172,11 @@ def put(line, column, text):
 class Canvas(Widget, can_focus=True):
     """共用光标和缩放的绘图区。子类的 lines() 返回 [(左侧文字, 逐格内容, 逐格样式)]。"""
 
-    BINDINGS = [
+    BINDINGS = [  # 其余的键在整页都有效，见 CanvasPage
         Binding("left", "move(-1)"), Binding("right", "move(1)"),
         Binding("shift+left", "move(-10)"), Binding("shift+right", "move(10)"),
         Binding("home", "move(-1000000)"), Binding("end", "move(1000000)"),
-        Binding("plus,equals_sign", "zoom(0.5)"), Binding("minus", "zoom(2.0)"),
-        Binding("n", "next"), Binding("space", "app.preview"),
+        Binding("space", "app.preview"),
     ]
 
     reach = 0.0  # 光标离空档多近（秒）就算落在空档里
@@ -180,12 +192,6 @@ class Canvas(Widget, can_focus=True):
     def action_move(self, steps):
         start, end = self.app.view
         self.app.move_cursor(self.app.cursor_time + steps * (end - start) / self.columns, self.reach)
-
-    def action_zoom(self, factor):
-        self.app.zoom(factor)
-
-    def action_switch(self, video):
-        self.app.switch(video)
 
     def on_click(self, event):
         start, end = self.app.view
@@ -215,11 +221,6 @@ def blank(width):
 
 
 class Timeline(Canvas):
-    BINDINGS = [
-        *(Binding(str(i), f"switch({i})") for i in range(1, len(VIDEOS) + 1)),
-        Binding("delete,backspace", "app.unswitch"),
-    ]
-
     @property
     def reach(self):
         """半格：短空档占不满一格，点在它那一格上也要能选中。"""
@@ -333,11 +334,45 @@ class Waves(Canvas):
             self.app.move_cursor(next((t for t in spots if t > self.app.cursor_time + step / 2), spots[0]))
 
 
+class CanvasPage(Vertical):
+    """时间线页和电平页：焦点在哪个控件上，图的快捷键都有效（正在输入文字时除外）。"""
+
+    BINDINGS = [
+        Binding("plus,equals_sign", "zoom(0.5)"), Binding("minus", "zoom(2.0)"), Binding("n", "next"),
+        *(Binding(str(i), f"switch({i})") for i in range(1, len(VIDEOS) + 1)),
+        Binding("delete,backspace", "unswitch"),
+    ]
+
+    def action_zoom(self, factor):
+        self.app.zoom(factor)
+
+    def action_next(self):
+        self.query_one(Canvas).action_next()
+
+    def action_switch(self, video):
+        if self.id == "page1":
+            self.app.switch(video)
+
+    def action_unswitch(self):
+        if self.id == "page1":
+            self.app.action_unswitch()
+
+
+class FormPage(VerticalScroll):
+    """导出页：上下键换行，翻页键滚动。"""
+
+    BINDINGS = [Binding("up", "app.row(-1)"), Binding("down", "app.row(1)")]
+
+
+class Files(DataTable):
+    BINDINGS = [Binding("delete,backspace", "app.remove")]
+
+
 # ---- 对话框 ----
 
 
 class Confirm(ModalScreen):
-    BINDINGS = [("escape", "dismiss(False)")]
+    BINDINGS = [("escape", "dismiss(False)"), ("left", "app.focus_previous"), ("right", "app.focus_next")]
 
     def __init__(self, message, yes):
         super().__init__()
@@ -355,27 +390,73 @@ class Confirm(ModalScreen):
         self.dismiss(event.button.id == "yes")
 
 
+KEYS = """\
+所有页面
+  F2 F3       上一页、下一页
+  F4          从光标处预览 30 秒（预览窗口里 a 换音轨，q 关闭）
+  F5 F6       开始对齐；导出（先到导出页，再按一次开始）
+  Tab ↑ ↓     移到下一项、换行；Shift+Tab 往回
+  ← → 回车    在一组选项里移动、选中；按钮和勾选也用回车
+  Esc         从输入框或选项回到表格、图；处理中则取消任务
+  L           日志（正在输入文字时先按 Esc）
+  Ctrl+Q      退出
+
+文件页
+  回车        路径框空着时打开浏览窗口，空格勾选，回车添加
+  ↑ ↓ 回车    选文件、改它的归属和位置
+  Delete      把选中的文件移出工程（不会删除文件）
+
+时间线页、电平页
+  ← →         移动光标，加 Shift 更快；Home End 到开头、结尾
+  + -         放大、缩小
+  N           下一个空档、下一处爆音
+  1～4        时间线页：从光标处起改用第几路视频
+  Delete      时间线页：取消光标处生效的切换
+
+导出页
+  PageUp、PageDown 滚动"""
+
+
 class LogView(ModalScreen):
     BINDINGS = [("escape", "dismiss"), ("l", "dismiss")]
 
-    def __init__(self, messages):
+    def __init__(self, messages, title="日志", end=True):
         super().__init__()
-        self.messages = messages
+        self.messages, self.heading, self.end = messages, title, end
 
     def compose(self):
         with Vertical(classes="dialog tall"):
-            yield Label("日志 · Esc 关闭")
+            yield Label(f"{self.heading} · ↑↓ 滚动 · Esc 关闭")
             with VerticalScroll():
                 yield Static(Content("\n".join(self.messages) or "还没有消息"))
 
     def on_mount(self):
-        self.query_one(VerticalScroll).scroll_end(animate=False)
+        if self.end:
+            self.query_one(VerticalScroll).scroll_end(animate=False)
 
 
 class MediaTree(DirectoryTree):
+    BINDINGS = [Binding("space", "mark")]
+
     def __init__(self, path, extensions):
         super().__init__(path)
         self.extensions = extensions
+        self.marked = []  # 勾选的文件，按勾选的先后
+
+    def action_mark(self):
+        """勾选文件并移到下一个；在文件夹上则是展开、收起。"""
+        node = self.cursor_node
+        if node is None or node.data.path.is_dir():
+            self.action_toggle_node()
+            return
+        path = node.data.path
+        self.marked.remove(path) if path in self.marked else self.marked.append(path)
+        node.refresh()
+        self.action_cursor_down()
+
+    def render_label(self, node, base_style, style):
+        label = super().render_label(node, base_style, style)
+        return Text.assemble("[x] ", label) if node.data and node.data.path in self.marked else label
 
     def filter_paths(self, paths):
         return [p for p in paths if not p.name.startswith(".")
@@ -391,7 +472,8 @@ class Picker(ModalScreen):
 
     def compose(self):
         with Vertical(classes="dialog tall"):
-            yield Label("回车选择文件 · 退格键到上级文件夹 · Esc 关闭")
+            several = " · 空格勾选多个" if self.extensions is MEDIA else ""
+            yield Label(f"回车选择{several} · 退格键到上级文件夹 · Esc 关闭")
             yield MediaTree(self.folder, self.extensions)
 
     def action_up(self):
@@ -400,7 +482,7 @@ class Picker(ModalScreen):
 
     def on_directory_tree_file_selected(self, event):
         event.stop()
-        self.dismiss(event.path)
+        self.dismiss(self.query_one(MediaTree).marked or [event.path])
 
 
 # ---- 主程序 ----
@@ -425,11 +507,17 @@ class BootlegApp(App):
     ENABLE_COMMAND_PALETTE = False
     HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (100, "-wide")]
     BINDINGS = [
+        Binding("f1", "help", priority=True),
         Binding("f2", "step(-1)", priority=True),
         Binding("f3", "step(1)", priority=True),
+        Binding("f4", "preview", priority=True),
         Binding("f5", "align", priority=True),
         Binding("f6", "export", priority=True),
         Binding("l", "log"),
+        Binding("up", "row(-1)"),
+        Binding("down", "row(1)"),
+        Binding("left", "focus_previous"),
+        Binding("right", "focus_next"),
         Binding("escape", "cancel"),
         Binding("ctrl+q", "quit", priority=True),
         Binding("ctrl+c", "quit", priority=True),
@@ -538,17 +626,17 @@ class BootlegApp(App):
             yield Static(id="where")
         with Horizontal(id="tabs"):
             for i, name in enumerate(PAGES):
-                yield Button(f" {i + 1} {name} ", id=f"tab{i}")
+                yield Bar(f" {i + 1} {name} ", id=f"tab{i}")
         with ContentSwitcher(id="pages", initial="page0"):
             with Vertical(id="page0"):
                 with Horizontal(classes="row"):
-                    yield Field(placeholder="把所有视频和录音拖进来，或输入路径后回车", id="path")
+                    yield Field(placeholder="把视频和录音拖进来，或输入路径；直接回车可浏览", id="path")
                     yield Button("[浏览]", id="browse")
-                yield DataTable(id="files", cursor_type="row", classes="gap")
+                yield Files(id="files", cursor_type="row", classes="gap")
                 with Horizontal(classes="row"):
                     yield Static(id="chosen")
                 with Horizontal(classes="row", id="detail"):
-                    with RadioSet(id="mic"):
+                    with Choice(id="mic"):
                         for track in MICS:
                             yield Radio(TRACK_NAMES[track])
                     yield Label("位置")
@@ -560,18 +648,18 @@ class BootlegApp(App):
                 yield DataTable(id="findings", cursor_type="row", show_header=False)
                 with Horizontal(classes="row gap"):
                     yield Button("[开始对齐 F5]", id="align")
-            with Vertical(id="page1"):
+            with CanvasPage(id="page1"):
                 yield Timeline(id="timeline")
                 with Horizontal(classes="row", id="scenerow"):
                     yield Label("从光标起用")
-                    with RadioSet(id="lane"):
+                    with Choice(id="lane"):
                         for i in range(1, len(VIDEOS) + 1):
                             yield Radio(f"视频{i}")
                     yield Button("[取消切换]", id="unswitch")
                     yield Static(id="scene")
                 with Horizontal(classes="row"):
                     yield Static(id="gapname")
-                    with RadioSet(id="picture"):
+                    with Choice(id="picture"):
                         yield Radio("黑场")
                         yield Radio("图片")
                     yield Field(placeholder="拖入图片，或输入路径后回车", id="image")
@@ -580,9 +668,9 @@ class BootlegApp(App):
                     yield Button("[从光标处换一张]", id="split")
                     yield Button("[删除这一段]", id="merge")
                 yield Static(id="timelinehint", classes="hint")
-            with Vertical(id="page2"):
+            with CanvasPage(id="page2"):
                 with Horizontal(classes="row"):
-                    with RadioSet(id="track"):
+                    with Choice(id="track"):
                         for track in TRACKS:
                             yield Radio(TRACK_NAMES[track])
                 yield Waves(id="waves")
@@ -597,13 +685,13 @@ class BootlegApp(App):
                     yield Button("[自动]", id="autobalance")
                     yield Check("修复爆音", id="declip")
                 yield Static(id="levelinfo", classes="hint")
-                yield Static("←→ 移动 · + - 缩放 · N 下一处爆音 · 空格 预览", classes="hint")
-            with VerticalScroll(id="page3", can_focus=False):
+                yield Static("←→ 移动 · + - 缩放 · N 下一处爆音 · F4 预览", classes="hint")
+            with FormPage(id="page3", can_focus=False):
                 with Horizontal(id="columns"):
                     with Vertical(id="options"):
                         with Horizontal(classes="row"):
                             yield Label("导出")
-                            with RadioSet(id="kind"):
+                            with Choice(id="kind"):
                                 yield Radio("只要声音")
                                 yield Radio("视频", value=True)
                         with Horizontal(classes="row", id="picturerow"):
@@ -612,7 +700,7 @@ class BootlegApp(App):
                             yield Button("[去设置]", id="visual")
                         with Horizontal(classes="row", id="audiorow"):
                             yield Label("声音")
-                            with RadioSet(id="audio"):
+                            with Choice(id="audio"):
                                 for sound in SOUNDS:
                                     yield Radio(TRACK_NAMES.get(sound, "混音"))
                         with Horizontal(classes="row", id="attachrow"):
@@ -628,7 +716,7 @@ class BootlegApp(App):
                                 yield Label("dB")
                         with Horizontal(classes="row", id="fillrow"):
                             yield Label("录音中断")
-                            with RadioSet(id="fill"):
+                            with Choice(id="fill"):
                                 yield Radio("静音", value=True)
                                 yield Radio("用原声补")
                         for id, label, hint in (("start", "开始", "开头，如 3:10"),
@@ -638,53 +726,53 @@ class BootlegApp(App):
                                 yield Field(placeholder=hint, id=id)
                         with Horizontal(classes="row", id="sizerow"):
                             yield Label("尺寸")
-                            with RadioSet(id="size"):
+                            with Choice(id="size"):
                                 for _ in range(3):
                                     yield Radio("")
                         yield Static(id="sizehint", classes="hint")
                         with Vertical(id="videosection"):
                             with Horizontal(classes="row"):
                                 yield Label("视频编码")
-                                with RadioSet(id="vcodec"):
+                                with Choice(id="vcodec"):
                                     for name in ("原样", "H.265", "H.264"):
                                         yield Radio(name)
                             with Horizontal(classes="row", id="vraterow"):
                                 yield Label("  码率")
-                                with RadioSet(id="vrate"):
+                                with Choice(id="vrate"):
                                     for name in ("高", "中", "低", "自填"):
                                         yield Radio(name)
                                 yield Field(id="mbps", classes="short")
                                 yield Label("Mbps")
                             with Horizontal(classes="row", id="vheightrow"):
                                 yield Label("  分辨率")
-                                with RadioSet(id="vheight"):
+                                with Choice(id="vheight"):
                                     for name in ("原样", "4K", "1080p", "720p"):
                                         yield Radio(name)
                         with Vertical(id="soundsection"):
                             with Horizontal(classes="row"):
                                 yield Label("音频编码")
-                                with RadioSet(id="acodec"):
+                                with Choice(id="acodec"):
                                     for name in ("无损", "AAC", "PCM"):
                                         yield Radio(name)
                             with Horizontal(classes="row", id="akbpsrow"):
                                 yield Label("  码率")
-                                with RadioSet(id="akbps"):
+                                with Choice(id="akbps"):
                                     for kbps in KBPS:
                                         yield Radio(str(kbps))
                                 yield Label("kbps")
                             with Horizontal(classes="row", id="adepthrow"):
                                 yield Label("  位深")
-                                with RadioSet(id="adepth"):
+                                with Choice(id="adepth"):
                                     for depth in DEPTHS:
                                         yield Radio(f"{depth} bit")
                             with Horizontal(classes="row", id="araterow"):
                                 yield Label("  采样率")
-                                with RadioSet(id="arate"):
+                                with Choice(id="arate"):
                                     for _ in range(4):
                                         yield Radio("")
                         with Horizontal(classes="row", id="formatrow"):
                             yield Label("格式")
-                            with RadioSet(id="format"):
+                            with Choice(id="format"):
                                 for name in FORMATS:
                                     yield Radio(name, value=name == "mkv")
                         with Horizontal(classes="row"):
@@ -695,11 +783,11 @@ class BootlegApp(App):
                     yield Button("[确认导出 F6]", id="export")
         with Horizontal(id="statusbar"):
             yield Status(id="status")
-            yield Static("L 日志", classes="hint")
+            yield Static("F1 按键 · L 日志", classes="hint")
         with Horizontal(id="bottom"):
-            yield Button("[上一步 F2]", id="previous")
-            yield Button("[下一步 F3]", id="next")
-            yield Button("[预览 空格]", id="preview")
+            yield Bar("[上一步 F2]", id="previous")
+            yield Bar("[下一步 F3]", id="next")
+            yield Bar("[预览 F4]", id="preview")
             yield Static("Esc 取消 · Ctrl+Q 退出", id="keys", classes="hint")
 
     def on_mount(self):
@@ -723,7 +811,22 @@ class BootlegApp(App):
         self.page = page
         self.query_one("#pages").current = f"page{page}"
         self.refresh_all()
-        self.query_one(("#files", "#timeline", "#waves", "#audio")[page]).focus()
+        self.home()
+
+    def home(self):
+        """焦点回到这一页的主要部分。"""
+        self.query_one(("#files", "#timeline", "#waves", "#audio")[self.page]).focus()
+
+    def action_row(self, step):
+        """焦点移到上一行或下一行的第一个控件。"""
+        if self.focused is None:
+            self.home()
+            return
+        here = self.focused.region.y
+        rows = [w for w in self.screen.focus_chain if (w.region.y - here) * step > 0]
+        if rows:
+            nearest = min(abs(w.region.y - here) for w in rows)
+            next(w for w in rows if abs(w.region.y - here) == nearest).focus()
 
     def action_step(self, step):
         if len(self.screen_stack) == 1 and 0 <= self.page + step < len(PAGES):
@@ -772,6 +875,7 @@ class BootlegApp(App):
             for radio in group.query(Radio):
                 radio.value = radio is chosen
         group._pressed_button = chosen
+        group._selected = index  # 键盘的高亮跟着走
         group.post_message(RadioSet.Changed(group, chosen))
 
     def show_files(self):
@@ -874,7 +978,7 @@ class BootlegApp(App):
         self.query_one("#cutrow").display = not video
         self.query_one("#merge").display = self.gap > 1
         self.query_one("#timelinehint").update(
-            f"←→ 移动 · + - 缩放 · N 下一{'个空档' if video else '张画面'} · 空格 预览"
+            f"←→ 移动 · + - 缩放 · N 下一{'个空档' if video else '张画面'} · F4 预览"
             + (" · 1～4 切换 · Delete 取消切换" if len(self.project.lanes) > 1 else ""))
         self.show_scene()
         for id in ("picture", "image", "pick"):
@@ -942,6 +1046,7 @@ class BootlegApp(App):
         self.save()
         self.write(f"已取消 {format_time(cut.start)} 的切换")
         self.show_gap()
+        self.query_one("#timeline").focus()
 
     def show_level(self):
         p = self.project
@@ -1417,7 +1522,9 @@ class BootlegApp(App):
     def on_input_submitted(self, event):
         if event.input.id != "path":
             self.commit(event.input)
-        elif event.value.strip():
+        elif not event.value.strip():
+            self.browse(MEDIA)
+        else:
             paths = parse_paths(event.value)
             if paths:
                 event.input.clear()
@@ -1501,6 +1608,7 @@ class BootlegApp(App):
         self.gap -= 1
         self.save()
         self.show_gap()
+        self.query_one("#timeline").focus()
 
     def action_visual(self):
         self.go(TIMELINE)
@@ -1512,7 +1620,10 @@ class BootlegApp(App):
         self.show_level()
 
     def on_data_table_row_selected(self, event):
-        if event.data_table.id == "findings" and self.found[event.cursor_row].action:
+        if event.data_table.id == "files":
+            if self.clip:
+                self.query_one("#mic").focus()
+        elif self.found[event.cursor_row].action:
             self.handle(self.found[event.cursor_row].action)
 
     def on_data_table_row_highlighted(self, event):
@@ -1712,6 +1823,8 @@ class BootlegApp(App):
     def action_cancel(self):
         if self.busy:
             self.cancel.set()
+        else:
+            self.home()
 
     async def action_quit(self):
         """有任务时先取消，等半成品清理完再退出。"""
@@ -1743,9 +1856,13 @@ class BootlegApp(App):
     @work
     async def browse(self, extensions):
         folder = self.clip.file.resolve().parent if self.clip else Path.cwd()
-        path = await self.push_screen_wait(Picker(folder, extensions))
-        if path:
-            self.add_files([path])
+        paths = await self.push_screen_wait(Picker(folder, extensions))
+        if paths:
+            self.add_files(paths)
+
+    def action_help(self):
+        if len(self.screen_stack) == 1:
+            self.push_screen(LogView([KEYS], "按键", end=False))
 
     def action_log(self):
         if len(self.screen_stack) == 1:
