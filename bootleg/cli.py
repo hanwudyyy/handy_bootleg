@@ -100,7 +100,11 @@ def _add_project_commands(commands):
     new.add_argument("project", help="工程文件，如 show.toml")
     new.add_argument("--video", nargs="+", default=[], metavar="FILE", help="各段视频；没有画面时省略")
     new.add_argument("--mic1", nargs="+", required=True, metavar="FILE", help="机位1 的录音文件")
-    new.add_argument("--mic2", nargs="+", default=[], metavar="FILE", help="机位2 的录音文件")
+    new.add_argument("--mic2", nargs="+", default=[], metavar="FILE", help="机位2 的录音文件；还有 --mic3、--mic4")
+    new.add_argument("--video2", nargs="+", default=[], metavar="FILE",
+                     help="另一台相机同时拍的视频；还有 --video3、--video4")
+    for name in ("mic3", "mic4", "video3", "video4"):
+        new.add_argument(f"--{name}", nargs="+", default=[], help=argparse.SUPPRESS)
     new.add_argument("-y", "--overwrite", action="store_true", help="覆盖已有工程")
 
     show = commands.add_parser("show", help="工程：查看时间线、空档、电平和爆音")
@@ -120,6 +124,13 @@ def _add_project_commands(commands):
     level.add_argument("--left", type=float, metavar="DB", help="左声道增减")
     level.add_argument("--right", type=float, metavar="DB", help="右声道增减")
     level.add_argument("--declip", action=argparse.BooleanOptionalAction, help="修复爆音（较慢）")
+
+    switch = commands.add_parser("switch", help="工程：有几路视频时，从某个时间起改用另一路画面")
+    switch.add_argument("project")
+    switch.add_argument("at", type=parse_time, metavar="TIME", help="从哪里开始，会挪到最近的关键帧")
+    choice = switch.add_mutually_exclusive_group(required=True)
+    choice.add_argument("video", nargs="?", type=int, choices=range(1, len(project.VIDEOS) + 1), help="第几路视频")
+    choice.add_argument("--remove", action="store_true", help="取消这个时间生效的切换")
 
     gap = commands.add_parser("gap", help="工程：设置画面空档显示什么")
     gap.add_argument("project")
@@ -166,24 +177,21 @@ def print_project(p):
     for track in p.tracks:
         levels.summary(p, track)  # 先测量完，免得进度文字夹在表格中间
     print(f"{p.path}    总长 {format_time(p.end)}")
-    print("画面" if p.video else "画面（没有视频，导出成视频时使用）")
-    for a, b, picture in () if p.video else p.visuals():
+    print("画面" if p.videos else "画面（没有视频，导出成视频时使用）")
+    for a, b, picture in () if p.videos else p.visuals():
         print(f"  {format_time(a)} → {format_time(b)}  {picture.name if picture else '黑场'}")
-    if len(p.formats if p.video else ()) > 1:
+    if len(p.formats if p.videos else ()) > 1:
         print(f"  成片尺寸 {p.chosen_size}（可选 {'、'.join(p.sizes)}）")
-    gaps = p.gap_list()
-    for clip in p.segments:
-        end = clip.to_timeline(clip.frames[1])
-        print(f"  {format_time(max(0, clip.position))} → {format_time(end)}  {clip.file.name}"
-              f"  {clip.match}")
-        for number, (a, b) in enumerate(gaps, 1):
-            if abs(a - end) < 1e-6:
-                picture = p.gap_picture(number)
-                print(f"  {format_time(a)} → {format_time(b)}  空档 {number}（{b - a:.1f} 秒）："
-                      f"{picture.name if picture else '黑场'}")
+    if len(p.lanes) > 1:
+        for video, clips in p.lanes.items():
+            for clip in clips:
+                print(f"  视频{video}  {format_time(max(0, clip.position))} → {format_time(clip.end)}"
+                      f"  {clip.file.name}  {clip.match}")
+        print("成片")
+    print_scenes(p)
     for track in p.tracks:
         print(f"{project.TRACK_NAMES[track]} {track}")
-        if track != "original":
+        if track not in project.ORIGINALS:
             for clip in p.clips(track):
                 a, b = clip.to_timeline(0), clip.to_timeline(clip.media.duration)
                 sign = "-" if a < 0 else ""
@@ -193,6 +201,18 @@ def print_project(p):
     print("检查结果")
     for finding in findings.collect(p):
         print(f"  {finding.mark} {finding.text}")
+
+
+def print_scenes(p):
+    """成片依次是哪些画面和空档。"""
+    several = len(p.lanes) > 1
+    rows = [(s.start, s.end, f"视频{s.video} {s.clip.file.name}" if several
+             else f"{s.clip.file.name}  {s.clip.match}") for s in p.scenes()]
+    if p.videos:
+        rows += [(a, b, f"空档 {i}（{b - a:.1f} 秒）：{picture.name if picture else '黑场'}")
+                 for i, (a, b, picture) in enumerate(p.visuals(), 1)]
+    for a, b, text in sorted(rows):
+        print(f"  {format_time(max(0, a))} → {format_time(b)}  {text}")
 
 
 def print_level(p, track):
@@ -238,12 +258,27 @@ def run_project_command(command, args):
         levels.adjust(p, track, **args)
         p.save()
         print_level(p, track)
+    elif command == "switch":
+        p.check()
+        if len(p.lanes) < 2:
+            raise ffmpeg.BootlegError("这个工程只有一路视频，没有可以切换的画面")
+        if args["remove"]:
+            cut = p.cut_at(args["at"])
+            if not cut:
+                raise ffmpeg.BootlegError("这个时间没有切换点")
+            p.unswitch(args["at"])
+            print(f"已取消 {format_time(cut.start)} 的切换")
+        else:
+            time = p.switch(args["at"], args["video"])
+            print(f"{format_time(time)} 起用视频{args['video']}")
+        p.save()
+        print_scenes(p)
     elif command == "picture":
         p.check()
         set_picture(p, **args)
     elif command == "gap":
         p.check()
-        if not p.video:
+        if not p.videos:
             raise ffmpeg.BootlegError("这个工程没有视频，请用 bootleg picture 设置画面")
         number = args["number"]
         count = len(p.gap_list())
@@ -274,7 +309,7 @@ def run_project_command(command, args):
 
 
 def set_picture(p, at, image, black, remove):
-    if p.video:
+    if p.videos:
         raise ffmpeg.BootlegError("这个工程有视频，请用 bootleg gap 设置画面空档")
     if at >= p.end:
         raise ffmpeg.BootlegError(f"超出总长 {format_time(p.end)}")
@@ -294,7 +329,7 @@ def set_picture(p, at, image, black, remove):
 
 def print_project_summary(p):
     print(f"工程    {p.path}")
-    if all(c.position is not None for c in p.video + p.mic1 + p.mic2):
+    if all(c.position is not None for c in p.files):
         print_project(p)
 
 

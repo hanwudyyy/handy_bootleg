@@ -4,8 +4,11 @@
     e = (T - zero) * (1 - drift)
 """
 
+import copy
 import difflib
+import itertools
 import json
+import math
 import os
 import re
 import tomllib
@@ -19,11 +22,16 @@ import numpy as np
 from . import align, ffmpeg
 from .ffmpeg import BootlegError
 
-TRACKS = ("original", "mic1", "mic2")
-TRACK_NAMES = {"original": "原声", "mic1": "机位1", "mic2": "机位2"}
+VIDEOS = ("video", "video2", "video3", "video4")  # 各路视频在工程里的名字
+MICS = ("mic1", "mic2", "mic3", "mic4")
+ORIGINALS = ("original", "original2", "original3", "original4")  # 各路视频自己的声音
+TRACKS = ("original", *MICS, *ORIGINALS[1:])
+TRACK_NAMES = {"original": "原声", **{m: f"机位{i}" for i, m in enumerate(MICS, 1)},
+               **{o: f"原声{i}" for i, o in enumerate(ORIGINALS[1:], 2)}}
 GAP = 0.5  # 秒；短于此的画面空档直接停在上一帧，不插入画面
-OVERLAP = 0.05  # 秒；画面重叠超过此值视为位置有误
-MIC_OVERLAP = 1.0  # 秒；两个录音重叠超过此值，说明来自不同机位
+OVERLAP = 0.05  # 秒；同一路的画面重叠超过此值视为位置有误
+EARLY = 5.0  # 秒；为了从关键帧接入，前一段最多提前这么久结束，再远就等下一个关键帧
+PARALLEL = 1.0  # 秒；两个文件重叠超过此值，说明来自不同机位
 SEAMLESS = 0.02  # 秒；两个录音首尾相距小于此值，说明是录音机自动分段，按无缝衔接处理
 CONVERTIBLE = ("h264", "hevc", "prores", "mjpeg")  # 能编码成与原片相同规格的编码
 PICTURE_SIZES = ("1920x1080", "3840x2160", "photo")  # 没有视频时可选的尺寸，photo 为照片原尺寸
@@ -42,7 +50,7 @@ class Clip:
     match: str = ""
     inverted: bool = False  # 声音极性与相机相反；混音和用原声补空时会统一
     mixed_phase: bool = False  # 与相机只有部分频段反相，混音会变薄
-    auto_mic: bool = False  # 机位由程序判断，用户改过后为 False
+    auto_mic: bool = False  # 属于第几路视频、第几个机位由程序判断，用户改过后为 False
 
     @cached_property
     def media(self):
@@ -52,6 +60,22 @@ class Clip:
     def frames(self):
         """画面的起止（文件内时间）。"""
         return ffmpeg.video_span(self.media)
+
+    @cached_property
+    def _keyframes(self):
+        return {}
+
+    def keyframes(self, time):
+        """时间线上 time 前后最近的关键帧，见 ffmpeg.keyframes_around。界面反复用到，记住结果。"""
+        key = round(self.to_file(time), 4)
+        if key not in self._keyframes:
+            self._keyframes[key] = ffmpeg.keyframes_around(self.media, key)
+        return tuple(None if t is None else self.to_timeline(t) for t in self._keyframes[key])
+
+    @property
+    def end(self):
+        """画面结束的时间线位置。"""
+        return self.to_timeline(self.frames[1])
 
     @property
     def zero(self):
@@ -107,12 +131,35 @@ class Picture:
 
 
 @dataclass
+class Cut:
+    """从 start 起用第 video 路视频，直到下一个切换点。"""
+
+    start: float
+    video: int
+
+
+@dataclass
+class Scene:
+    """成片里连续的一段画面：第 video 路的 clip，占时间线 [start, end)。"""
+
+    start: float
+    end: float
+    video: int
+    clip: Clip
+
+    @property
+    def whole(self):
+        """整个文件都用上，没有从中间切开。"""
+        return self.start == self.clip.position and self.end == self.clip.end
+
+
+@dataclass
 class Export:
     """界面导出页的设置，下次打开时恢复；命令行导出以参数为准，不读这里。"""
 
     audio: str = ""  # 空表示没有特意选过，用默认的
     attach: list = field(default_factory=list)
-    mix: dict = field(default_factory=lambda: {"mic1": 0.0, "mic2": 0.0})
+    mix: dict = field(default_factory=lambda: dict.fromkeys(MICS, 0.0))
     fill: bool = False
     start: str = ""
     end: str = ""
@@ -130,6 +177,12 @@ class Project:
     export: Export = field(default_factory=Export)
     pictures: list = field(default_factory=lambda: [Picture()])
     size: str = "auto"  # 成片尺寸，见 sizes
+    mic3: list = field(default_factory=list)
+    mic4: list = field(default_factory=list)
+    video2: list = field(default_factory=list)
+    video3: list = field(default_factory=list)
+    video4: list = field(default_factory=list)
+    cuts: list = field(default_factory=list)
 
     def __post_init__(self):
         for track in TRACKS:
@@ -137,7 +190,7 @@ class Project:
 
     def clips(self, track):
         """某条音轨的文件，按时间线排序。"""
-        clips = self.video if track == "original" else getattr(self, track)
+        clips = getattr(self, VIDEOS[ORIGINALS.index(track)] if track in ORIGINALS else track)
         return sorted((c for c in clips if c.media.audio), key=lambda c: c.position)
 
     @property
@@ -145,24 +198,125 @@ class Project:
         return [t for t in TRACKS if self.clips(t)]
 
     @property
+    def videos(self):
+        """各路视频的全部文件。"""
+        return [c for name in VIDEOS for c in getattr(self, name)]
+
+    @property
+    def mics(self):
+        return [c for name in MICS for c in getattr(self, name)]
+
+    @property
+    def files(self):
+        return self.videos + self.mics
+
+    @property
+    def lanes(self):
+        """有文件的各路视频：{第几路: [按时间排列的文件]}；还没有位置的排在最后。"""
+        return {i: sorted(clips, key=lambda c: math.inf if c.position is None else c.position)
+                for i, name in enumerate(VIDEOS, 1) if (clips := getattr(self, name))}
+
+    @property
     def segments(self):
-        return sorted(self.video, key=lambda c: c.position)
+        return sorted(self.videos, key=lambda c: c.position)
 
     @property
     def end(self):
-        if not self.video:
-            return max(c.to_timeline(c.media.duration) for c in self.mic1 + self.mic2)
-        last = self.segments[-1]
-        return last.to_timeline(last.frames[1])
+        if not self.videos:
+            return max(c.to_timeline(c.media.duration) for c in self.mics)
+        return max(c.end for c in self.videos)
+
+    def cut_at(self, time):
+        """time 处生效的切换点；没有则为 None，用视频1。"""
+        return max((c for c in self.cuts if c.start <= time + 1e-6), key=lambda c: c.start, default=None)
+
+    def scenes(self):
+        """成片的画面：[Scene]，按时间排列。
+
+        每一刻用切换点指定的那一路；它没有画面时，按 1 到 4 的顺序用有画面的。
+        从文件中间接入时只能从关键帧开始，前一段就用到那个关键帧为止。
+        """
+        lanes = self.lanes
+        if len(lanes) < 2:
+            return [Scene(c.position, c.end, lane, c) for lane, clips in lanes.items() for c in clips]
+        until = {}  # 每个文件可以用到什么时候；同一路里很短的间隙停在上一帧，不切走
+        for clips in lanes.values():
+            for a, b in itertools.zip_longest(clips, clips[1:]):
+                until[id(a)] = b.position if b and b.position - a.end < GAP else a.end
+        times = sorted({t for c in self.videos for t in (c.position, until[id(c)])}
+                       | {c.start for c in self.cuts})
+        wanted = []
+        for a, b in zip(times, times[1:]):
+            cut = self.cut_at(a)
+            first = cut.video if cut else 1
+            for lane in sorted(lanes, key=lambda n: (n != first, n)):
+                clip = next((c for c in lanes[lane] if c.position <= a < until[id(c)]), None)
+                if clip:
+                    if wanted and wanted[-1].clip is clip and wanted[-1].end == a:
+                        wanted[-1].end = b
+                    else:
+                        wanted.append(Scene(a, b, lane, clip))
+                    break
+        out = []
+        standard = look(self.reference)
+        for scene in wanted:
+            last = out[-1] if out and out[-1].end >= scene.start - 1e-6 else None
+            if last and last.clip is scene.clip:  # 中间那段太短，没能切走
+                last.end = scene.end
+                continue
+            if scene.start > scene.clip.position and look(scene.clip) == standard:
+                # 前一段最多能往后延长到 spare，往前不能退过它的开头
+                spare, floor = ((until[id(last.clip)], max(last.start, scene.start - EARLY)) if last
+                                else (scene.start, scene.start - 0.001))
+                choices = [t for t in scene.clip.keyframes(scene.start) if t is not None and floor < t < scene.end]
+                if not choices:
+                    if last:
+                        last.end = min(spare, scene.end)
+                    continue
+                near = min([t for t in choices if t <= spare + 1e-6] or choices, key=lambda t: abs(t - scene.start))
+                scene.start = scene.clip.position if abs(near - scene.clip.position) < 0.001 else near
+                if last:
+                    last.end = min(spare, scene.start)
+            out.append(scene)
+        for scene in out:  # 很短的间隙不算在画面里
+            scene.end = min(scene.end, scene.clip.end)
+        return out
+
+    def switch(self, time, video):
+        """从 time 起改用第 video 路视频，返回实际的切换时间（挪到了关键帧上）。"""
+        time = next((c.start for c in self.cuts if abs(c.start - time) <= 0.001), time)  # 显示只到毫秒
+        if not any(c.position <= time < c.end for c in self.lanes.get(video, ())):
+            raise BootlegError(f"视频{video} 在这里没有画面")
+        before = self.scenes()
+        if any(s.video == video and s.start <= time < s.end for s in before):
+            raise BootlegError(f"这里用的已经是视频{video}")
+        old = self.cuts
+        self.cuts = [c for c in old if c.start != time] + [Cut(time, video)]
+        after = self.scenes()
+        scene = next((s for s in after if s.video == video and s.end > time), None)
+        # 与切换点前面的画面连成了一段：不需要接入，从 time 起就是它
+        joined = scene and any(s.clip is scene.clip and s.start == scene.start for s in before)
+        if scene is None or after == before or joined and scene.start > time:
+            self.cuts = old
+            raise BootlegError(f"视频{video} 在这附近没有可以接入的关键帧")
+        start = self.cuts[-1].start = time if joined else scene.start
+        self._tidy_cuts()
+        return start
+
+    def unswitch(self, time):
+        """取消 time 处生效的切换点，前一段延续下来。"""
+        self.cuts.remove(self.cut_at(time))
+        self._tidy_cuts()
+
+    def _tidy_cuts(self):
+        """按时间排好；与前一个切换点相同的已经多余。"""
+        cuts = sorted(self.cuts, key=lambda c: c.start)
+        self.cuts = [c for i, c in enumerate(cuts) if c.video != (cuts[i - 1].video if i else 1)]
 
     def gap_list(self):
         """画面空档：[(开始, 结束)]。没有视频时不算空档。"""
-        out = []
-        for a, b in zip(self.segments, self.segments[1:]):
-            start = a.to_timeline(a.frames[1])
-            if b.position - start >= GAP:
-                out.append((start, b.position))
-        return out
+        scenes = self.scenes()
+        return [(a.end, b.start) for a, b in zip(scenes, scenes[1:]) if b.start - a.end >= GAP]
 
     def gap_picture(self, number):
         """第 number 个空档（从 1 开始）的图片路径；黑场为 None。"""
@@ -171,7 +325,7 @@ class Project:
 
     def visuals(self):
         """可以换图片的部分：[(开始, 结束, 图片路径或 None)]，None 为黑场。"""
-        if self.video:
+        if self.videos:
             return [(a, b, self.gap_picture(i)) for i, (a, b) in enumerate(self.gap_list(), 1)]
         self.pictures.sort(key=lambda p: p.start)
         self.pictures[0].start = 0.0
@@ -187,25 +341,28 @@ class Project:
 
     def check(self):
         """确认工程可以用来渲染，并把时间线 0 秒对到第一段画面。"""
-        missing = [c.file.name for c in self.video + self.mic1 + self.mic2 if c.position is None]
+        missing = [c.file.name for c in self.files if c.position is None]
         if missing:
             raise BootlegError(f"这些文件还没有位置：{'、'.join(missing)}。"
                                f"请在 {self.path.name} 里填写 position（秒）")
-        shift = (self.segments[0].position if self.video
-                 else min(c.position for c in self.mic1 + self.mic2))
+        shift = min(c.position for c in self.videos or self.mics)
         if shift:
-            for clip in self.video + self.mic1 + self.mic2:
+            for clip in self.files:
                 clip.position -= shift
-        for a, b in zip(self.segments, self.segments[1:]):
-            overlap = a.to_timeline(a.frames[1]) - b.position
-            if overlap > OVERLAP:
-                raise BootlegError(f"{a.file.name} 与 {b.file.name} 的画面重叠了 {overlap:.3f} 秒，请检查 position")
-        if self.video and self.converted and self.reference.media.video["codec_name"] not in CONVERTIBLE:
+            for cut in self.cuts:
+                cut.start -= shift
+        for clips in self.lanes.values():
+            for a, b in zip(clips, clips[1:]):
+                overlap = a.end - b.position
+                if overlap > OVERLAP:
+                    raise BootlegError(f"{a.file.name} 与 {b.file.name} 的画面重叠了 {overlap:.3f} 秒，"
+                                       "请检查 position；如果是两台相机同时拍的，请放到不同的视频轨")
+        if self.videos and self.converted and self.reference.media.video["codec_name"] not in CONVERTIBLE:
             raise BootlegError("各段视频规格不同，又都不是能转换的编码（H.264、H.265、ProRes、MJPEG）")
 
     @property
     def formats(self):
-        """素材里的画面规格：[(名称, 代表片段, 总时长)]，总时长最长的在前。"""
+        """素材里的画面规格：[(名称, 代表片段, 总时长)]，在主视频里总时长最长的在前。"""
         def total(clips):
             return sum(c.frames[1] - c.frames[0] for c in clips)
 
@@ -219,12 +376,13 @@ class Project:
             name = size if sizes.count(size) == 1 else f"{size} {codec} {pixels}"
             same = lambda c: total(x for x in clips if stream_format(x) == stream_format(c))
             out.append((name, max(clips, key=same), total(clips)))
-        return sorted(out, key=lambda f: -f[2])
+        main = next(iter(self.lanes.values()))
+        return sorted(out, key=lambda f: (-total(c for c in main if look(c) == look(f[1])), -f[2]))
 
     @property
     def sizes(self):
         """成片可选的尺寸，第一个是默认的。"""
-        return [name for name, *_ in self.formats] if self.video else list(PICTURE_SIZES)
+        return [name for name, *_ in self.formats] if self.videos else list(PICTURE_SIZES)
 
     @property
     def chosen_size(self):
@@ -233,7 +391,7 @@ class Project:
 
     @property
     def reference(self):
-        """成片的画面规格以它为准：选定的规格，默认是总时长最长的。"""
+        """成片的画面规格以它为准：选定的规格，默认是主视频里总时长最长的。"""
         return next(clip for name, clip, _ in self.formats if name == self.chosen_size)
 
     @property
@@ -256,7 +414,7 @@ class Project:
         ]
         if self.size != "auto":
             lines += ["", f"size = {_toml(self.size)}  # 成片尺寸；删掉这行恢复默认"]
-        for name in ("video", "mic1", "mic2"):
+        for name in (*VIDEOS, *MICS):
             for clip in getattr(self, name):
                 lines += ["", f"[[{name}]]", f"file = {_toml(self.relative(clip.file))}"]
                 if clip.position is None:
@@ -273,6 +431,10 @@ class Project:
                     lines.append("mixed_phase = true  # 与相机只有部分频段反相，不适合混音")
                 if clip.auto_mic:
                     lines.append("auto_mic = true")
+        if self.cuts:
+            lines += ["", "# 画面切换：从 start（秒）起用第几路视频，直到下一个切换点"]
+            for cut in self.cuts:
+                lines += ["[[cut]]", f"start = {cut.start:.6f}", f"video = {cut.video}"]
         for track, level in self.levels.items():
             if level != Level():
                 lines += ["", f"[levels.{track}]"]
@@ -311,7 +473,7 @@ def load(path):
                         float(c.get("drift_ppm", 0)) / 1e6, c.get("match", ""),
                         c.get("inverted", False), c.get("mixed_phase", False), c.get("auto_mic", False))
                    for c in data.get(name, [])]
-            for name in ("video", "mic1", "mic2")
+            for name in (*VIDEOS, *MICS)
         }
         levels = {t: Level(**v) for t, v in data.get("levels", {}).items()}
         gaps = {"default": "black", **data.get("gaps", {})}
@@ -323,31 +485,36 @@ def load(path):
             raise ValueError("[export] 的内容无效")
         pictures = [Picture(float(x["start"]), str(x.get("image", "black")))
                     for x in data.get("picture", [])] or [Picture()]
+        cuts = sorted((Cut(float(x["start"]), x["video"]) for x in data.get("cut", [])), key=lambda c: c.start)
+        if any(c.video not in range(1, len(VIDEOS) + 1) for c in cuts):
+            raise ValueError("[[cut]] 的 video 只能是 1 到 4")
     except (tomllib.TOMLDecodeError, AttributeError, KeyError, TypeError, ValueError) as e:
         raise BootlegError(f"无法读取工程文件 {path}：{e}") from e
     if not any(clips.values()) or set(levels) - set(TRACKS):
         raise BootlegError(f"工程文件 {path} 没有素材，或 levels 中有未知音轨")
     return Project(path, **clips, levels=levels, gaps=gaps, export=export, pictures=pictures,
-                   size=str(data.get("size", "auto")))
+                   size=str(data.get("size", "auto")), cuts=cuts)
 
 
 # ---- 对齐 ----
 
 
-def create(path, video, mic1, mic2=(), overwrite=False, log=print):
+def create(path, video, mic1, mic2=(), overwrite=False, log=print, **more):
+    """more 是其余几路：video2、mic3 等。"""
     path = Path(path)
     if path.exists() and not overwrite:
         raise BootlegError(f"工程文件已存在：{path}（加 -y 覆盖）")
     if not path.parent.is_dir():
         raise BootlegError(f"目录不存在：{path.parent}")
-    project = Project(path, *([Clip(Path(f)) for f in files] for files in (video, mic1, mic2)))
-    for clip in project.video:
+    project = Project(path, *([Clip(Path(f)) for f in files] for files in (video, mic1, mic2)),
+                      **{name: [Clip(Path(f)) for f in files] for name, files in more.items()})
+    for clip in project.videos:
         if not clip.media.video:
             raise BootlegError(f"{clip.file} 中没有视频轨")
-    for clip in project.mic1 + project.mic2:
+    for clip in project.mics:
         if not clip.media.audio:
             raise BootlegError(f"{clip.file} 中没有音轨")
-    files = [c.file.resolve() for c in project.video + project.mic1 + project.mic2]
+    files = [c.file.resolve() for c in project.files]
     if len(set(files)) < len(files):
         raise BootlegError("同一个文件被指定了多次")
     locate(project, log)
@@ -358,16 +525,16 @@ def create(path, video, mic1, mic2=(), overwrite=False, log=print):
 def locate(project, log=print, on_progress=lambda fraction: None):
     """两两比对，再把所有结果放进一个最小二乘问题，一次解出全部位置和漂移。
 
-    每个文件的时间线时间是 T = u * e + v（视频的 u 固定为 1）。两个文件里相匹配的
+    每个文件的时间线时间是 T = u * e + v（主视频的 u 固定为 1）。两个文件里相匹配的
     时刻对应同一个 T，于是每个匹配窗口给出一个关于 u、v 的线性方程。
     没有视频时各录音互相比对；声音无从比对的，依次用录音机时间戳、文件名顺序定位。
     """
-    videos, mics = project.video, project.mic1 + project.mic2
+    videos, mics = project.videos, project.mics
     clips = videos + mics
     for c in clips:
         if c.match in (STAMPED, NAMED, ALONE):  # 上次的退路，这次重新来过
             c.position, c.match = None, ""
-    total = max(1, len(videos) * len(mics) or len(mics) * (len(mics) - 1) // 2)
+    total = max(1, len(videos) * len(mics) or len(clips) * (len(clips) - 1) // 2)
     log("分析    正在解码音频…")
     samples = []
     for k, c in enumerate(clips):
@@ -392,7 +559,8 @@ def locate(project, log=print, on_progress=lambda fraction: None):
             return
         log(f"匹配    {clips[i].file.name} ↔ {clips[j].file.name}："
             f"{result.agreeing}/{result.windows} 个窗口一致")
-        signs.append((i, j, result.polarity * result.agreeing))
+        if j >= n:
+            signs.append((i, j, result.polarity * result.agreeing))
         edges.append((i, j, [(t, t - offset) for t, offset in result.points]))
         for k in (i, j):
             best[k] = max(best.get(k, (0, "")), (
@@ -408,13 +576,33 @@ def locate(project, log=print, on_progress=lambda fraction: None):
             if not videos or (i in best) != (j in best):
                 compare(i, j)
 
+    # 只有原声的多台相机，或者没有与任何录音重叠的视频，靠别的视频定位
+    for i in range(n):
+        for j in range(i + 1, n):
+            if not mics or (i in best) != (j in best):
+                compare(i, j)
+
     placed = _largest_group(len(clips), n, edges)
     edges = [e for e in edges if e[0] in placed]
     if edges:
-        u, v = _solve(clips, n, edges)
+        clock = set(range(n))
+        u, v = _solve(clips, clock, edges)
+        if len(videos) > 1:
+            # 先用大致的位置分出各路视频。每台相机的时钟快慢不同，只能以主视频为准
+            trial = [copy.copy(c) for c in videos]
+            for i, clip in enumerate(trial):
+                clip.position = float(v[i] + clip.frames[0]) if i in placed else None
+            rest = iter(trial)
+            lanes = _assign_videos([[next(rest) for _ in getattr(project, name)] for name in VIDEOS])
+            main = next(([t for t in lane if t.position is not None] for lane in lanes
+                         if any(t.position is not None for t in lane)), [])
+            rest = {i for i, t in enumerate(trial) if not any(t is x for x in main)}
+            if main and rest & placed:
+                clock -= rest
+                u, v = _solve(clips, clock, edges)
         links = _seamless(clips, n, placed, u, v)
         if links:
-            u, v = _solve(clips, n, edges, links)
+            u, v = _solve(clips, clock, edges, links)
             for i, j in links:
                 log(f"衔接    {clips[i].file.name} → {clips[j].file.name}：连续录音，无缝衔接")
         frame = [v[i] + clips[i].frames[0] for i in range(n) if i in placed] or [v[i] for i in placed]
@@ -440,6 +628,8 @@ def locate(project, log=print, on_progress=lambda fraction: None):
         for clip in clips:
             if clip.match == MANUAL:
                 clip.position += shift
+        for cut in project.cuts:
+            cut.start += shift
         error = max(abs(u[i] * a + v[i] - u[j] * b - v[j]) for i, j, ps in edges for a, b in ps)
         if error > 0.02:
             log(f"注意    各文件的对齐结果互相矛盾，最大相差 {error * 1000:.0f} ms，请用预览仔细核对")
@@ -498,64 +688,91 @@ def _natural(name):
     return [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", name)]
 
 
-def assign_mics(project, log=print):
-    """判断 auto_mic 的录音属于哪个机位；手动指定过的不动。需要先对齐。
+def assign(project, log=print):
+    """判断 auto_mic 的文件属于第几路视频、第几个机位；手动指定过的不动。需要先对齐。"""
+    lanes = _assign_videos([getattr(project, name) for name in VIDEOS])
+    # 录音即使不重叠，看起来不像同一台设备录的，也分到两个机位
+    for names, tracks, title in ((VIDEOS, lanes, "同一路视频的画面"),
+                                 (MICS, _assign([getattr(project, name) for name in MICS], 2), "同一机位的录音")):
+        for name, track in zip(names, tracks):
+            setattr(project, name, track)
+            clash = [f"{a.file.name} 与 {b.file.name}" for a, b in itertools.combinations(track, 2)
+                     if _parallel(a, b)]
+            if clash:
+                log(f"注意    {title}时间重叠：{'、'.join(clash)}。"
+                    f"最多支持 {len(names)} 路，请移除多余的文件或改归属")
 
-    时间重叠的一定是不同机位；互不重叠的按格式和文件名归到最相近的机位。
+
+def _assign_videos(tracks):
+    lanes = _assign(tracks, 1)
+    if all(c.auto_mic for lane in lanes for c in lane):  # 总时长最长的是视频1
+        lanes.sort(key=lambda lane: -sum(c.media.duration for c in lane))
+    return lanes
+
+
+def _assign(tracks, least):
+    """把各轨里 auto_mic 的文件重新分配，返回新的各轨。
+
+    时间重叠的一定在不同的轨；互不重叠的按格式和文件名归到最相近的轨。至少可以用 least 轨，
+    不够时才多开。
     """
-    clips = project.mic1 + project.mic2
-    order = {id(c): i for i, c in enumerate(clips)}
-    mic = {id(c): m for m, track in enumerate((project.mic1, project.mic2))
-           for c in track if not c.auto_mic}
-
-    def overlap(a, b):
-        if a.position is None or b.position is None:
-            return False
-        return (min(a.to_timeline(a.media.duration), b.to_timeline(b.media.duration))
-                - max(a.position, b.position)) > MIC_OVERLAP
+    clips = [c for track in tracks for c in track]
+    lane = {id(c): m for m, track in enumerate(tracks) for c in track if not c.auto_mic}
 
     def fit(clip, m):
-        known = [_likeness(clip, c) for c in clips if mic.get(id(c)) == m]
+        known = [_likeness(clip, c) for c in clips if lane.get(id(c)) == m]
         return sum(known) / len(known) if known else 0.49
 
-    # 重叠关系连成的每一组里，机位交替，只有“谁是机位1”需要判断
+    # 重叠关系连成的每一组里，先分出谁与谁不同轨，再判断各是第几轨
     groups, seen = [], set()
     for first in clips:
         if id(first) in seen:
             continue
         seen.add(id(first))
-        group, side = [first], {id(first): 0}
+        group, side = [first], {}
         for a in group:
             for b in clips:
-                if id(b) not in seen and overlap(a, b):
+                if id(b) not in seen and _parallel(a, b):
                     seen.add(id(b))
-                    side[id(b)] = 1 - side[id(a)]
                     group.append(b)
-        groups.append((group, side))
-    # 先放有把握的：手动指定过的，然后是同时有两个机位的
-    groups.sort(key=lambda g: (not any(id(c) in mic for c in g[0]), len(set(g[1].values())) == 1))
+        for a in sorted(group, key=lambda c: c.position or 0.0):
+            taken = {side[id(b)] for b in group if id(b) in side and _parallel(a, b)}
+            side[id(a)] = next((m for m in range(len(tracks)) if m not in taken), 0)
+        order = list(dict.fromkeys(side[id(c)] for c in group))  # 看不出差别时，先添加的在前
+        groups.append((group, {k: order.index(m) for k, m in side.items()}))
+    # 先放有把握的：手动指定过的，然后是同时有几个机位的
+    groups.sort(key=lambda g: (not any(id(c) in lane for c in g[0]), len(set(g[1].values())) == 1))
+    used = max([least, *(m + 1 for m in lane.values()), *(max(side.values()) + 1 for _, side in groups)])
     for group, side in groups:
-        fixed = [c for c in group if id(c) in mic]
-        if fixed:
-            flip = side[id(fixed[0])] != mic[id(fixed[0])]
-        else:
-            scores = [sum(fit(c, side[id(c)] ^ swap) for c in group) for swap in (0, 1)]
-            flip = scores[1] > scores[0]
+        def score(order):
+            fixed = sum(order[side[id(c)]] == lane[id(c)] for c in group if id(c) in lane)
+            return fixed, sum(fit(c, order[side[id(c)]]) for c in group)
+
+        sides = max(side.values()) + 1
+        order = max(itertools.permutations(range(used), sides), key=score)
         for c in group:
-            mic.setdefault(id(c), side[id(c)] ^ int(flip))
-    project.mic1 = [c for c in clips if mic[id(c)] == 0]
-    project.mic2 = [c for c in clips if mic[id(c)] == 1]
-    for track in (project.mic1, project.mic2):
-        clash = [f"{a.file.name} 与 {b.file.name}" for a in track for b in track
-                 if order[id(a)] < order[id(b)] and overlap(a, b)]
-        if clash:
-            log(f"注意    同一机位的录音时间重叠：{'、'.join(clash)}。"
-                "最多支持两个机位，请移除多余的录音或改归属")
+            lane.setdefault(id(c), order[side[id(c)]])
+    for c in clips:  # 与手动指定的撞在一起时，换到空着的轨
+        if c.auto_mic:
+            taken = {lane[id(b)] for b in clips if b is not c and _parallel(b, c)}
+            if lane[id(c)] in taken:
+                lane[id(c)] = next((m for m in range(len(tracks)) if m not in taken), lane[id(c)])
+    return [[c for c in clips if lane[id(c)] == m] for m in range(len(tracks))]
+
+
+def _parallel(a, b):
+    """两个文件在时间上重叠。"""
+    if a.position is None or b.position is None:
+        return False
+    return (min(a.to_timeline(a.media.duration), b.to_timeline(b.media.duration))
+            - max(a.position, b.position)) > PARALLEL
 
 
 def _likeness(a, b):
-    """两个录音有多像同一台设备录的，0~1；格式相同就至少 0.5。"""
+    """两个文件有多像同一台设备录的，0~1；格式相同就至少 0.5。"""
     def kind(clip):
+        if clip.media.video:
+            return look(clip)
         s = clip.media.audio[0]
         return s["codec_name"], s["sample_rate"], s["channels"], s.get("sample_fmt")
 
@@ -599,8 +816,8 @@ def _seamless(clips, videos, placed, u, v):
             and abs(u[i] * clips[i].media.duration + v[i] - v[j]) < SEAMLESS]
 
 
-def _solve(clips, videos, edges, links=()):
-    """links 里的文件视为同一段录音：漂移相同，首尾精确相接。"""
+def _solve(clips, clock, edges, links=()):
+    """clock 是时间以它们为准的文件；links 里的文件视为同一段录音：漂移相同，首尾精确相接。"""
     count = len(clips)
     length = [c.media.duration for c in clips]  # 所在整段连续录音的总长
     for i, j in links:
@@ -608,7 +825,7 @@ def _solve(clips, videos, edges, links=()):
     for i, j in reversed(links):
         length[i] = length[j]
     # 没有视频时，以最长的录音为时钟基准
-    fixed = set(range(videos)) or {max(edges[0][:2], key=lambda i: clips[i].media.duration)}
+    fixed = set(clock) or {max(edges[0][:2], key=lambda i: clips[i].media.duration)}
     while True:
         rows, values = [], []
 
@@ -620,7 +837,7 @@ def _solve(clips, videos, edges, links=()):
             values.append(value)
 
         for i in range(count):
-            # 视频的 u 固定为 1；录音的 u 只给很弱的约束，避免很短的文件拟合出离谱的漂移
+            # 主视频的 u 固定为 1；其余的 u 只给很弱的约束，避免很短的文件拟合出离谱的漂移
             weight = 1e6 if i in fixed else 2.0
             add([(i, weight)], weight)
         add([(count + edges[0][0], 1.0)], 0.0)
@@ -632,7 +849,7 @@ def _solve(clips, videos, edges, links=()):
             add([(i, 1e6 * clips[i].media.duration), (count + i, 1e6), (count + j, -1e6)], 0.0)
         solution = np.linalg.lstsq(np.array(rows), np.array(values), rcond=None)[0]
         u, v = solution[:count], solution[count:]
-        steady = {i for i in range(videos, count)
+        steady = {i for i in range(count)
                   if abs(u[i] - 1) * length[i] < NEGLIGIBLE_DRIFT} - fixed
         if not steady:
             u[list(fixed)] = 1.0

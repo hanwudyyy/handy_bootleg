@@ -33,7 +33,9 @@ from . import ffmpeg, findings, levels, pipeline, project, render, wave
 from .cli import format_time, parse_time
 from .levels import clip_spots
 from .ffmpeg import BootlegError
-from .project import MANUAL, TRACK_NAMES, TRACKS, Clip, Export, Level, Project
+from .project import (
+    MANUAL, MICS, ORIGINALS, TRACK_NAMES, TRACKS, VIDEOS, Clip, Export, Level, Project, look,
+)
 
 PAGES = ("文件", "时间线", "电平", "导出")
 FILES, TIMELINE, LEVELS, EXPORT = range(4)
@@ -179,6 +181,9 @@ class Canvas(Widget, can_focus=True):
     def action_zoom(self, factor):
         self.app.zoom(factor)
 
+    def action_switch(self, video):
+        self.app.switch(video)
+
     def on_click(self, event):
         start, end = self.app.view
         if event.x >= MARGIN:
@@ -207,6 +212,11 @@ def blank(width):
 
 
 class Timeline(Canvas):
+    BINDINGS = [
+        *(Binding(str(i), f"switch({i})") for i in range(1, len(VIDEOS) + 1)),
+        Binding("delete,backspace", "app.unswitch"),
+    ]
+
     @property
     def reach(self):
         """半格：短空档占不满一格，点在它那一格上也要能选中。"""
@@ -216,26 +226,36 @@ class Timeline(Canvas):
     def lines(self, p, width):
         view = self.app.view
         line, styles = blank(width)
-        for clip in p.segments:
-            self.bar(line, clip.position, clip.to_timeline(clip.frames[1]), clip.file.name)
+        out, scenes = [], p.scenes()
+        if len(p.lanes) > 1:
+            for video, clips in p.lanes.items():
+                lane = blank(width)
+                for clip in clips:
+                    self.bar(lane[0], clip.position, clip.end, clip.file.name)
+                out.append((f"视频{video}", *lane))
+        for scene in scenes:
+            self.bar(line, scene.start, scene.end, str(scene.video) if out else scene.clip.file.name)
         for number, (a, b, picture) in enumerate(p.visuals(), 1):
-            name = f"空档{number}" if p.video else picture.name if picture else "黑场"
-            low, high = self.bar(line, a, b, name, "╌", "" if p.video else "├┤")
+            name = f"空档{number}" if p.videos else picture.name if picture else "黑场"
+            low, high = self.bar(line, a, b, name, "╌", "" if p.videos else "├┤")
             if number == self.app.gap:
                 styles[low:high] = ["reverse"] * (high - low)
-        out = [("画面", line, styles)]
-        rows = min(6, max(1, (self.size.height - 2 - len(p.tracks)) // max(1, len(p.tracks))))
-        for track in p.tracks:
+        out.append(("成片" if out else "画面", line, styles))
+        # 其余几路的原声不画，留出高度；放不下波形时只画起止
+        tracks = [t for t in p.tracks if t not in ORIGINALS[1:]] or p.tracks[:1]
+        rows = (self.size.height - 1 - len(out) - len(tracks)) // max(1, len(tracks))
+        rows = min(6, max(1 if len(out) == 1 else 0, rows))
+        for track in tracks:
             line, styles = blank(width)
             covered = np.zeros(width, bool)
             for clip in p.clips(track):
-                name = "" if track == "original" else clip.file.name
+                name = "" if track in ORIGINALS else clip.file.name
                 low, high = self.bar(line, clip.to_timeline(0),
                                      clip.to_timeline(clip.media.duration), name)
                 covered[low:high] = True
             out.append((TRACK_NAMES[track], line, styles))
             peaks = levels.envelope(p, track, *view, width * 2)[0].max(axis=1)
-            for row in wave.braille(peaks, rows):
+            for row in wave.braille(peaks, rows) if rows else ():
                 out.append(("", [c if on else " " for c, on in zip(row, covered)], [""] * width))
         line, styles = blank(width)
         put(line, 0, wave.axis(*view, width))
@@ -253,7 +273,7 @@ class Timeline(Canvas):
         if ends and high - low > 1:
             line[low], line[high - 1] = ends
         room = high - low - 2
-        if room >= 4 and name:
+        if room >= min(4, cell_len(name)) and name:
             put(line, low + 1, name if cell_len(name) <= room else set_cell_size(name, room - 1) + "…")
         return low, high
 
@@ -470,6 +490,11 @@ class BootlegApp(App):
     .dialog { width: 70; max-width: 95%; height: auto; border: heavy ansi_default; padding: 1 2; }
     .dialog Label { width: 100%; margin-bottom: 1; }
     .dialog .buttons { height: 1; }
+    #attaches { height: 1; }
+    .row .many, .row RadioSet.many:focus { layout: grid; grid-size: 5; grid-columns: 11; grid-rows: 1; height: auto; width: 1fr; }
+    .-wide #audio.many, .-wide #audio.many:focus, .-wide #attaches.many { grid-size: 4; }
+    #attaches.many { height: auto; }
+    .row.-double { height: auto; }
     .tall { height: 80%; }
     .tall VerticalScroll, MediaTree { height: 1fr; }
     MediaTree > .tree--cursor, MediaTree:focus > .tree--cursor {
@@ -519,8 +544,8 @@ class BootlegApp(App):
                     yield Static(id="chosen")
                 with Horizontal(classes="row", id="detail"):
                     with RadioSet(id="mic"):
-                        yield Radio("机位1")
-                        yield Radio("机位2")
+                        for track in MICS:
+                            yield Radio(TRACK_NAMES[track])
                     yield Label("位置")
                     yield Field(id="position", classes="time")
                     yield Button("[移除]", id="remove")
@@ -532,6 +557,13 @@ class BootlegApp(App):
                     yield Button("[开始对齐 F5]", id="align")
             with Vertical(id="page1"):
                 yield Timeline(id="timeline")
+                with Horizontal(classes="row", id="scenerow"):
+                    yield Label("从光标起用")
+                    with RadioSet(id="lane"):
+                        for i in range(1, len(VIDEOS) + 1):
+                            yield Radio(f"视频{i}")
+                    yield Button("[取消切换]", id="unswitch")
+                    yield Static(id="scene")
                 with Horizontal(classes="row"):
                     yield Static(id="gapname")
                     with RadioSet(id="picture"):
@@ -573,19 +605,20 @@ class BootlegApp(App):
                             yield Label("画面")
                             yield Static(id="pictures")
                             yield Button("[去设置]", id="visual")
-                        with Horizontal(classes="row"):
+                        with Horizontal(classes="row", id="audiorow"):
                             yield Label("声音")
                             with RadioSet(id="audio"):
                                 for sound in SOUNDS:
                                     yield Radio(TRACK_NAMES.get(sound, "混音"))
                         with Horizontal(classes="row", id="attachrow"):
                             yield Label("附带")
-                            for track in TRACKS:
-                                yield Check(TRACK_NAMES[track], id=f"attach-{track}")
+                            with Horizontal(id="attaches"):
+                                for track in TRACKS:
+                                    yield Check(TRACK_NAMES[track], id=f"attach-{track}")
                         for track in TRACKS:
                             with Horizontal(classes="row", id=f"mixrow-{track}"):
                                 yield Label("  " + TRACK_NAMES[track])
-                                yield Field(value="" if track == "original" else "0",
+                                yield Field(value="" if track in ORIGINALS else "0",
                                             placeholder="不加入", id=f"mix-{track}", classes="short")
                                 yield Label("dB")
                         with Horizontal(classes="row", id="fillrow"):
@@ -681,24 +714,37 @@ class BootlegApp(App):
             field.cursor_position = len(text)
 
     def press(self, id, index):
-        self.query_one(f"#{id}").query(Radio)[index].value = True
+        """选中一项，同时取消其余的。
+
+        不能只设 value 等单选组自己取消旧的：在“选项已改变”的处理过程中改回去时，
+        Textual 不会通知单选组，两项就会都亮着，之后也点不动。
+        """
+        group = self.query_one(f"#{id}")
+        chosen = group.query(Radio)[index]
+        if group.pressed_button is chosen:
+            return
+        with self.prevent(Radio.Changed):
+            for radio in group.query(Radio):
+                radio.value = radio is chosen
+        group._pressed_button = chosen
+        group.post_message(RadioSet.Changed(group, chosen))
 
     def show_files(self):
         table, p = self.query_one("#files"), self.project
-        clips = [*p.video, *p.mic1, *p.mic2]
+        clips = p.files
         if self.clip not in clips:
             self.clip = clips[0] if clips else None
         with self.quiet():
             table.clear()
             for clip in clips:
                 media, stream = clip.media, clip.media.video or clip.media.audio[0]
+                lane = f"{self.lane(clip) + 1} {'自动' if clip.auto_mic else '手动'}"
                 if media.video:
                     detail = f"{stream['codec_name']} {stream['width']}x{stream['height']}"
-                    owner = "视频"
+                    owner = f"视频{lane}" if len(p.lanes) > 1 else "视频"
                 else:
                     detail = f"{stream['codec_name']} {int(stream['sample_rate']) / 1000:g}k"
-                    owner = (TRACK_NAMES["mic1" if any(c is clip for c in p.mic1) else "mic2"]
-                             + (" 自动" if clip.auto_mic else " 手动")) if p.path or not clip.auto_mic else "录音"
+                    owner = f"机位{lane}" if p.path or not clip.auto_mic else "录音"
                 placed = clip.position is not None
                 name = clip.file.name
                 table.add_row(*(Text(x) for x in (
@@ -709,6 +755,11 @@ class BootlegApp(App):
             if self.clip:
                 table.move_cursor(row=next(i for i, c in enumerate(clips) if c is self.clip))
         self.show_clip()
+
+    def lane(self, clip):
+        """文件在第几路视频或第几个机位，从 0 开始。"""
+        names = VIDEOS if clip.media.video else MICS
+        return next(i for i, name in enumerate(names) if any(c is clip for c in getattr(self.project, name)))
 
     def show_findings(self):
         table = self.query_one("#findings")
@@ -760,24 +811,27 @@ class BootlegApp(App):
         if clip.drift:
             text += f" · 漂移 {clip.drift * 1e6:+.1f} ppm，自动修正"
         if clip.inverted:
-            text += f" · 极性与{'相机' if self.project.video else '其他录音'}相反，混音时自动统一"
+            text += f" · 极性与{'相机' if self.project.videos else '其他录音'}相反，混音时自动统一"
         self.query_one("#chosen").update(Content(text))
-        self.query_one("#mic").display = not clip.media.video
+        self.query_one("#mic").display = not clip.media.video or len(self.project.videos) > 1
         with self.quiet():
-            if not clip.media.video:
-                self.press("mic", int(any(c is clip for c in self.project.mic2)))
+            for i, radio in enumerate(self.query_one("#mic").query(Radio), 1):
+                radio.label = f"{'视频' if clip.media.video else '机位'}{i}"
+            self.press("mic", self.lane(clip))
         self.fill("position", "" if clip.position is None else signed_time(clip.position))
 
     def in_gap(self):
         return any(a <= self.cursor_time < b for a, b, _ in self.project.visuals())
 
     def show_gap(self):
-        gaps, video = self.project.visuals(), self.project.video
+        gaps, video = self.project.visuals(), self.project.videos
         self.gap = max(1, min(self.gap, len(gaps)))
         self.query_one("#cutrow").display = not video
         self.query_one("#merge").display = self.gap > 1
         self.query_one("#timelinehint").update(
-            f"←→ 移动 · + - 缩放 · N 下一{'个空档' if video else '张画面'} · 空格 预览")
+            f"←→ 移动 · + - 缩放 · N 下一{'个空档' if video else '张画面'} · 空格 预览"
+            + (" · 1～4 切换 · Delete 取消切换" if len(self.project.lanes) > 1 else ""))
+        self.show_scene()
         for id in ("picture", "image", "pick"):
             self.query_one(f"#{id}").display = bool(gaps)
         if not gaps:
@@ -791,13 +845,68 @@ class BootlegApp(App):
         self.query_one("#gapname").update(Content(text))
         self.query_one("#timeline").refresh()
 
+    def show_scene(self):
+        """光标处用的是哪一路视频，从哪里开始、为什么。"""
+        p, time = self.project, self.cursor_time
+        self.query_one("#scenerow").display = len(p.lanes) > 1
+        if len(p.lanes) < 2:
+            return
+        cut = p.cut_at(time)
+        scene = next((s for s in p.scenes() if s.start <= time < s.end), None)
+        self.query_one("#unswitch").display = cut is not None
+        with self.quiet():
+            for i, radio in enumerate(self.query_one("#lane").query(Radio), 1):
+                radio.display, radio.disabled = i in p.lanes, i not in p.lanes
+            if scene:
+                self.press("lane", scene.video - 1)
+        wanted = cut.video if cut else 1
+        text = f"{format_time(cut.start)} 起用视频{wanted}" if cut else ""
+        if scene and scene.video != wanted:
+            text += f"{'，' if text else ''}视频{wanted} 没有画面，自动换"
+        self.query_one("#scene").update(Content(text))
+
+    def switch(self, video):
+        """从光标处改用第 video 路视频。"""
+        p = self.project
+        if len(p.lanes) < 2:
+            self.write("只有一路视频，没有可以切换的画面")
+            return
+        try:
+            if video not in p.lanes:
+                raise BootlegError(f"没有视频{video}")
+            time = p.switch(self.cursor_time, video)
+        except BootlegError as e:
+            self.write(str(e))
+            self.show_scene()
+            self.query_one("#scene").update(Content(str(e)))  # 导出时底部是进度条，看不到消息
+            return
+        moved = time - self.cursor_time
+        self.save()
+        self.write(f"{format_time(time)} 起用视频{video}"
+                   + (f"（挪到最近的关键帧，{'晚' if moved > 0 else '早'}了 {abs(moved):.2f} 秒）" if abs(moved) >= 0.02 else ""))
+        self.move_cursor(time + 1e-6)
+        self.show_gap()
+
+    def action_unswitch(self):
+        p = self.project
+        cut = p.cut_at(self.cursor_time) if len(p.lanes) > 1 else None
+        if cut is None:
+            self.write("光标处没有切换点")
+            return
+        p.unswitch(self.cursor_time)
+        self.save()
+        self.write(f"已取消 {format_time(cut.start)} 的切换")
+        self.show_gap()
+
     def show_level(self):
         p = self.project
         if self.track not in p.tracks:
-            self.track = next((t for t in ("mic1", "mic2") if t in p.tracks), "original")
+            self.track = p.tracks[0] if p.tracks else "original"
+            self.track = next((t for t in MICS if t in p.tracks), self.track)
         with self.quiet():
             for track, radio in zip(TRACKS, self.query_one("#track").query(Radio)):
                 radio.display, radio.disabled = track in p.tracks, track not in p.tracks
+            self.fold("track", len(p.tracks))
             self.press("track", TRACKS.index(self.track))
             self.query_one("#declip").value = p.levels[self.track].declip
         level = p.levels[self.track]
@@ -824,13 +933,13 @@ class BootlegApp(App):
         tracks, chosen = self.project.tracks, self.project.export.audio
         if chosen in tracks or (chosen == "mix" and len(tracks) > 1):
             return chosen
-        return next((t for t in ("mic1", "mic2") if t in tracks), "original")
+        return next((t for t in (*MICS, *ORIGINALS) if t in tracks), "original")
 
     @property
     def cut_only(self):
         """只有一段视频、没有录音也没调过电平：声音画面都能原样复制。"""
         p = self.project
-        return (len(p.video) == 1 and not p.mic1 + p.mic2 and p.levels["original"] == Level()
+        return (len(p.videos) == 1 and not p.mics and all(p.levels[t] == Level() for t in ORIGINALS)
                 and self.format != "wav")
 
     def show_export(self):
@@ -844,13 +953,15 @@ class BootlegApp(App):
             self.press("format", FORMATS.index(self.format if self.format in FORMATS else self.video_format))
         self.show_sizes()
         self.query_one("#formatrow").display = self.format != "wav"
+        self.fold("audio", len(available))
+        self.fold("attaches", len(tracks))
         self.query_one("#attachrow").display = len(tracks) > 1 and self.format != "wav"
-        self.query_one("#picturerow").display = not self.project.video and self.format != "wav"
+        self.query_one("#picturerow").display = not self.project.videos and self.format != "wav"
         images = [picture.name for *_, picture in self.project.visuals() if picture]
         self.query_one("#pictures").update(Content(
             "黑场" if not images else images[0] if len(self.project.pictures) == 1
             else f"{len(self.project.pictures)} 段，{len(images)} 段是图片"))
-        self.query_one("#fillrow").display = "original" in tracks and len(tracks) > 1
+        self.query_one("#fillrow").display = any(t in ORIGINALS for t in tracks) and any(t in MICS for t in tracks)
         # 换了素材就更新默认文件名；用户自己改过的不动
         default = str(pipeline.default_output(
             self.first_file, "_cut" if self.cut_only else "_synced", "." + self.format))
@@ -858,6 +969,12 @@ class BootlegApp(App):
             self.fill("output", default)
         self.default_output = default
         self.show_choices()
+
+    def fold(self, id, count):
+        """选项多到一行放不下时排成几行。"""
+        widget = self.query_one(f"#{id}")
+        widget.set_class(count > 5, "many")
+        widget.parent.set_class(count > 5, "-double")
 
     def show_sizes(self):
         """成片尺寸：默认的在最前；素材规格超过三种时只列总时长最长的，但选中的总会列出。"""
@@ -868,34 +985,35 @@ class BootlegApp(App):
         if p.chosen_size in names[3:]:
             self.sizes[2] = p.chosen_size
         self.query_one("#sizerow").display = len(names) > 1 and self.format != "wav"
-        self.query_one("#sizehint").display = len(names) > 1 and self.format != "wav" and bool(p.video)
+        self.query_one("#sizehint").display = len(names) > 1 and self.format != "wav" and bool(p.videos)
         with self.quiet():
             for i, radio in enumerate(self.query_one("#size").query(Radio)):
                 radio.display = i < len(self.sizes)
                 radio.disabled = not radio.display
                 if radio.display:
-                    radio.label = SIZE_NAMES.get(self.sizes[i], self.sizes[i]) if not p.video else self.sizes[i]
+                    radio.label = SIZE_NAMES.get(self.sizes[i], self.sizes[i]) if not p.videos else self.sizes[i]
             self.press("size", self.sizes.index(p.chosen_size) if p.chosen_size in self.sizes else 0)
-        if p.video:
-            everything = sum(c.frames[1] - c.frames[0] for c in p.video)
+        if p.videos:
+            scenes = p.scenes()
             self.query_one("#sizehint").update(Content("需要转换  " + " · ".join(
-                f"{name} {render.clock(everything - total)}" for name, _, total in p.formats if name in self.sizes)))
+                f"{name} {render.clock(sum(s.end - s.start for s in scenes if look(s.clip) != look(clip)))}"
+                for name, clip, _ in p.formats if name in self.sizes)))
 
     @property
     def video_format(self):
         """没有特意选过时的视频格式。图片视频多半要拿去发布，用 mp4。"""
-        return "mkv" if self.project.video else "mp4"
+        return "mkv" if self.project.videos else "mp4"
 
     @property
     def format(self):
         """导出文件的扩展名；wav 表示只要声音。"""
-        return self.project.export.format or ("mkv" if self.project.video else "wav")
+        return self.project.export.format or ("mkv" if self.project.videos else "wav")
 
     @property
     def first_file(self):
-        """成片用它的文件名：第一段视频；没有视频时与工程一样，用文件名排第一的录音。"""
+        """成片用它的文件名：主视频的第一段；没有视频时与工程一样，用文件名排第一的录音。"""
         p = self.project
-        first = p.segments[0] if p.video else min(p.mic1 + p.mic2, key=lambda c: c.file.name)
+        first = next(iter(p.lanes.values()))[0] if p.videos else min(p.mics, key=lambda c: c.file.name)
         return first.file.resolve()
 
     def show_choices(self):
@@ -997,6 +1115,7 @@ class BootlegApp(App):
         self.query_one("#where").update(Content(
             f"{self.project.path.name} · {format_time(self.project.end)[:-4]}"
             f" · 光标 {format_time(self.cursor_time)}"))
+        self.show_scene()
         for canvas in self.query(Canvas):
             canvas.refresh()
 
@@ -1027,7 +1146,7 @@ class BootlegApp(App):
             if suffix in IMAGES:
                 if self.ready and self.page == TIMELINE and p.visuals():
                     self.set_picture(path)
-                elif self.ready and self.page == EXPORT and not p.video and len(p.pictures) == 1:
+                elif self.ready and self.page == EXPORT and not p.videos and len(p.pictures) == 1:
                     self.set_picture(path)
                     self.show_export()
                 else:
@@ -1035,13 +1154,13 @@ class BootlegApp(App):
                 continue
             try:
                 clip = Clip(path)
-                if any(path.resolve() == c.file.resolve() for c in p.video + p.mic1 + p.mic2):
+                if any(path.resolve() == c.file.resolve() for c in p.files):
                     self.write(f"已经添加过：{path.name}")
                     continue
+                clip.auto_mic = True
                 if clip.media.video:
                     p.video.append(clip)
                 elif clip.media.audio:
-                    clip.auto_mic = True
                     p.mic1.append(clip)
                 else:
                     self.write(f"没有音视频内容：{path.name}")
@@ -1059,7 +1178,7 @@ class BootlegApp(App):
     def open_project(self, path):
         try:
             p = project.load(path)
-            for clip in p.video + p.mic1 + p.mic2:
+            for clip in p.files:
                 clip.media  # 现在就发现缺失的文件
         except BootlegError as e:
             self.write(f"错误：{e}")
@@ -1071,7 +1190,7 @@ class BootlegApp(App):
     def action_remove(self):
         if self.clip is None or self.refuse_while_busy():
             return
-        for name in ("video", "mic1", "mic2"):
+        for name in (*VIDEOS, *MICS):
             setattr(self.project, name, [c for c in getattr(self.project, name) if c is not self.clip])
         self.write(f"已移除 {self.clip.file.name}（只是移出工程，文件还在）")
         self.clip = None
@@ -1082,9 +1201,10 @@ class BootlegApp(App):
         if self.refuse_while_busy():
             self.show_clip()
             return
-        p.mic1 = [c for c in p.mic1 if c is not clip]
-        p.mic2 = [c for c in p.mic2 if c is not clip]
-        (p.mic1, p.mic2)[index].append(clip)
+        names = VIDEOS if clip.media.video else MICS
+        for name in names:
+            setattr(p, name, [c for c in getattr(p, name) if c is not clip])
+        getattr(p, names[index]).append(clip)
         clip.auto_mic = False
         self.settle()
 
@@ -1095,11 +1215,11 @@ class BootlegApp(App):
         if self.busy or len(self.screen_stack) > 1:
             return
         p = copy.deepcopy(self.project)
-        if not p.video + p.mic1 + p.mic2:
+        if not p.files:
             self.write("请先添加视频或录音")
             return
         if p.path is None:
-            first = min(p.video or p.mic1 + p.mic2, key=lambda c: c.file.name).file.resolve()
+            first = min(p.videos or p.mics, key=lambda c: c.file.name).file.resolve()
             p.path = first.with_name(first.stem + ".toml")
             if p.path.exists() and not await self.push_screen_wait(Confirm(
                     f"已经有工程文件 {p.path.name}，重新建立会覆盖它。\n"
@@ -1108,7 +1228,7 @@ class BootlegApp(App):
 
         def job(log, on_progress):
             project.locate(p, log, on_progress)
-            project.assign_mics(p, log)
+            project.assign(p, log)
             return p
 
         if not self.busy:
@@ -1116,9 +1236,10 @@ class BootlegApp(App):
 
     def aligned(self, p):
         mine = self.project
-        mine.path, mine.video, mine.mic1, mine.mic2 = p.path, p.video, p.mic1, p.mic2
+        for name in ("path", "cuts", *VIDEOS, *MICS):
+            setattr(mine, name, getattr(p, name))
         self.clip = None
-        self.settle("对齐完成" + ("，请核对“归属”一列" if p.mic1 + p.mic2 else ""))
+        self.settle("对齐完成" + ("，请核对“归属”一列" if p.mics else ""))
         if self.cut_only:
             self.landing = EXPORT
 
@@ -1128,10 +1249,10 @@ class BootlegApp(App):
         """素材或位置变了：保存，检查，补上缺的测量，然后开放后三页。"""
         p = self.project
         self.ready, self.landing, self.checked = False, None, False
-        if p.path is None or not p.video + p.mic1 + p.mic2:
+        if p.path is None or not p.files:
             self.refresh_all()
             return
-        missing = [c.file.name for c in p.video + p.mic1 + p.mic2 if c.position is None]
+        missing = [c.file.name for c in p.files if c.position is None]
         try:
             if missing:
                 raise BootlegError(f"对不上：{'、'.join(missing)}。请选中后填写位置，或移除")
@@ -1143,7 +1264,12 @@ class BootlegApp(App):
             self.go(FILES)
             return
         self.refresh_all()
-        self.start_job("测量", partial(levels.measure_all, p), lambda _: self.settled(message))
+
+        def job(log, on_progress):
+            levels.measure_all(p, log, on_progress)
+            p.scenes()  # 顺便在后台查好关键帧，免得界面停顿
+
+        self.start_job("测量", job, lambda _: self.settled(message))
 
     def settled(self, message):
         p = self.project
@@ -1229,11 +1355,11 @@ class BootlegApp(App):
         if path is not None and path.suffix.lower() not in IMAGES:
             raise BootlegError(f"不是图片：{path.name}")
         p = self.project
-        if p.video:
+        if p.videos:
             p.gaps[str(self.gap)] = "black" if path is None else p.relative(path)
         else:
             p.change_picture(p.pictures[self.gap - 1].start, path)
-        self.write(f"{'空档' if p.video else '画面'}{self.gap} 现在是{'黑场' if path is None else ' ' + path.name}"
+        self.write(f"{'空档' if p.videos else '画面'}{self.gap} 现在是{'黑场' if path is None else ' ' + path.name}"
                    "；同一张图片可以用在多处，点图或按 N 选下一处")
         self.save()
         self.show_gap()
@@ -1273,7 +1399,7 @@ class BootlegApp(App):
         if event.data_table.id != "files":
             return
         p = self.project
-        clips = [*p.video, *p.mic1, *p.mic2]
+        clips = p.files
         if 0 <= event.cursor_row < len(clips):
             self.clip = clips[event.cursor_row]
             self.show_clip()
@@ -1282,6 +1408,8 @@ class BootlegApp(App):
         id, index = event.radio_set.id, event.index
         if id == "mic":
             self.set_mic(index)
+        elif id == "lane":
+            self.switch(index + 1)
         elif id == "picture":
             if index == 0:
                 self.set_picture(None)
@@ -1388,7 +1516,7 @@ class BootlegApp(App):
             if self.cut_only:
                 if options["start"] is None and options["end"] is None:
                     raise BootlegError("只有视频时，请填写开始或结束时间来裁剪")
-                call = partial(pipeline.cut, p.video[0].file, output,
+                call = partial(pipeline.cut, p.videos[0].file, output,
                                options["start"], options["end"], overwrite=True)
             else:
                 render.describe(p, **options)  # 先发现设置错误，免得白问一次覆盖

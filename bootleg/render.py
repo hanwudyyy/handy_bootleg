@@ -11,7 +11,7 @@ from pathlib import Path
 from . import ffmpeg, levels, mp4
 from .ffmpeg import BootlegError
 from .pipeline import SEEK_MARGIN
-from .project import GAP, TRACK_NAMES, Level, look, rotation
+from .project import GAP, ORIGINALS, TRACK_NAMES, Level, look, rotation
 
 FILL_SECONDS = 10  # 空档画面只编码这么长，更长的空档重复使用
 FILL_ENCODERS = {
@@ -32,7 +32,7 @@ CONVERT_ENCODERS = {  # 转换真实画面，画质优先
 
 def export(project, output, audio="mic1", attach=(), mix=None, fill=False, start=None, end=None,
            dry_run=False, overwrite=False, log=print, run=ffmpeg.run):
-    """audio 为 original / mic1 / mic2 / mix；mix 是 {音轨: dB}；fill 用原声补录音空档。
+    """audio 为音轨名（original、mic1 等，见 project.TRACKS）或 mix；mix 是 {音轨: dB}；fill 用原声补录音空档。
 
     输出 .wav 时只要声音；没有视频时画面用工程里设置的黑场或图片。
     """
@@ -47,7 +47,7 @@ def export(project, output, audio="mic1", attach=(), mix=None, fill=False, start
     else:
         ffmpeg.check_container(output, codec, [])
     if any(ffmpeg.same_file(output, c.file)
-           for c in project.video + project.mic1 + project.mic2):
+           for c in project.files):
         raise BootlegError("输出文件不能与素材相同")
     if output.exists() and not (overwrite or dry_run):
         raise BootlegError(f"输出文件已存在：{output}（加 -y 覆盖）")
@@ -62,9 +62,9 @@ def export(project, output, audio="mic1", attach=(), mix=None, fill=False, start
         inputs, filters, maps, fills, listing = [], [], [], [], ""
         base, trimmed = start or 0.0, False
         if not sound_only:
-            entries, fills, begin, trimmed = (_video_entries if project.video else _picture_entries)(
+            entries, fills, begin, trimmed = (_video_entries if project.videos else _picture_entries)(
                 project, base, stop, Path(tmp), dry_run, log, run, output.suffix.lower())
-            listing = _concat_list(entries, stop, project.reference.file.resolve() if project.video else None)
+            listing = _concat_list(entries, stop, project.reference.file.resolve() if project.videos else None)
             list_path = Path(tmp, "list.ffconcat")
             list_path.write_text(listing, encoding="utf-8")
             # 从关键帧前一点开始，避免取整误差跳过该关键帧
@@ -73,6 +73,9 @@ def export(project, output, audio="mic1", attach=(), mix=None, fill=False, start
             seek = base - entries[0][0] - origin
             if seek > 1e-6:
                 inputs += ["-ss", f"{seek:.6f}"]
+            elif seek < -1e-6:
+                # 没有声音的文件以第一个关键帧为 0 秒，但相机文件开头可能还有更早显示的几帧，要移回来
+                inputs += ["-itsoffset", f"{-seek:.6f}"]
             inputs += ["-f", "concat", "-safe", "0", "-i", str(list_path)]
             maps = ["-map", "0:V:0", "-c:v", "copy"]
         tracks = [audio, *attach]
@@ -154,11 +157,12 @@ def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, sta
     if sound_only and attach:
         raise BootlegError("wav 只能放一条音轨，不能附带其他音轨")
     stream = _source(project).video
-    count, size, converted = 0, 0.0, []
-    for clip in () if sound_only else project.segments:
-        used = min(stop, clip.to_timeline(clip.frames[1])) - max(start, clip.position)
+    count, size, converted, lanes = 0, 0.0, [], {}
+    for scene in () if sound_only else project.scenes():
+        clip, used = scene.clip, min(stop, scene.end) - max(start, scene.start)
         if used > 0:
             count += 1
+            lanes[scene.video] = lanes.get(scene.video, 0.0) + used
             if clip in project.converted:
                 converted.append(used)
             sound = sum(int(s.get("bit_rate", 0)) for s in clip.media.audio) / 8
@@ -168,18 +172,20 @@ def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, sta
     shape = f"{stream['codec_name']} {stream['width']}x{stream['height']}"
     if sound_only:
         scene = [("输出", "只要声音，wav 24 bit")]
-    elif not project.video:
+    elif not project.videos:
         images = len({p for _, p in gaps if p})
         scene = [("画面", "、".join(x for x in (f"{images} 张图片" if images else "",
                                               "黑场" if "黑场" in pictures else "") if x) + f"，{shape}")]
     if stream["codec_name"] not in FILL_ENCODERS:
         pictures = {"停在上一帧"}
-    if project.video and not sound_only:
+    if project.videos and not sound_only:
         scene = [("画面", f"{count} 段，{shape}，" + (
                      f"{len(converted)} 段规格不同需转换（{clock(sum(converted))}），其余不重编码"
                      if converted else "不重编码")),
                  ("空档", f"{len(gaps)} 个，共 {clock(sum(g for g, _ in gaps))}，{'、'.join(sorted(pictures))}"
                   if gaps else "无")]
+        if len(project.lanes) > 1:
+            scene.insert(1, ("来源", "，".join(f"视频{n} {clock(t)}" for n, t in sorted(lanes.items()))))
     sources = lambda track: list(mix) if track == "mix" else [track]
     peaks = []
     for track in (audio, *attach):
@@ -201,7 +207,7 @@ def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, sta
         ("音轨", "、".join(TRACK_NAMES.get(t, "混音") + ("（主）" if t == audio and attach else "")
                          for t in (audio, *attach))),
         ("峰值", "，".join(peaks)),
-        ("无录音", ("，".join(silent) + ("，用原声补上" if fill and audio != "original" else "，静音"))
+        ("无录音", ("，".join(silent) + ("，用原声补上" if fill and audio not in ORIGINALS else "，静音"))
          if silent else "无"),
         ("大小", f"约 {_size(size)}" + (f"，磁盘剩余 {_size(free)}" if free is not None else "")
          + ("（空间不够）" if free is not None and free < size else "")),
@@ -227,7 +233,7 @@ def _check_audio(project, audio, attach, mix):
         if mix:
             raise BootlegError("--mix 需要与 --audio mix 一起使用")
         return None
-    mix = mix or {t: 0.0 for t in project.tracks if t != "original"}
+    mix = mix or {t: 0.0 for t in project.tracks if t not in ORIGINALS}
     if len(mix) < 2:
         raise BootlegError("混音至少需要两条音轨，例如 --mix mic1=0 original=-6")
     return mix
@@ -248,8 +254,8 @@ def _video_entries(project, start, stop, tmp, dry_run, log, run, suffix):
     pieces = []  # H.265 用：(entries 里的编号, 开始, 结束, 解码参数)
     previous_end = None
     gap_number = 0
-    for n, clip in enumerate(project.segments):
-        first, last = clip.position, clip.to_timeline(clip.frames[1])
+    for n, scene in enumerate(project.scenes()):
+        clip, first, last = scene.clip, scene.start, scene.end
         if previous_end is not None and first - previous_end >= GAP:
             gap_number += 1
             a, b = max(previous_end, start), min(first, stop)
@@ -273,6 +279,21 @@ def _video_entries(project, start, stop, tmp, dry_run, log, run, suffix):
             begin = a if begin is None else begin
             pieces.append((len(entries), a, b, path))
             entries.append((a, path))
+            continue
+        if not scene.whole:
+            # 只用到文件的一部分：先把这部分画面原样取出来，拼接时才不会带进多余的画面
+            head = tail = clip.to_file(first) if first > clip.position else clip.frames[0]
+            if begin is None and start > first:
+                head = max(head, ffmpeg.keyframe_before(clip.media, head + start - first))
+                log(f"起点    {first + head - tail:.3f} 秒（指定 {start:.3f} 秒，已退到前一个关键帧）")
+            first, tail = first + head - tail, tail + b - first
+            path = tmp / f"clip{n}{reference.file.suffix}"
+            if not dry_run:
+                # 成片到此为止时多取一点，由最后的合成来截断
+                _extract(clip, reference.media.video, head, tail + 1 if b < last else tail, path, run)
+            begin = first if begin is None else begin
+            pieces.append((len(entries), first, b, clip.media.video.get("extradata_hash")))
+            entries.append((first, path))
             continue
         if begin is None:
             begin = first
@@ -305,8 +326,10 @@ def _video_entries(project, start, stop, tmp, dry_run, log, run, suffix):
                 ffmpeg._output(["ffmpeg", "-v", "error", "-i", str(source), "-map", "0:V:0", "-c", "copy",
                                 "-tag:v", "hvc1", "-frames:v", "1", "-y", str(description)],
                                f"无法读取 {source} 的编码参数")
+                if source.parent == tmp:
+                    source.unlink()
             # 重新封装后只剩画面，文件 0 秒就是第一帧
-            clip = next((c for c in project.video if c.file.resolve() == source), None)
+            clip = next((c for c in project.videos if c.file.resolve() == source), None)
             entries[index] = (clip.position if clip else time, path)
             fills.append((a, b, description))
         if every:
@@ -338,6 +361,20 @@ def _rewrap(source, stream, output, run, duration, parameters=False):
          *_timescale(stream, output), "-y", str(output)], output, duration, f"重新封装 {source.name}")
 
 
+def _extract(clip, stream, start, end, output, run):
+    """原样取出 [start, end)（文件内时间，start 是关键帧）的画面，第一帧的时间为 0。"""
+    offset, (num, den) = clip.media.start_time, map(int, clip.media.video["time_base"].split("/"))
+    # 关键帧之后可能还有属于前一组的画面，结尾可能有还没轮到显示的画面，都不能带进来
+    low, high = start + offset - 0.0005, ffmpeg.clean_end(clip.media, end) + offset - 0.0005
+    zero = round((start + offset) * den / num)
+    lead = max(0.0, start - 1)
+    run(["ffmpeg", "-v", "error", "-copyts", "-ss", f"{lead:.6f}", "-t", f"{end - lead + 1:.6f}",
+         "-i", str(clip.file), "-map", "0:V:0", "-c", "copy",
+         "-bsf:v", f"noise=drop='lt(pts*tb\\,{low:.6f})+gte(pts*tb\\,{high:.6f})',"
+                   f"setts=pts=PTS-{zero}:dts=DTS-{zero}",
+         *_timescale(stream, output), "-y", str(output)], output, end - start, f"取出 {clip.file.name}")
+
+
 def _convert(clip, media, start, duration, output, run):
     """把一段视频的 [start, start + duration)（文件内时间）转换成 media 的规格。"""
     fps = frame_rate(media.video)
@@ -358,7 +395,7 @@ def _convert(clip, media, start, duration, output, run):
 
 def _source(project):
     """成片的画面规格；没有视频时是自己生成的画面。"""
-    if project.video:
+    if project.videos:
         return project.reference.media
     if project.chosen_size == "photo":
         sizes = [_photo_size(p, p.stat().st_mtime) for *_, p in project.visuals() if p and p.is_file()]
@@ -544,14 +581,19 @@ def frame_rate(stream):
 
 
 def _pieces(project, track, start, stop, fill):
-    """把 [start, stop) 切成 [(开始, 结束, 音轨, 文件)]；没有录音的部分文件为 None。"""
+    """把 [start, stop) 切成 [(开始, 结束, 音轨, 文件)]；没有录音的部分文件为 None。
+
+    fill 为真时用原声补上：依次用视频1、视频2……的（内部以列表传递还没试过的）。
+    """
     out, cursor = [], start
+    if fill is True:
+        fill = [] if track in ORIGINALS else [t for t in project.tracks if t in ORIGINALS]
 
     def gap(a, b):
         if b - a < 1e-6:
             return
-        if fill and track != "original":
-            out.extend(_pieces(project, "original", a, b, False))
+        if fill:
+            out.extend(_pieces(project, fill[0], a, b, fill[1:]))
         else:
             out.append((a, b, track, None))
 
@@ -578,7 +620,7 @@ def _join(pieces):
     out = []
     for a, b, source, clip in pieces:
         last = out[-1] if out else None
-        if (clip and last and last[3] and last[1] == a and last[2] == source != "original"
+        if (clip and last and last[3] and last[1] == a and last[2] == source and source not in ORIGINALS
                 and kind(clip) == kind(last[3][-1]) and clip.media.audio[0]["codec_name"] != "mp3"
                 and abs(clip.to_file(a)) < 1e-5):
             out[-1] = (last[0], b, source, [*last[3], clip])
@@ -615,7 +657,7 @@ def _track(project, track, start, stop, rate, fill, inputs, filters, label, mixi
             inputs += ["-i", str(c.file)]
         if len(clips) > 1:
             steps.append(f"concat=n={len(clips)}:v=0:a=1")
-        if source == "original":
+        if source in ORIGINALS:
             steps.append("aresample=async=1:first_pts=0")
         if level.declip:
             steps.append(levels.DECLIP)

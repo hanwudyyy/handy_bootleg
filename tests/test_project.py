@@ -382,7 +382,7 @@ def mic_project(tmp_path, *clips):
         clip = project.Clip(tmp_path / name, position, auto_mic=manual is None)
         (p.mic2 if manual == 2 else p.mic1).append(clip)
     messages = []
-    project.assign_mics(p, messages.append)
+    project.assign(p, messages.append)
     return [[c.file.name for c in m] for m in (p.mic1, p.mic2)], messages
 
 
@@ -402,11 +402,6 @@ def test_mics_are_told_apart(tmp_path):
     # 手动指定的不动，其他的围绕它安排
     assert mics(("zoom1.wav", 0, 30, 8000, 2), ("tascam1.wav", 5, 40, 8000, None)) == [
         ["tascam1.wav"], ["zoom1.wav"]]
-
-
-def test_three_overlapping_recordings_are_reported(tmp_path):
-    clips = [(f"{n}.wav", 0, 20, 8000, None) for n in "abc"]
-    assert "重叠" in mic_project(tmp_path, *clips)[1][0]
 
 
 def test_describe(show, tmp_path):

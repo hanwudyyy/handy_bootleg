@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from . import levels, render
 from .ffmpeg import BootlegError
-from .project import MANUAL, NAMED, STAMPED, TRACK_NAMES
+from .project import MANUAL, MICS, NAMED, ORIGINALS, STAMPED, TRACK_NAMES
 
 ORDER = "!·✓"  # 需要处理、供参考、没问题
 
@@ -19,7 +19,7 @@ class Finding:
 
 def collect(p):
     """需要先测量过电平（有文件没有位置时除外）。"""
-    clips = p.video + p.mic1 + p.mic2
+    clips = p.files
     missing = [c for c in clips if c.position is None]
     if missing:
         return [Finding("!", f"{c.file.name} 对不上", "填写位置", ("clip", c)) for c in missing]
@@ -44,17 +44,26 @@ def _files(p, clips):
     for clip in clips:
         if clip.match == MANUAL:
             yield Finding("·", f"{clip.file.name} 的位置是手动填写的", "去查看", ("clip", clip))
-    for track in ("mic1", "mic2"):
+    for track in MICS:
         for a, b in zip(p.clips(track), p.clips(track)[1:]):
             if abs(a.to_timeline(a.media.duration) - b.position) < 1e-4:
                 yield Finding("✓", f"{a.file.name} 与 {b.file.name} 无缝衔接")
 
 
 def _picture(p):
-    if not p.video:
+    if not p.videos:
         yield Finding("·", "没有视频：可以只导出声音，或配上黑场、图片", "去配图", ("gap", 1))
         return
-    for clip in p.converted:
+    scenes = p.scenes()
+    filled = {}  # 没有切换点要求、自动换上另一路的
+    for scene in scenes:
+        cut = p.cut_at(scene.start)
+        if scene.video != (cut.video if cut else min(p.lanes)):
+            filled.setdefault(scene.video, []).append(scene)
+    for video, parts in filled.items():
+        yield Finding("·", f"{len(parts)} 处共 {render.clock(sum(s.end - s.start for s in parts))} "
+                      f"没有主画面，自动用视频{video}", "去查看", ("time", parts[0].start))
+    for clip in [c for c in p.converted if any(s.clip is c for s in scenes)]:
         yield Finding("·", f"{clip.file.name} 规格不同，导出视频时只转换这一段："
                       f"{render.difference(clip, p.reference)}", "去查看", ("time", clip.position))
     for i, (a, b, picture) in enumerate(p.visuals(), 1):
@@ -65,7 +74,7 @@ def _picture(p):
 
 
 def _sound(p):
-    mics = [t for t in p.tracks if t != "original"]
+    mics = [t for t in p.tracks if t not in ORIGINALS]
     used = {p.export.audio, *p.export.attach, *(p.export.mix if p.export.audio == "mix" else ())}
     clean = True
     for track in p.tracks:
@@ -75,14 +84,14 @@ def _sound(p):
             clean = False
             yield Finding("!", f"{name}导出会削顶（峰值 {levels.signed(peak)} dB）", "增益设为自动",
                           ("gain", track))
-        if track == "original" and mics:
+        if track in ORIGINALS and mics:
             continue
         spots = levels.clip_spots(levels.summary(p, track)[2])
         if spots and not p.levels[track].declip:
             yield Finding("·", f"{name}录音本身有 {len(spots)} 处爆音", "去查看", ("level", track, spots[0]))
         gaps = [(a, b) for a, b, _, clip in render._pieces(p, track, 0.0, p.end, False)
                 if clip is None and b - a >= 0.5]
-        if gaps and track != "original":
+        if gaps and track not in ORIGINALS:
             yield Finding("·", f"{name}有 {len(gaps)} 处共 {render.clock(sum(b - a for a, b in gaps))} 没有录音",
                           "去查看", ("time", gaps[0][0]))
         if any(c.mixed_phase for c in p.clips(track)):

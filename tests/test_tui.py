@@ -153,7 +153,7 @@ async def test_export_settings_are_remembered(files, monkeypatch):
         await aligned(app, pilot, files, *VIDEOS, *MICS)
         app.go(tui.EXPORT)
         assert "[export]" not in (files / "A.toml").read_text()  # 什么都没改就不写
-        app.press("audio", 3)
+        app.press("audio", tui.SOUNDS.index("mix"))
         app.press("fill", 1)
         app.press("format", 1)
         app.query_one("#attach-original").value = True
@@ -162,7 +162,8 @@ async def test_export_settings_are_remembered(files, monkeypatch):
         await type_in(app, pilot, "start", "0:09.5")
         await type_in(app, pilot, "end", "abc")  # 无效的不保存
         want = app.project.export
-    assert want == project.Export("mix", ["original"], {"mic1": 0, "mic2": -3.5}, True, "0:09.5", "", "mp4")
+    assert want == project.Export("mix", ["original"], {"mic1": 0, "mic2": -3.5, "mic3": 0, "mic4": 0},
+                                  True, "0:09.5", "", "mp4")
     cli.main(["level", str(files / "A.toml"), "mic1", "--gain", "-2"])  # 命令行改工程不会丢掉这些设置
     assert project.load(files / "A.toml").export == want
 
@@ -247,7 +248,7 @@ async def test_repair_mix_and_format(files):
         await finish(app, pilot)
         assert app.project.levels["mic1"].declip
         app.go(tui.EXPORT)
-        app.press("audio", 3)
+        app.press("audio", tui.SOUNDS.index("mix"))
         app.press("format", 2)
         await pilot.pause()
         await type_in(app, pilot, "mix-mic2", "-6")

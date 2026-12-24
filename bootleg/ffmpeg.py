@@ -102,23 +102,73 @@ def decode_mono(media, rate):
     return samples
 
 
+def _packets(media, begin, end):
+    """[begin, end]（秒，从文件开头算起）附近的画面，按解码顺序：[(显示时间, 是否关键帧)]。"""
+    begin, end = (max(0.0, t + media.start_time) for t in (begin, end))
+    out = _output(
+        ["ffprobe", "-v", "error", "-select_streams", "V:0",
+         "-read_intervals", f"{begin:.6f}%{end:.6f}",
+         "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", str(media.path)],
+        f"无法读取 {media.path} 的关键帧",
+    ).decode()
+    rows = [line.split(",") for line in out.splitlines()]
+    return [(float(r[0]) - media.start_time, "K" in r[1]) for r in rows if len(r) > 1 and r[0] != "N/A"]
+
+
 def keyframe_before(media, time):
     """time 处或之前最近的关键帧（秒，从文件开头算起）。"""
-    absolute = time + media.start_time
-    for lookback in (30, 300, absolute):
-        begin = max(0.0, absolute - lookback)
-        out = _output(
-            ["ffprobe", "-v", "error", "-select_streams", "V:0",
-             "-read_intervals", f"{begin:.6f}%{absolute + 1:.6f}",
-             "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", str(media.path)],
-            f"无法读取 {media.path} 的关键帧",
-        ).decode()
-        rows = [line.split(",") for line in out.splitlines()]
-        times = [float(r[0]) for r in rows if len(r) > 1 and "K" in r[1] and r[0] != "N/A"]
-        times = [t for t in times if t <= absolute + 1e-6]
+    for lookback in (30, 300, time + media.start_time):
+        times = [t for t, key in _packets(media, time - lookback, time + 1) if key and t <= time + 1e-6]
         if times:
-            return max(times) - media.start_time
+            return max(times)
     return 0.0
+
+
+def _entries(media, begin, end):
+    """[begin, end]（秒，从文件开头算起）里可以接在别的画面后面的关键帧。
+
+    开放 GOP 的关键帧不算：它的画面序号沿用前面的，接在别的画面后面时，播放器会把前后几帧排错。
+    """
+    codec = media.video["codec_name"]
+    if codec not in ("h264", "hevc"):
+        return [t for t, key in _packets(media, begin, end) if key]
+    begin = max(0.0, begin)
+    out = _output(
+        ["ffmpeg", "-v", "error", "-copyts", "-ss", f"{begin:.6f}", "-t", f"{end - begin:.6f}",
+         "-i", str(media.path), "-map", "0:V:0", "-c", "copy",
+         "-bsf:v", f"filter_units=pass_types={'5' if codec == 'h264' else '16-20'}", "-f", "framecrc", "-"],
+        f"无法读取 {media.path} 的关键帧").decode().splitlines()
+    num, den = map(int, next(x for x in out if x.startswith("#tb")).split()[-1].split("/"))
+    return [int(x.split(",")[2]) * num / den - media.start_time for x in out if x[0] != "#"]
+
+
+def keyframes_around(media, time):
+    """time 前后最近的、能从中间接入的关键帧：(正好或之前, 之后)，秒，从文件开头算起；没有则为 None。"""
+    before = after = None
+    for reach in (2, 30, 300):
+        times = _entries(media, time - reach, time + reach)
+        before = max((t for t in times if t <= time + 0.001), default=None)
+        after = min((t for t in times if t > time + 0.001), default=None)
+        if before is not None and (after is not None or time + reach >= media.duration):
+            break
+    return before, after
+
+
+def clean_end(media, time):
+    """在 time 处切断时，第一帧不要的画面的时间（秒，从文件开头算起）。
+
+    B 帧要参考它后面的画面，切在中间会解码出错，所以可能提前一两帧。显示不到半帧的零头也不要。
+    """
+    num, den = map(int, media.video["avg_frame_rate"].split("/"))
+    times = [t for t, _ in _packets(media, time - 2, time + 1)]
+    following = min((t for t in times if t >= time - 0.5 * den / num), default=None)
+    if following is None:
+        return time
+    for end in sorted({t for t in times if t <= following}, reverse=True):
+        first = next(i for i, t in enumerate(times) if t >= end)
+        if min(times[first:]) >= end:
+            return end
+    return time
 
 
 def video_span(media):
