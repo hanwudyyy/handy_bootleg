@@ -1,0 +1,326 @@
+"""命令行入口。"""
+
+import argparse
+import math
+import shutil
+import sys
+from pathlib import Path
+
+from . import ffmpeg, findings, levels, pipeline, project, render, wave
+
+
+def parse_time(text):
+    """接受 秒、MM:SS、HH:MM:SS，均可带小数。"""
+    try:
+        parts = [float(p) for p in text.split(":")]
+    except ValueError:
+        parts = []
+    if not 1 <= len(parts) <= 3 or not all(math.isfinite(p) and p >= 0 for p in parts):
+        raise argparse.ArgumentTypeError(f"无效时间 {text!r}，格式如 90、01:30 或 00:01:30.5")
+    seconds = 0.0
+    for p in parts:
+        seconds = seconds * 60 + p
+    return seconds
+
+
+def format_time(seconds):
+    ms = round(seconds * 1000)
+    return f"{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02}.{ms % 1000:03}"
+
+
+def print_info(path):
+    media = ffmpeg.probe(path)
+    print(media.path)
+    print(f"  容器  {media.format}")
+    print(f"  时长  {format_time(media.duration)}")
+    for s in media.streams:
+        parts = [s.get("codec_name", "未知编码")]
+        if s["codec_type"] == "video":
+            parts += [f"{s['width']}x{s['height']}", s.get("pix_fmt", "")]
+            num, den = map(int, s["avg_frame_rate"].split("/"))
+            if num and den:
+                parts.append(f"{num / den:.3f} fps")
+            if s["disposition"]["attached_pic"]:
+                parts.append("封面图")
+        elif s["codec_type"] == "audio":
+            bits = int(s.get("bits_per_raw_sample") or s.get("bits_per_sample") or 0)
+            parts += [f"{s['sample_rate']} Hz", f"{s['channels']} 声道"]
+            if bits:
+                parts.append(f"{bits} bit")
+        if s.get("bit_rate"):
+            parts.append(f"{int(s['bit_rate']) // 1000} kb/s")
+        print(f"  #{s['index']} {s['codec_type']:<8} " + ", ".join(p for p in parts if p))
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="bootleg", description="现场录播无重编码音视频同步与剪辑。不带参数运行可打开交互界面")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    info = commands.add_parser("info", help="查看媒体轨道信息")
+    info.add_argument("files", nargs="+")
+
+    output = argparse.ArgumentParser(add_help=False)
+    output.add_argument("-o", "--output", help="输出路径（.mkv / .mp4 / .mov）")
+    output.add_argument("--start", type=parse_time, metavar="TIME", help="起始时间，以原视频为准")
+    output.add_argument("--end", type=parse_time, metavar="TIME", help="结束时间，以原视频为准")
+    output.add_argument("--dry-run", action="store_true", help="只计算并打印 ffmpeg 命令")
+    output.add_argument("-y", "--overwrite", action="store_true", help="覆盖已有输出文件")
+
+    cut = commands.add_parser("cut", parents=[output], help="按关键帧无损裁剪")
+    cut.add_argument("video")
+
+    sync = commands.add_parser("sync", parents=[output], help="对齐外部录音并无损合并")
+    sync.add_argument("video")
+    sync.add_argument("audio")
+    sync.add_argument("--offset", type=float, metavar="MS", dest="offset_ms",
+                      help="手动指定偏移（毫秒）；正值 = 录音比视频晚开始")
+    sync.add_argument("--fix-drift", action="store_true", help="修正时钟漂移")
+    sync.add_argument("--keep-original", action="store_true", help="保留原声为第二音轨")
+    sync.add_argument("--force", action="store_true", help="置信度低时仍然继续")
+    _add_project_commands(commands)
+    return parser
+
+
+def _gain(text):
+    return text if text == "auto" else float(text)
+
+
+def _mix_entry(text):
+    track, _, gain = text.partition("=")
+    if track not in project.TRACKS:
+        raise argparse.ArgumentTypeError(f"未知音轨 {track!r}")
+    try:
+        return track, float(gain or 0)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"无效增益 {text!r}，格式如 mic2=-3") from None
+
+
+def _add_project_commands(commands):
+    new = commands.add_parser("new", help="多段素材：对齐全部文件并建立工程")
+    new.add_argument("project", help="工程文件，如 show.toml")
+    new.add_argument("--video", nargs="+", default=[], metavar="FILE", help="各段视频；没有画面时省略")
+    new.add_argument("--mic1", nargs="+", required=True, metavar="FILE", help="机位1 的录音文件")
+    new.add_argument("--mic2", nargs="+", default=[], metavar="FILE", help="机位2 的录音文件")
+    new.add_argument("-y", "--overwrite", action="store_true", help="覆盖已有工程")
+
+    show = commands.add_parser("show", help="工程：查看时间线、空档、电平和爆音")
+    show.add_argument("project")
+
+    draw = commands.add_parser("wave", help="工程：在终端里看波形")
+    draw.add_argument("project")
+    draw.add_argument("--track", choices=project.TRACKS, help="默认显示全部音轨")
+    draw.add_argument("--start", type=parse_time, metavar="TIME")
+    draw.add_argument("--end", type=parse_time, metavar="TIME")
+
+    level = commands.add_parser("level", help="工程：调整一条音轨的电平与左右平衡")
+    level.add_argument("project")
+    level.add_argument("track", choices=project.TRACKS)
+    level.add_argument("--gain", type=_gain, metavar="DB|auto", help="整轨增益；auto 把最高峰值调到 -1 dB")
+    level.add_argument("--balance", choices=["auto", "off"], help="auto 按平均响度降低较响的一侧")
+    level.add_argument("--left", type=float, metavar="DB", help="左声道增减")
+    level.add_argument("--right", type=float, metavar="DB", help="右声道增减")
+    level.add_argument("--declip", action=argparse.BooleanOptionalAction, help="修复爆音（较慢）")
+
+    gap = commands.add_parser("gap", help="工程：设置画面空档显示什么")
+    gap.add_argument("project")
+    gap.add_argument("number", nargs="?", type=int, help="第几个空档；省略表示全部")
+    choice = gap.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--image", metavar="FILE", help="显示图片")
+    choice.add_argument("--black", action="store_true", help="显示黑场")
+
+    picture = commands.add_parser("picture", help="工程：没有视频时，设置从某个时间起显示的画面")
+    picture.add_argument("project")
+    picture.add_argument("--at", type=parse_time, default=0.0, metavar="TIME", help="从哪里开始显示（默认开头）")
+    choice = picture.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--image", metavar="FILE", help="显示图片，直到下一张")
+    choice.add_argument("--black", action="store_true", help="显示黑场")
+    choice.add_argument("--remove", action="store_true", help="取消从这里开始的画面，上一张延续下来")
+
+    audio = argparse.ArgumentParser(add_help=False)
+    audio.add_argument("project")
+    audio.add_argument("--audio", choices=[*project.TRACKS, "mix"], default="mic1",
+                       help="输出哪条声音（默认 mic1）")
+    audio.add_argument("--mix", nargs="+", type=_mix_entry, metavar="TRACK=DB",
+                       help="混音比例，与 --audio mix 一起使用，如 mic1=0 mic2=-3")
+    audio.add_argument("--fill", choices=["original"], help="录音中断处用视频原声补上（默认静音）")
+
+    preview = commands.add_parser("preview", parents=[audio], help="工程：弹窗预览一小段合成效果")
+    preview.add_argument("--at", type=parse_time, default=0.0, metavar="TIME", help="从哪里开始")
+    preview.add_argument("--duration", type=parse_time, default=30.0, metavar="TIME", help="默认 30 秒")
+
+    export = commands.add_parser("export", parents=[audio], help="工程：导出成片")
+    export.add_argument("-o", "--output", required=True, help="输出路径（.mkv / .mp4 / .mov；.wav 只要声音）")
+    export.add_argument("--attach", nargs="+", choices=project.TRACKS, default=[],
+                        help="附带的其他音轨，可在播放器里切换")
+    export.add_argument("--start", type=parse_time, metavar="TIME", help="起始时间，以时间线为准")
+    export.add_argument("--end", type=parse_time, metavar="TIME", help="结束时间，以时间线为准")
+    export.add_argument("--dry-run", action="store_true", help="只打印 ffmpeg 命令")
+    export.add_argument("-y", "--overwrite", action="store_true", help="覆盖已有输出文件")
+
+
+def print_project(p):
+    p.check()
+    for track in p.tracks:
+        levels.summary(p, track)  # 先测量完，免得进度文字夹在表格中间
+    print(f"{p.path}    总长 {format_time(p.end)}")
+    print("画面" if p.video else "画面（没有视频，导出成视频时使用）")
+    for a, b, picture in () if p.video else p.visuals():
+        print(f"  {format_time(a)} → {format_time(b)}  {picture.name if picture else '黑场'}")
+    gaps = p.gap_list()
+    for clip in p.segments:
+        end = clip.to_timeline(clip.frames[1])
+        print(f"  {format_time(max(0, clip.position))} → {format_time(end)}  {clip.file.name}"
+              f"  {clip.match}")
+        for number, (a, b) in enumerate(gaps, 1):
+            if abs(a - end) < 1e-6:
+                picture = p.gap_picture(number)
+                print(f"  {format_time(a)} → {format_time(b)}  空档 {number}（{b - a:.1f} 秒）："
+                      f"{picture.name if picture else '黑场'}")
+    for track in p.tracks:
+        print(f"{project.TRACK_NAMES[track]} {track}")
+        if track != "original":
+            for clip in p.clips(track):
+                a, b = clip.to_timeline(0), clip.to_timeline(clip.media.duration)
+                sign = "-" if a < 0 else ""
+                print(f"  {sign}{format_time(abs(a))} → {format_time(b)}  {clip.file.name}  {clip.match}"
+                      f"  漂移 {clip.drift * 1e6 + 0.0:+.1f} ppm{'  极性与相机相反' if clip.inverted else ''}")
+        print_level(p, track)
+    print("检查结果")
+    for finding in findings.collect(p):
+        print(f"  {finding.mark} {finding.text}")
+
+
+def print_level(p, track):
+    level = p.levels[track]
+    peaks, difference, clipped = levels.summary(p, track)
+    after = levels.peak_after(p, track)
+    print(f"  峰值 {levels.db(float(peaks.max())):+.1f} dB → {after:+.1f} dB"
+          f"（增益 {level.gain:+.1f}，左 {level.left:+.1f}，右 {level.right:+.1f}"
+          f"{'，已修复爆音' if level.declip else ''}）")
+    if abs(difference) >= 0.1:
+        print(f"  {'左' if difference > 0 else '右'}声道原本响 {abs(difference):.1f} dB")
+    spots = levels.clip_spots(clipped)
+    if spots:
+        shown = "、".join(format_time(max(0, t)) for t in spots[:8])
+        print(f"  爆音 {len(spots)} 处：{shown}{' …' if len(spots) > 8 else ''}")
+
+
+def run_project_command(command, args):
+    path = args.pop("project")
+    if command == "new":
+        print_project_summary(project.create(path, **args))
+        return
+    p = project.load(path)
+    if command == "show":
+        print_project(p)
+    elif command == "wave":
+        p.check()
+        start, end = args["start"] or 0.0, min(args["end"] or p.end, p.end)
+        if start >= end:
+            raise ffmpeg.BootlegError("时间范围无效：起点必须早于终点")
+        for track in [args["track"]] if args["track"] else p.tracks:
+            if track not in p.tracks:
+                raise ffmpeg.BootlegError(f"工程里没有音轨 {track}")
+            print(f"{project.TRACK_NAMES[track]} {track}")
+            width = max(20, min(200, shutil.get_terminal_size().columns - 3))
+            print("\n".join(wave.draw(p, track, start, end, width)))
+        print("! 爆音   | 文件接缝")
+    elif command == "level":
+        p.check()
+        track = args.pop("track")
+        if all(v is None for v in args.values()):
+            raise ffmpeg.BootlegError("请指定 --gain、--balance、--left、--right 或 --declip")
+        levels.adjust(p, track, **args)
+        p.save()
+        print_level(p, track)
+    elif command == "picture":
+        p.check()
+        set_picture(p, **args)
+    elif command == "gap":
+        p.check()
+        if not p.video:
+            raise ffmpeg.BootlegError("这个工程没有视频，请用 bootleg picture 设置画面")
+        number = args["number"]
+        count = len(p.gap_list())
+        if number is not None and not 1 <= number <= count:
+            raise ffmpeg.BootlegError(f"没有第 {number} 个空档（共 {count} 个）")
+        value = "black"
+        if args["image"]:
+            image = Path(args["image"])
+            if not image.is_file():
+                raise ffmpeg.BootlegError(f"找不到图片：{image}")
+            value = p.relative(image)
+        if number is None:
+            p.gaps = {"default": value}
+        else:
+            p.gaps[str(number)] = value
+        p.save()
+        print(f"已设置{'全部空档' if number is None else f'第 {number} 个空档'}："
+              f"{'黑场' if value == 'black' else value}")
+    else:
+        args["fill"] = args["fill"] == "original"
+        args["mix"] = dict(args["mix"]) if args["mix"] else None
+        (render.preview if command == "preview" else render.export)(p, **args)
+
+
+def set_picture(p, at, image, black, remove):
+    if p.video:
+        raise ffmpeg.BootlegError("这个工程有视频，请用 bootleg gap 设置画面空档")
+    if at >= p.end:
+        raise ffmpeg.BootlegError(f"超出总长 {format_time(p.end)}")
+    if image and not Path(image).is_file():
+        raise ffmpeg.BootlegError(f"找不到图片：{image}")
+    same = [x for x in p.pictures if abs(x.start - at) < 0.05]
+    if remove and (not same or at < 0.05):
+        raise ffmpeg.BootlegError("这个时间没有换画面，或者它是开头的画面，不能取消")
+    if remove:
+        p.pictures.remove(same[0])
+    else:
+        p.change_picture(at, image)
+    p.save()
+    for a, b, picture in p.visuals():
+        print(f"  {format_time(a)} → {format_time(b)}  {picture.name if picture else '黑场'}")
+
+
+def print_project_summary(p):
+    print(f"工程    {p.path}")
+    if all(c.position is not None for c in p.video + p.mic1 + p.mic2):
+        print_project(p)
+
+
+def open_tui():
+    try:
+        ffmpeg.check_tools()
+    except ffmpeg.BootlegError as e:
+        print(f"错误：{e}", file=sys.stderr)
+        return 1
+    from . import tui  # 只在需要界面时才加载
+
+    return tui.main()
+
+
+def main(argv=None):
+    if not (sys.argv[1:] if argv is None else argv) and sys.stdin.isatty() and sys.stdout.isatty():
+        return open_tui()
+    args = vars(build_parser().parse_args(argv))
+    command = args.pop("command")
+    try:
+        ffmpeg.check_tools()
+        if command == "info":
+            for path in args["files"]:
+                print_info(path)
+        elif command in ("sync", "cut"):
+            getattr(pipeline, command)(**args)
+        else:
+            run_project_command(command, args)
+    except ffmpeg.BootlegError as e:
+        print(f"错误：{e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\n已取消", file=sys.stderr)
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
