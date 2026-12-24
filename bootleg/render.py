@@ -142,8 +142,13 @@ def render_preview(project, folder, at=0.0, duration=30.0, audio="mic1", mix=Non
     if not shutil.which("ffplay"):
         raise BootlegError("找不到 ffplay，请安装完整版 FFmpeg（macOS：brew install ffmpeg）")
     others = [t for t in project.tracks if t != audio]
+    # 要转换规格的画面用原尺寸编码太慢，整段改用小画面
+    small = any(s.clip in project.converted and s.start < at + duration and s.end > at for s in project.scenes())
+    if small:
+        log("预览    这一段有画面要转换规格，先用 720p 显示，导出时仍是原尺寸")
     path = export(project, Path(folder, "preview.mkv"), audio, others, mix, fill,
                   start=at, end=at + duration, overwrite=True, run=run,
+                  video={"codec": "h264", "rate": "high", "height": 720} if small else None,
                   log=lambda text: None if text.startswith("输出") else log(text))
     names = " → ".join(TRACK_NAMES.get(t, "混音") for t in [audio, *others])
     log(f"预览    按 a 切换音轨（{names}），左右方向键快进快退，q 关闭")
@@ -447,20 +452,28 @@ def _extract(clip, stream, start, end, output, run):
 def _convert(clip, media, start, duration, output, run, encoder=None, step=None):
     """把一段视频的 [start, start + duration)（文件内时间）转换成 media 的规格。"""
     fps = frame_rate(media.video)
+    encoder = encoder or _convert_encoder(media.video)
     here, there = (s.get("color_transfer") for s in (clip.media.video, media.video))
     color = ""
     if here != there and {here, there} & {"arib-std-b67", "smpte2084"}:  # HDR 与普通画面混用
         color = f":out_transfer={there or 'bt709'}:out_primaries={media.video.get('color_primaries', 'bt709')}"
     # TS 等文件跳转可能落在后面的关键帧，所以从前一个关键帧之前开始解码，再裁到准确的起点
     lead = start - max(0.0, ffmpeg.keyframe_before(clip.media, start) - 1)
-    source = [*(["-hwaccel", "videotoolbox"] if encoder and hardware() else []),
+    source = [*(["-hwaccel", "videotoolbox"] if "videotoolbox" in encoder[0] else []),
               *(["-ss", f"{start - lead:.6f}"] if start > lead else []), "-i", str(clip.file)]
     chain = (f"trim=start={max(0.0, lead - 0.001):.6f},setpts=PTS-{lead:.6f}/TB,"
              f"fps={media.video['avg_frame_rate']}:start_time=0,scale=iw*sar:ih,setsar=1,")
-    cmd = _encoder(media, source, chain, output,
-                   encoder or CONVERT_ENCODERS[media.video["codec_name"]], 2, color)
+    cmd = _encoder(media, source, chain, output, encoder, 2, color)
     run([*cmd, "-map", "0:V:0", "-frames:v", str(max(1, round(duration * fps))), "-y", str(output)],
         output, duration, step or f"转换 {clip.file.name}")
+
+
+def _convert_encoder(stream):
+    """转换真实画面用的编码器：能用硬件就用硬件，画质相近，4K 快十倍。"""
+    codec, pixels = stream["codec_name"], stream["pix_fmt"]
+    if hardware() and pixels in {"h264": ["yuv420p"], "hevc": ["yuv420p", "yuv420p10le"]}.get(codec, ()):
+        return Video({"hevc": "h265"}.get(codec, codec), "high").encoder(stream)
+    return CONVERT_ENCODERS[codec]
 
 
 def _source(project):

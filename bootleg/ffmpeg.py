@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
@@ -94,6 +95,27 @@ def probe(path):
 def audio_start(media):
     """第一条音轨相对文件开头的起点（秒）。"""
     return max(0.0, float(media.audio[0].get("start_time", 0)) - media.start_time)
+
+
+def parallel(work, items, on_progress):
+    """同时处理几个文件，按原来的顺序返回结果。work(item, 上报该文件进度的函数)。"""
+    done = [0.0] * len(items)
+
+    def one(n):
+        def report(fraction):
+            done[n] = fraction
+            on_progress(sum(done) / len(items))
+        result = work(items[n], report)
+        report(1.0)
+        return result
+
+    with ThreadPoolExecutor(4) as pool:
+        jobs = [pool.submit(one, n) for n in range(len(items))]
+        try:
+            return [job.result() for job in jobs]
+        except BaseException:
+            pool.shutdown(cancel_futures=True)
+            raise
 
 
 def decode_mono(media, rate):

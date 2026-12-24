@@ -63,7 +63,7 @@ class Video:
     def encoder(self, stream):
         rate = ["-b:v", f"{round(self.mbps(stream) * 1e6)}"]
         if hardware():
-            profile = "high" if self.codec == "h264" else "main10" if stream["pix_fmt"] == "p010le" else "main"
+            profile = "high" if self.codec == "h264" else "main10" if "10" in stream["pix_fmt"] else "main"
             return [f"{NAMES[self.codec]}_videotoolbox", "-allow_sw", "1", "-profile:v", profile, "-bf", "0", *rate]
         if self.codec == "h264":
             return ["libx264", "-preset", "fast", "-bf", "0", *rate]

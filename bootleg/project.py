@@ -536,51 +536,47 @@ def locate(project, log=print, on_progress=lambda fraction: None):
             c.position, c.match = None, ""
     total = max(1, len(videos) * len(mics) or len(clips) * (len(clips) - 1) // 2)
     log("分析    正在解码音频…")
-    samples = []
-    for k, c in enumerate(clips):
-        on_progress(0.3 * k / len(clips))
-        samples.append(ffmpeg.decode_mono(c.media, align.RATE) if c.media.audio else None)
+    samples = ffmpeg.parallel(
+        lambda c, _: ffmpeg.decode_mono(c.media, align.RATE) if c.media.audio else None,
+        clips, lambda fraction: on_progress(0.3 * fraction))
     edges = []  # (i, j, [(文件 i 的时间, 文件 j 的时间)])
     signs = []  # (i, j, 极性相同为正、相反为负、说不清为 0，大小是一致的窗口数)
     best = {}
-    done = 0
+    tried = set()
 
-    def compare(i, j):
-        nonlocal done
-        done += 1
-        if samples[i] is None or samples[j] is None:
-            return
-        try:
-            result = align.align(samples[i], samples[j], lambda fraction: on_progress(
-                0.3 + 0.7 * min(1.0, (done - 1 + fraction) / total)))
-        except align.AlignError:
-            return
-        if result.confidence == "低":
-            return
-        log(f"匹配    {clips[i].file.name} ↔ {clips[j].file.name}："
-            f"{result.agreeing}/{result.windows} 个窗口一致")
-        if j >= n:
-            signs.append((i, j, result.polarity * result.agreeing))
-        edges.append((i, j, [(t, t - offset) for t, offset in result.points]))
-        for k in (i, j):
-            best[k] = max(best.get(k, (0, "")), (
-                result.agreeing, f"{result.confidence} {result.agreeing}/{result.windows}"))
+    def compare(pairs):
+        pairs = [(i, j) for i, j in pairs if samples[i] is not None and samples[j] is not None]
+        done = len(tried)
+        tried.update(pairs)
+        results = align.align_all(samples, pairs, lambda fraction: on_progress(
+            0.3 + 0.7 * min(1.0, (done + fraction * len(pairs)) / total)))
+        for (i, j), result in zip(pairs, results):
+            if result is None or result.confidence == "低":
+                continue
+            log(f"匹配    {clips[i].file.name} ↔ {clips[j].file.name}："
+                f"{result.agreeing}/{result.windows} 个窗口一致")
+            if j >= n:
+                signs.append((i, j, result.polarity * result.agreeing))
+            edges.append((i, j, [(t, t - offset) for t, offset in result.points]))
+            for k in (i, j):
+                best[k] = max(best.get(k, (0, "")), (
+                    result.agreeing, f"{result.confidence} {result.agreeing}/{result.windows}"))
+
+    def rescue(group, everything):
+        """用已经对上的文件去找还没对上的，直到找不出新的；everything 表示全部互相比对。"""
+        while pairs := [p for p in itertools.combinations(group, 2) if p not in tried and (
+                everything or (p[0] in best) != (p[1] in best))]:
+            known = len(best)
+            compare(pairs)
+            if everything or len(best) == known:
+                break
 
     n = len(videos)
-    for i in range(n):
-        for j in range(n, len(clips)):
-            compare(i, j)
+    compare([(i, j) for i in range(n) for j in range(n, len(clips))])
     # 整段落在画面空档里的录音，靠别的录音定位；没有视频时全靠互相比对
-    for i in range(n, len(clips)):
-        for j in range(i + 1, len(clips)):
-            if not videos or (i in best) != (j in best):
-                compare(i, j)
-
+    rescue(range(n, len(clips)), not videos)
     # 只有原声的多台相机，或者没有与任何录音重叠的视频，靠别的视频定位
-    for i in range(n):
-        for j in range(i + 1, n):
-            if not mics or (i in best) != (j in best):
-                compare(i, j)
+    rescue(range(n), not mics)
 
     placed = _largest_group(len(clips), n, edges)
     edges = [e for e in edges if e[0] in placed]

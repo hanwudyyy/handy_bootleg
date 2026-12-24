@@ -64,10 +64,9 @@ def measure(project, clip, declip=False, log=print, on_progress=lambda fraction:
 
 def measure_all(project, log=print, on_progress=lambda fraction: None):
     """把工程需要的测量一次做完，之后调整电平、画波形都直接用缓存。"""
-    jobs = [(c, d) for t in project.tracks for c in project.clips(t)
-            for d in ((False, True) if project.levels[t].declip else (False,))]
-    for i, (clip, declip) in enumerate(jobs):
-        measure(project, clip, declip, log, lambda f: on_progress((i + f) / len(jobs)))
+    jobs = {(c.file.resolve(), d): (c, d) for t in project.tracks for c in project.clips(t)
+            for d in ((False, True) if project.levels[t].declip else (False,))}
+    ffmpeg.parallel(lambda job, report: measure(project, *job, log, report), [*jobs.values()], on_progress)
 
 
 def _measure(media, declip, on_progress):

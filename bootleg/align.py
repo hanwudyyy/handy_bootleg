@@ -7,7 +7,12 @@
 import contextlib
 import io
 import math
+import multiprocessing
+import os
+import signal
+import sys
 import tempfile
+from concurrent.futures import ProcessPoolExecutor, wait
 from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
@@ -28,6 +33,8 @@ FINE_SECONDS = 20
 FINE_MARGIN = 2.0  # 秒；在粗略偏移前后各搜索这么远
 FINE_TOLERANCE = 0.003  # 秒；与拟合直线相差在此以内算一致
 DRIFT_WARNING = 0.02  # 秒；全程累计漂移超过这个值就建议修正
+PARALLEL_FROM = 600  # 秒；素材总长不到这么多就不必并行，启动进程也要时间
+WORKERS = 4  # 再多也不会更快
 MAX_DRIFT = 500e-6  # 超过 500 ppm 不可能是正常的时钟漂移
 
 
@@ -93,6 +100,59 @@ def align(video, audio, on_progress=lambda fraction: None):
         raise AlignError("视频与录音的重叠部分不足 5 秒，无法自动对齐")
     on_progress(1.0)
     return result
+
+
+def align_all(samples, pairs, on_progress=lambda fraction: None):
+    """比对 samples 里的多对录音，按 pairs 的顺序逐个给出 Alignment；重叠太短的给出 None。"""
+    seconds = [len(samples[i]) / RATE for i in {i for pair in pairs for i in pair}]
+    workers = 1
+    if len(pairs) > 1 and sum(seconds) > PARALLEL_FROM:
+        # 每小时录音大约占 1.4 GB 内存，合计不超过内存的三分之一
+        memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 3
+        workers = min(WORKERS, len(pairs), int(memory / (max(seconds) / 3600 * 1.4e9 + 0.3e9)))
+    if workers < 2:
+        for n, (i, j) in enumerate(pairs):
+            yield _try(samples[i], samples[j], lambda fraction: on_progress((n + fraction) / len(pairs)))
+        return
+
+    context = multiprocessing.get_context("spawn")
+    done = context.RawArray("d", len(pairs) + 1)  # 各对的进度；最后一格不为 0 表示取消
+    with tempfile.TemporaryDirectory(prefix="bootleg-") as tmp:
+        for i in {i for pair in pairs for i in pair}:
+            np.save(Path(tmp, f"{i}.npy"), samples[i])  # 各进程共用同一份，不必各自复制
+        with contextlib.redirect_stderr(sys.__stderr__):  # 界面换掉的 stderr 不能交给子进程
+            pool = ProcessPoolExecutor(workers, context, _start, (tmp, done))
+            jobs = [pool.submit(_job, n, i, j) for n, (i, j) in enumerate(pairs)]
+        try:
+            for job in jobs:
+                while not job.done():
+                    on_progress(sum(done[:-1]) / len(pairs))
+                    wait([job], timeout=0.2)
+                yield job.result()
+        finally:
+            done[-1] = 1
+            pool.shutdown(cancel_futures=True)
+
+
+def _try(video, audio, on_progress):
+    try:
+        return align(video, audio, on_progress)
+    except AlignError:
+        return None
+
+
+def _start(folder, done):
+    global _folder, _done
+    _folder, _done = folder, done
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl+C 由主进程处理
+
+
+def _job(n, i, j):
+    def on_progress(fraction):
+        _done[n] = fraction
+        if _done[-1]:
+            raise InterruptedError
+    return _try(*(np.load(Path(_folder, f"{k}.npy"), mmap_mode="r") for k in (i, j)), on_progress)
 
 
 def _fine(video, audio, coarse, windows, passes, on_progress=lambda fraction: None):
