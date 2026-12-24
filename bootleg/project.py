@@ -19,9 +19,10 @@ from pathlib import Path
 
 import numpy as np
 
-from . import align, ffmpeg
+from . import align, cache, ffmpeg
 from .compress import Sound, Video
 from .ffmpeg import BootlegError, rotation
+from .levels import measuring
 
 VIDEOS = ("video", "video2", "video3", "video4")  # 各路视频在工程里的名字
 MICS = ("mic1", "mic2", "mic3", "mic4")
@@ -177,6 +178,7 @@ class Export:
     start: str = ""
     end: str = ""
     format: str = ""  # 空表示没有特意选过；wav 表示只要声音
+    fast: bool = True  # 画面需要编码时速度优先
     video: dict = field(default_factory=dict)  # 降编码，compress.Video 的各项；空表示原样复制
     sound: dict = field(default_factory=dict)  # 降编码，compress.Sound 的各项；空表示无损
 
@@ -466,7 +468,7 @@ class Project:
                 raise BootlegError("混音至少需要两条音轨，请填写它们的 dB 数")
         picture = self.videos and self.format != "wav"
         return dict(
-            audio=audio, mix=mix, fill=saved.fill,
+            audio=audio, mix=mix, fill=saved.fill, fast=saved.fast,
             attach=[] if self.format == "wav" else [t for t in tracks if t != audio and t in saved.attach],
             start=parse_time(saved.start) if saved.start else None,
             end=parse_time(saved.end) if saved.end else None,
@@ -614,7 +616,8 @@ def load(path):
         export.mix = {t: float(v) for t, v in export.mix.items()}
         if (export.audio not in ("", *TRACKS, "mix") or export.format not in ("", "mkv", "mp4", "mov", "wav")
                 or (set(export.attach) | set(export.mix)) - set(TRACKS)
-                or not isinstance(export.start, str) or not isinstance(export.end, str)):
+                or not isinstance(export.start, str) or not isinstance(export.end, str)
+                or not isinstance(export.fast, bool)):
             raise ValueError("[export] 的内容无效")
         Video(**export.video), Sound(**export.sound)  # 检查内容
         pictures = [Picture(float(x["start"]), str(x.get("image", "black")))
@@ -662,7 +665,8 @@ def create(path, video=(), mic1=(), mic2=(), overwrite=False, log=print, files=(
 
 def realign(project, log=print, on_progress=lambda fraction: None):
     """对齐全部文件，再判断归属；手动填写的位置和归属不变。"""
-    locate(project, log, on_progress)
+    with measuring(project, log):  # 对齐后马上要用，趁这时先测好
+        locate(project, log, on_progress)
     assign(project, log)
 
 
@@ -679,22 +683,37 @@ def locate(project, log=print, on_progress=lambda fraction: None):
         if c.match in (STAMPED, NAMED, ALONE):  # 上次的退路，这次重新来过
             c.position, c.match = None, ""
     total = max(1, len(videos) * len(mics) or len(clips) * (len(clips) - 1) // 2)
-    log("分析    正在解码音频…")
-    samples = ffmpeg.parallel(
-        lambda c, _: ffmpeg.decode_mono(c.media, align.RATE) if c.media.audio else None,
-        clips, lambda fraction: on_progress(0.3 * fraction))
+    samples = {}  # {编号: 解码后的声音}，只解码要比对的
     edges = []  # (i, j, [(文件 i 的时间, 文件 j 的时间)])
     signs = []  # (i, j, 极性相同为正、相反为负、说不清为 0，大小是一致的窗口数)
     best = {}
     tried = set()
 
     def compare(pairs):
-        pairs = [(i, j) for i, j in pairs if samples[i] is not None and samples[j] is not None]
-        done = len(tried)
+        pairs = [(i, j) for i, j in pairs if clips[i].media.audio and clips[j].media.audio]
+        saved = {(i, j): cache.path(project, [clips[i], clips[j]], f"align{align.VERSION}", ".json") for i, j in pairs}
+        todo = [pair for pair in pairs if not saved[pair].exists()]
+        if len(todo) < len(pairs):
+            log(f"比对    {len(pairs) - len(todo)} 对文件沿用上次的结果")
+        done = len(tried) + len(pairs) - len(todo)
+        start = 0.7 * min(1.0, done / total)
         tried.update(pairs)
-        results = align.align_all(samples, pairs, lambda fraction: on_progress(
-            0.3 + 0.7 * min(1.0, (done + fraction * len(pairs)) / total)))
-        for (i, j), result in zip(pairs, results):
+        if need := sorted({i for pair in todo for i in pair} - samples.keys()):
+            log("分析    正在解码音频…")
+            samples.update(zip(need, ffmpeg.parallel(
+                lambda i, _: ffmpeg.decode_mono(clips[i].media, align.RATE), need,
+                lambda fraction: on_progress(start + 0.3 * fraction))))
+        results = align.align_all(samples, todo, lambda fraction: on_progress(
+            0.3 + 0.7 * min(1.0, (done + fraction * len(todo)) / total)))
+        for i, j in pairs:
+            path = saved[i, j]
+            if (i, j) in todo:
+                result = next(results)
+                text = json.dumps(result and vars(result), default=lambda x: x.item())
+                cache.save(path, lambda temp: temp.write_text(text))
+            else:
+                known = json.loads(path.read_text())
+                result = known and align.Alignment(**known)
             if result is None or result.confidence == "低":
                 continue
             log(f"匹配    {clips[i].file.name} ↔ {clips[j].file.name}："

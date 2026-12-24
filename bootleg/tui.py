@@ -31,7 +31,7 @@ from textual.widgets import (
 
 from . import ffmpeg, findings, levels, pipeline, project, render, wave
 from .cli import format_time
-from .compress import DEPTHS, HEIGHTS, KBPS, RATES, SAMPLE_RATES, Sound, Video
+from .compress import DEPTHS, HEIGHTS, KBPS, RATES, SAMPLE_RATES, Sound, Video, hardware
 from .levels import clip_spots
 from .ffmpeg import BootlegError
 from .project import (
@@ -746,6 +746,11 @@ class BootlegApp(App):
                                 with Choice(id="vheight"):
                                     for name in ("原样", "4K", "1080p", "720p"):
                                         yield Radio(name)
+                            with Horizontal(classes="row", id="vspeedrow"):
+                                yield Label("编码速度")
+                                with Choice(id="vspeed"):
+                                    yield Radio("优先")
+                                    yield Radio("标准")
                         with Vertical(id="soundsection"):
                             with Horizontal(classes="row"):
                                 yield Label("音频编码")
@@ -1124,8 +1129,10 @@ class BootlegApp(App):
         self.query_one("#vraterow").display = bool(p.export.video)
         self.query_one("#akbpsrow").display = bool(p.export.sound) and sound.codec == "aac"
         self.query_one("#adepthrow").display = bool(p.export.sound) and sound.codec == "pcm"
+        self.query_one("#vspeedrow").display = hardware() and bool(p.videos and (p.export.video or p.converted))
         heights = [0]
         with self.quiet():
+            self.press("vspeed", int(not p.export.fast))
             if p.videos:
                 source = render._source(p)
                 full = Video(video.codec).media(source).video
@@ -1580,6 +1587,11 @@ class BootlegApp(App):
             self.save()
             self.rename_output()
             self.show_export()
+        elif id == "vspeed":
+            if self.ready:
+                self.project.export.fast = index == 0
+                self.save()
+                self.show_choices()
         elif id in ("vcodec", "vrate", "vheight", "acodec", "akbps", "adepth", "arate"):
             if not self.ready:
                 return

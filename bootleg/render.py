@@ -32,11 +32,12 @@ CONVERT_ENCODERS = {  # 转换真实画面，画质优先
 
 
 def export(project, output, audio="mic1", attach=(), mix=None, fill=False, start=None, end=None,
-           video=None, sound=None, dry_run=False, overwrite=False, log=print, run=ffmpeg.run):
+           video=None, sound=None, fast=True, dry_run=False, overwrite=False, log=print, run=ffmpeg.run):
     """audio 为音轨名（original、mic1 等，见 project.TRACKS）或 mix；mix 是 {音轨: dB}；fill 用原声补录音空档。
 
     输出 .wav、.m4a 时只要声音；没有视频时画面用工程里设置的黑场或图片。
     video、sound 是降编码的设置（compress.Video、compress.Sound 的各项），不给就原样复制画面、无损保存声音。
+    fast 是硬件编码以速度优先，降编码和转换规格时都用。
     """
     project.check()
     output = Path(output)
@@ -58,10 +59,10 @@ def export(project, output, audio="mic1", attach=(), mix=None, fill=False, start
         base, trimmed = start or 0.0, False
         if not sound_only:
             if video:
-                entries, begin = _compress(project, video, target, base, stop, Path(tmp), dry_run, log, run), base
+                entries, begin = _compress(project, video, target, base, stop, Path(tmp), dry_run, log, run, fast), base
             else:
                 entries, fills, begin, trimmed = (_video_entries if project.videos else _picture_entries)(
-                    project, base, stop, Path(tmp), dry_run, log, run, output.suffix.lower())
+                    project, base, stop, Path(tmp), dry_run, log, run, output.suffix.lower(), fast)
             listing = _concat_list(entries, stop, project.reference.file.resolve()
                                    if project.videos and not video else None)
             list_path = Path(tmp, "list.ffconcat")
@@ -166,7 +167,7 @@ def preview(project, **options):
 
 
 def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, start=None, end=None,
-             video=None, sound=None):
+             video=None, sound=None, fast=True):
     """导出前的摘要：[(项目, 内容)]。需要先测量过电平。"""
     project.check()
     mix = _check_audio(project, audio, attach, mix)
@@ -210,7 +211,7 @@ def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, sta
         if len(project.lanes) > 1:
             scene.insert(1, ("来源", "，".join(f"视频{n} {clock(t)}" for n, t in sorted(lanes.items()))))
         if video and hardware():
-            scene.insert(1, ("用时", f"大约 {clock(work / SPEED)}，视电脑而定"))
+            scene.insert(1, ("用时", f"大约 {clock(work / SPEED[fast])}，视电脑而定"))
     sources = lambda track: list(mix) if track == "mix" else [track]
     peaks, rates, before = [], [], size  # before 是不降编码时的大小
     if video:
@@ -296,12 +297,12 @@ def _compression(project, output, attach, video, sound):
 # ---- 视频 ----
 
 
-def _compress(project, video, target, start, stop, tmp, dry_run, log, run):
+def _compress(project, video, target, start, stop, tmp, dry_run, log, run, fast):
     """降编码：把 [start, stop) 的每一段画面、空档都编码成 target 的规格，返回 entries。"""
     parts = [(max(s.start, start), min(s.end, stop), s.clip, None) for s in project.scenes()]
     parts += [(max(a, start), min(b, stop), None, picture) for a, b, picture in project.visuals()]
     parts = sorted((p for p in parts if p[1] - p[0] > 0.001), key=lambda p: p[0])
-    encoder, fps, entries = video.encoder(target.video), frame_rate(target.video), []
+    encoder, fps, entries = video.encoder(target.video, fast), frame_rate(target.video), []
     log(f"降编码  画面 {target.video['codec_name']} {target.video['width']}x{target.video['height']}，"
         f"约 {video.mbps(target.video):g} Mbps")
     for n, (a, b, clip, picture) in enumerate(parts, 1):
@@ -326,7 +327,7 @@ def _compress(project, video, target, start, stop, tmp, dry_run, log, run):
     return entries
 
 
-def _video_entries(project, start, stop, tmp, dry_run, log, run, suffix):
+def _video_entries(project, start, stop, tmp, dry_run, log, run, suffix, fast):
     """返回 (entries, fills, 实际起点, 是否从中间切入)。
 
     entries 是 [(该文件 0 秒在时间线上的位置, 路径)]。H.265 各处解码参数可能不同，fills 列出
@@ -359,7 +360,8 @@ def _video_entries(project, start, stop, tmp, dry_run, log, run, suffix):
             log(f"转换    {clip.file.name}：{difference(clip, reference)}（{clock(b - a)}）")
             path = tmp / f"clip{n}{reference.file.suffix}"
             if not dry_run:
-                _convert(clip, reference.media, a - clip.zero, b - a, path, run)
+                _convert(clip, reference.media, a - clip.zero, b - a, path, run,
+                         _convert_encoder(reference.media.video, fast))
             begin = a if begin is None else begin
             pieces.append((len(entries), a, b, path))
             entries.append((a, path))
@@ -459,10 +461,9 @@ def _extract(clip, stream, start, end, output, run):
          *_timescale(stream, output), "-y", str(output)], output, end - start, f"取出 {clip.file.name}")
 
 
-def _convert(clip, media, start, duration, output, run, encoder=None, step=None):
+def _convert(clip, media, start, duration, output, run, encoder, step=None):
     """把一段视频的 [start, start + duration)（文件内时间）转换成 media 的规格。"""
     fps = frame_rate(media.video)
-    encoder = encoder or _convert_encoder(media.video)
     here, there = (s.get("color_transfer") for s in (clip.media.video, media.video))
     color = ""
     if here != there and {here, there} & {"arib-std-b67", "smpte2084"}:  # HDR 与普通画面混用
@@ -478,11 +479,11 @@ def _convert(clip, media, start, duration, output, run, encoder=None, step=None)
         output, duration, step or f"转换 {clip.file.name}")
 
 
-def _convert_encoder(stream):
+def _convert_encoder(stream, fast=True):
     """转换真实画面用的编码器：能用硬件就用硬件，画质相近，4K 快十倍。"""
     codec, pixels = stream["codec_name"], stream["pix_fmt"]
     if hardware() and pixels in {"h264": ["yuv420p"], "hevc": ["yuv420p", "yuv420p10le"]}.get(codec, ()):
-        return Video({"hevc": "h265"}.get(codec, codec), "high").encoder(stream)
+        return Video({"hevc": "h265"}.get(codec, codec), "high").encoder(stream, fast)
     return CONVERT_ENCODERS[codec]
 
 
@@ -518,7 +519,7 @@ def _photo_size(picture, modified):
     return stream["width"], stream["height"]
 
 
-def _picture_entries(project, start, stop, tmp, dry_run, log, run, suffix):
+def _picture_entries(project, start, stop, tmp, dry_run, log, run, suffix, fast):
     """没有视频时，用黑场和图片排满 [start, stop)。返回值与 _video_entries 相同。"""
     fps, size = 25, FILL_SECONDS * 25
     entries, files, canvas = [], {}, _source(project)

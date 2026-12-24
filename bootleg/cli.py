@@ -188,6 +188,8 @@ def _encoding():
     small.add_argument("--video-bitrate", type=_bitrate, metavar="RATE",
                        help="high、mid（默认）、low，按画面大小换算；或 Mbps 数，如 12")
     small.add_argument("--video-height", type=int, choices=compress.HEIGHTS, help="缩小到 4K、1080p 或 720p")
+    small.add_argument("--video-speed", choices=("fast", "standard"),
+                       help="画面需要编码时：fast（默认）速度优先，standard 为编码器的标准设置")
     small = parser.add_argument_group("音频降编码")
     small.add_argument("--audio-codec", choices=("aac", "pcm", "lossless"))
     small.add_argument("--audio-bitrate", type=int, choices=compress.KBPS, help="AAC 的 kbps，默认 256")
@@ -238,6 +240,8 @@ def _compression(p, args):
         raise ffmpeg.BootlegError("--audio-depth 只用于 PCM，AAC 请用 --audio-bitrate")
     if (video.get("codec") == "copy" and len(video) > 1) or (codec == "lossless" and len(sound) > 1):
         raise ffmpeg.BootlegError("copy、lossless 不能与其他降编码参数一起使用")
+    if args["video_speed"]:
+        p.export.fast = args["video_speed"] == "fast"
     if video:
         p.export.video = {} if video.get("codec") == "copy" else {"codec": "h265", **p.export.video, **video}
     if sound:

@@ -174,7 +174,7 @@ async def test_export_settings_are_remembered(files, monkeypatch):
         app.go(tui.EXPORT)
         options = app.export_options()
         assert options == dict(output=files / "A_synced.mp4", audio="mix", mix={"mic1": 0, "mic2": -3.5},
-                               attach=["original"], fill=True, start=9.5, end=None)
+                               attach=["original"], fill=True, fast=True, start=9.5, end=None)
         # 再打开一个没有这些设置的工程，全部回到默认
         plain = (files / "A.toml").read_text().split("# 界面导出页的设置")[0]
         (files / "plain.toml").write_text(plain)
@@ -182,7 +182,7 @@ async def test_export_settings_are_remembered(files, monkeypatch):
         await finish(app, pilot)
         app.go(tui.EXPORT)
         assert app.export_options() == dict(output=files / "A_synced.mkv", audio="mic1", mix=None,
-                                            attach=[], fill=False, start=None, end=None)
+                                            attach=[], fill=False, fast=True, start=None, end=None)
         assert_no_color(app)
 
 

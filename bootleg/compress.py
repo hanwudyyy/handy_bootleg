@@ -14,7 +14,7 @@ KBPS = (320, 256, 192, 128)
 DEPTHS = (16, 24, 32)  # 32 是浮点，超过 0 dB 也能完整保留
 SAMPLE_RATES = (96000, 48000, 44100)
 NAMES = {"h265": "hevc", "h264": "h264"}
-SPEED = 4.6e8  # Apple M5 每秒大约能处理多少像素，只用来估计时间
+SPEED = {True: 6.8e8, False: 4.6e8}  # Apple M5 每秒大约能处理多少像素，速度优先和标准；只用来估计时间
 HDR = ("arib-std-b67", "smpte2084")
 
 
@@ -60,11 +60,13 @@ class Video:
                 stream[key] = "bt709" if hdr else s[key]
         return Media(Path("成片.mp4"), "mp4", 0.0, 0.0, [stream])
 
-    def encoder(self, stream):
+    def encoder(self, stream, fast=True):
+        """fast 让硬件编码器以速度优先：4K 快三分之一，画质几乎不变。"""
         rate = ["-b:v", f"{round(self.mbps(stream) * 1e6)}"]
         if hardware():
             profile = "high" if self.codec == "h264" else "main10" if "10" in stream["pix_fmt"] else "main"
-            return [f"{NAMES[self.codec]}_videotoolbox", "-allow_sw", "1", "-profile:v", profile, "-bf", "0", *rate]
+            return [f"{NAMES[self.codec]}_videotoolbox", "-allow_sw", "1", "-profile:v", profile, "-bf", "0",
+                    *(["-prio_speed", "1"] if fast else []), *rate]
         if self.codec == "h264":
             return ["libx264", "-preset", "fast", "-bf", "0", *rate]
         return ["libx265", "-preset", "fast", *rate, "-x265-params", "bframes=0:open-gop=0:log-level=none"]

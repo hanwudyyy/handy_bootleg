@@ -299,3 +299,44 @@ async def test_single_video_without_recording(show):
         await finish(app, pilot)
         made = ffmpeg.probe(app.outputs[0])
         assert made.video["codec_name"] == "h264" and made.audio[0]["codec_name"] == "aac"
+
+
+def test_speed_first(cameras, tmp_path, capsys, monkeypatch):
+    """硬件编码默认速度优先，可以改回标准；没有硬件编码时没有这个选项。"""
+    stream = {"codec_name": "hevc", "pix_fmt": "yuv420p10le", "width": 3840, "height": 2160, "avg_frame_rate": "30/1"}
+    if compress.hardware():
+        assert "-prio_speed" in render._convert_encoder(stream) and "-prio_speed" not in render._convert_encoder(stream, False)
+    monkeypatch.setattr(compress, "hardware", lambda: False)
+    assert "-prio_speed" not in compress.Video().encoder(stream)
+    monkeypatch.undo()
+
+    p = multicam(cameras["h264"], tmp_path)
+    p.save()
+    used = []
+    encoder = compress.Video.encoder
+    monkeypatch.setattr(compress.Video, "encoder", lambda self, stream, fast=True: used.append(fast) or encoder(self, stream, fast))
+    args = ["export", str(p.path), "-o", str(tmp_path / "o.mp4"), "--end", "4", "--video-codec", "h264", "-y"]
+    assert cli.main(args) == 0 and used == [True]
+    assert cli.main([*args, "--video-speed", "standard"]) == 0 and used == [True, False]
+    assert project.load(p.path).export.fast  # 只管这一次
+
+
+@pytest.mark.skipif(not compress.hardware(), reason="没有硬件编码")
+@pytest.mark.parametrize("size", [(110, 34), (80, 24)])
+async def test_speed_in_the_interface(show, size):
+    app = tui.BootlegApp()
+    async with app.run_test(size=size) as pilot:
+        await aligned(app, pilot, show, "A.mp4", "mic.wav")
+        app.go(tui.EXPORT)
+        await pilot.pause()
+        row = app.query_one("#vspeedrow")
+        assert not row.display  # 原样复制时用不到
+        app.press("vcodec", 1)
+        await pilot.pause()
+        assert row.display and app.query_one("#vspeed").pressed_index == 0 and app.export_options()["fast"]
+        app.press("vspeed", 1)
+        await pilot.pause()
+        assert not app.export_options()["fast"] and not project.load(app.project.path).export.fast
+        app.query_one("#start").value = "0:01"
+        await pilot.pause()
+        assert not app.export_options()["fast"]

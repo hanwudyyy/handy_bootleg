@@ -1,19 +1,20 @@
 """电平：测量峰值、左右响度和爆音位置，计算自动增益与平衡。
 
-测量结果缓存在工程旁的 .bootleg-cache 目录，删掉也没关系，需要时会重新测量。
+测量结果会存起来，见 cache.py。
 """
 
-import hashlib
 import math
-import os
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 
 import numpy as np
 
-from . import ffmpeg
-from .ffmpeg import BootlegError
+from . import cache, ffmpeg
+from .ffmpeg import BootlegError, Cancelled
 
 TARGET_PEAK = -1.0  # dBFS
 BINS_PER_SECOND = 100
@@ -40,25 +41,19 @@ def stereo_filter(channels):
 
 
 @lru_cache(maxsize=32)
-def _load(cache):
-    with np.load(cache) as data:
+def _load(path):
+    with np.load(path) as data:
         return Measure(float(data["start"]), float(data["rate"]), data["peaks"],
                        data["clipped"], data["power"])
 
 
 def measure(project, clip, declip=False, log=print, on_progress=lambda fraction: None):
-    stat = clip.file.stat()
-    key = f"{clip.file.resolve()}|{stat.st_size}|{stat.st_mtime_ns}|{declip}"
-    folder = project.path.parent / ".bootleg-cache"
-    cache = folder / (hashlib.sha1(key.encode()).hexdigest() + ".npz")
-    if cache.exists():
-        return _load(cache)
+    saved = cache.path(project, [clip], declip, ".npz")
+    if saved.exists():
+        return _load(saved)
     log(f"测量    {clip.file.name}{'（含爆音修复，较慢）' if declip else ''}")
     result = _measure(clip.media, declip, on_progress)
-    folder.mkdir(exist_ok=True)
-    temp = cache.with_suffix(".tmp.npz")
-    np.savez(temp, **vars(result))
-    os.replace(temp, cache)  # 界面的其他线程可能正在读
+    cache.save(saved, lambda temp: np.savez(temp, **vars(result)))
     return result
 
 
@@ -66,7 +61,33 @@ def measure_all(project, log=print, on_progress=lambda fraction: None):
     """把工程需要的测量一次做完，之后调整电平、画波形都直接用缓存。"""
     jobs = {(c.file.resolve(), d): (c, d) for t in project.tracks for c in project.clips(t)
             for d in ((False, True) if project.levels[t].declip else (False,))}
-    ffmpeg.parallel(lambda job, report: measure(project, *job, log, report), [*jobs.values()], on_progress)
+    _measure_jobs(project, [*jobs.values()], log, on_progress)
+
+
+def _measure_jobs(project, jobs, log, on_progress):
+    ffmpeg.parallel(lambda job, report: measure(project, *job, log, report), jobs, on_progress)
+
+
+@contextmanager
+def measuring(project, log=print):
+    """with 里做别的事时，在后台把全部文件的电平测好；里面出错或取消，测量也跟着停。"""
+    stop = threading.Event()
+
+    def check(fraction):
+        if stop.is_set():
+            raise Cancelled("已取消")
+
+    # 这时文件可能还没有位置，所以不按时间线，直接逐个文件测
+    jobs = [(clip, False) for clip in project.files if clip.media.audio]
+    with ThreadPoolExecutor(1) as pool:
+        job = pool.submit(_measure_jobs, project, jobs, log, check)
+        try:
+            yield
+        except BaseException:
+            stop.set()
+            raise
+    if error := job.exception():
+        log(f"注意    {error}")  # 真正用到时会再测一次，那时再报错
 
 
 def _measure(media, declip, on_progress):

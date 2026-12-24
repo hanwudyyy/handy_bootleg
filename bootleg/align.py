@@ -19,6 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
+VERSION = 1  # 算法有变化、结果会不同时加 1，以前存下的比对结果就不再使用
 RATE = 8000  # 分析用采样率，一个采样点 = 0.125 ms
 COARSE_RATE = 4000
 
