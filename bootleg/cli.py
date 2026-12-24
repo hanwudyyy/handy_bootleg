@@ -169,7 +169,7 @@ def _add_project_commands(commands):
     small = export.add_argument_group("音频降编码（不加这些参数时无损）")
     small.add_argument("--audio-codec", choices=("aac", "pcm"))
     small.add_argument("--audio-bitrate", type=int, choices=compress.KBPS, help="AAC 的 kbps，默认 256")
-    small.add_argument("--audio-depth", type=int, choices=compress.DEPTHS, help="PCM 的位深，默认 24")
+    small.add_argument("--audio-depth", type=int, choices=compress.DEPTHS, help="PCM 的位深，默认 24；32 为浮点，超过 0 dB 也不会削顶")
     small.add_argument("--audio-rate", type=int, choices=compress.SAMPLE_RATES, help="采样率，只降不升")
 
 

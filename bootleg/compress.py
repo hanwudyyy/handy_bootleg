@@ -11,7 +11,7 @@ from .ffmpeg import BootlegError, Media, frame_rate, rotation
 RATES = {"high": 16, "mid": 8, "low": 4}  # 1080p 50 帧用 H.265 时的 Mbps，其他画面按比例换算
 HEIGHTS = (2160, 1080, 720)
 KBPS = (320, 256, 192, 128)
-DEPTHS = (24, 16)
+DEPTHS = (16, 24, 32)  # 32 是浮点，超过 0 dB 也能完整保留
 SAMPLE_RATES = (96000, 48000, 44100)
 NAMES = {"h265": "hevc", "h264": "h264"}
 SPEED = 4.6e8  # Apple M5 每秒大约能处理多少像素，只用来估计时间
@@ -91,18 +91,26 @@ class Sound:
         return self.kbps * 1000 if self.codec == "aac" else self.sample_rate(source) * 2 * self.depth
 
     def describe(self, source):
-        size = f"AAC {self.kbps} kbps" if self.codec == "aac" else f"PCM {self.depth} bit"
-        return f"{size}，{self.sample_rate(source) / 1000:g} kHz"
+        size = f"AAC {self.kbps} kbps" if self.codec == "aac" else f"PCM {self.depth} bit{' float' if self.float else ''}"
+        rate = "" if self.codec == "aac" else f"，{self.bits(source) / 1000:g} kbps"
+        return f"{size}，{self.sample_rate(source) / 1000:g} kHz{rate}"
+
+    @property
+    def float(self):
+        return self.codec == "pcm" and self.depth == 32
 
     def filter(self, source):
-        wide = self.depth == 24 if self.codec == "pcm" else not _has("aac_at")
         # 降到 16 bit 时加抖动，轻的地方才不会有颗粒声
-        form = ("s32" if self.codec == "pcm" else "fltp") if wide else "s16:dither_method=triangular"
+        short = "s16:dither_method=triangular"
+        if self.codec == "pcm":
+            form = {16: short, 24: "s32", 32: "flt"}[self.depth]
+        else:
+            form = short if _has("aac_at") else "fltp"
         return f"aresample={self.sample_rate(source)}:osf={form}"
 
     def encoder(self, number):
         if self.codec == "pcm":
-            return [f"pcm_s{self.depth}le"]
+            return ["pcm_f32le" if self.float else f"pcm_s{self.depth}le"]
         return ["aac_at" if _has("aac_at") else "aac", f"-b:a:{number}", f"{self.kbps}k"]
 
 

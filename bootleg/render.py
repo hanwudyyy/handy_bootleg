@@ -86,7 +86,8 @@ def export(project, output, audio="mic1", attach=(), mix=None, fill=False, start
                 rate = int(project.clips(track)[0].media.audio[0]["sample_rate"])
                 _track(project, track, base, stop, rate, fill, inputs, filters, f"out{n}")
                 sixteen = _is_sixteen_bit(project, track, rate, fill)
-                _warn_overload(project, track, log)
+                if not (sound and sound.float):
+                    _warn_overload(project, track, log)
             if sound:
                 filters.append(f"[out{n}]{sound.filter(rate)}[small{n}]")
             maps += ["-map", f"[{'small' if sound else 'out'}{n}]", f"-c:a:{n}"]
@@ -211,7 +212,7 @@ def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, sta
         else:
             peak = levels.peak_after(project, track)
         peaks.append(f"{TRACK_NAMES.get(track, '混音')} {levels.signed(peak)} dB"
-                     f"{'（会削顶）' if peak > 0.05 else ''}")
+                     f"{'' if peak <= 0.05 else '（超过 0 dB，float 会保留）' if sound and sound.float else '（会削顶）'}")
         rate = int(project.clips(sources(track)[0])[0].media.audio[0]["sample_rate"])
         rates.append(rate)
         before += rate * 2 * 3 * (stop - start)  # 双声道 24 bit 未压缩时的大小
@@ -782,7 +783,7 @@ def _is_sixteen_bit(project, track, rate, fill):
 
 
 def _warn_overload(project, track, log):
-    """浮点录音和 AAC、MP3 解码后可以超过 0 dB，但导出为 24 bit 时会削掉。"""
+    """浮点录音和 AAC、MP3 解码后可以超过 0 dB，但导出为浮点以外的格式时会削掉。"""
     if any(c.media.audio[0]["sample_fmt"].startswith(("flt", "dbl")) for c in project.clips(track)):
         top = levels.peak_after(project, track, log)
         if top > 0:

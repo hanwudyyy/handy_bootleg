@@ -82,6 +82,10 @@ def _sound(p):
         peak = levels.peak_after(p, track)
         if peak > 0.05 and (track in mics or not mics or track in used):
             clean = False
+            if p.export.sound.get("depth") == 32 and p.export.sound["codec"] == "pcm":
+                yield Finding("·", f"{name}峰值 {levels.signed(peak)} dB，float 会保留，但直接播放会爆", "增益设为自动",
+                              ("gain", track))
+                continue
             yield Finding("!", f"{name}导出会削顶（峰值 {levels.signed(peak)} dB）", "增益设为自动",
                           ("gain", track))
         if track in ORIGINALS and mics:

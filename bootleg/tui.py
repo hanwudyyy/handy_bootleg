@@ -752,6 +752,7 @@ class BootlegApp(App):
                                 with Choice(id="acodec"):
                                     for name in ("无损", "AAC", "PCM"):
                                         yield Radio(name)
+                                yield Label(id="pcmrate")
                             with Horizontal(classes="row", id="akbpsrow"):
                                 yield Label("  码率")
                                 with Choice(id="akbps"):
@@ -762,7 +763,7 @@ class BootlegApp(App):
                                 yield Label("  位深")
                                 with Choice(id="adepth"):
                                     for depth in DEPTHS:
-                                        yield Radio(f"{depth} bit")
+                                        yield Radio(f"{depth} bit{' float' if depth == 32 else ''}")
                             with Horizontal(classes="row", id="araterow"):
                                 yield Label("  采样率")
                                 with Choice(id="arate"):
@@ -1148,6 +1149,7 @@ class BootlegApp(App):
                 if radio.display:
                     radio.label = f"{self.rates[i] / 1000:g} kHz"
             self.press("arate", self.rates.index(sound.sample_rate(source)))
+            self.query_one("#pcmrate").update(f"{sound.bits(source) / 1000:g} kbps" if p.export.sound and sound.codec == "pcm" else "")
         self.query_one("#vheightrow").display = bool(p.export.video) and len(heights) > 1
         self.query_one("#araterow").display = bool(p.export.sound) and len(self.rates) > 1
 

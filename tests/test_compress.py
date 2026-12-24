@@ -5,7 +5,7 @@ import subprocess
 import numpy as np
 import pytest
 
-from bootleg import cli, compress, ffmpeg, project, render, tui
+from bootleg import cli, compress, ffmpeg, findings, levels, project, render, tui
 from bootleg.compress import Sound, Video
 from bootleg.ffmpeg import BootlegError
 from test_multicam import cameras, multicam, show, shown  # noqa: F401
@@ -89,6 +89,7 @@ def test_attached_tracks_and_formats(cameras, source, tmp_path):
     for ext in ("mkv", "mp4", "mov"):
         for sound, name, rate, depth in (({"codec": "aac", "rate": 44100}, "aac", "44100", None),
                                          ({"codec": "pcm", "depth": 16}, "pcm_s16le", "48000", 16),
+                                         ({"codec": "pcm", "depth": 32}, "pcm_f32le", "48000", 32),
                                          ({"codec": "pcm", "rate": 44100}, "pcm_s24le", "44100", 24)):
             out = render.export(p, tmp_path / f"o.{ext}", attach=["original"], sound=sound, overwrite=True)
             made = ffmpeg.probe(out)
@@ -103,7 +104,7 @@ def test_sound_only_files(cameras, source, tmp_path):
     p = multicam(cameras["h264"], tmp_path)
     for name, sound, codec in (("a.m4a", None, "aac"), ("b.m4a", {"kbps": 320}, "aac"),
                                ("c.wav", {"codec": "pcm", "depth": 16, "rate": 44100}, "pcm_s16le"),
-                               ("d.wav", None, "pcm_s24le")):
+                               ("d.wav", None, "pcm_s24le"), ("e.wav", {"codec": "pcm", "depth": 32}, "pcm_f32le")):
         out = render.export(p, tmp_path / name, sound=sound)
         made = ffmpeg.probe(out)
         assert not made.video and made.audio[0]["codec_name"] == codec
@@ -111,6 +112,28 @@ def test_sound_only_files(cameras, source, tmp_path):
     for name, sound in (("x.m4a", {"codec": "pcm"}), ("x.wav", {"codec": "aac"})):
         with pytest.raises(BootlegError, match="m4a"):
             render.export(p, tmp_path / name, sound=sound)
+
+
+@pytest.mark.parametrize("ext", ["wav", "mkv", "mp4", "mov"])
+def test_float_keeps_what_is_over_zero(cameras, tmp_path, ext):
+    """超过 0 dB 的部分：float 完整保留，24 bit 削到 0 dB。"""
+    p = multicam(cameras["h264"], tmp_path)
+    levels.adjust(p, "mic1", gain="auto")
+    p.levels["mic1"].gain += 13  # 峰值 +12 dB
+    peaks, said = {}, []
+    for depth in (32, 24):
+        out = render.export(p, tmp_path / f"{depth}.{ext}", end=30, sound={"codec": "pcm", "depth": depth}, log=said.append)
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-map", "0:a:0", "-f", "f32le", "-"],
+                             check=True, capture_output=True).stdout
+        peaks[depth] = 20 * np.log10(abs(np.frombuffer(raw, np.float32)).max())
+    assert 10 < peaks[32] < 12.5 and peaks[24] < 0.01
+    summary = lambda depth: dict(render.describe(p, tmp_path / f"x.{ext}", sound={"codec": "pcm", "depth": depth}))
+    assert "float 会保留" in summary(32)["峰值"] and "会削顶" in summary(24)["峰值"]
+    assert summary(32)["编码"] == "PCM 32 bit float，48 kHz，3072 kbps"
+    p.export.sound = {"codec": "pcm", "depth": 32}
+    assert not any(f.mark == "!" for f in findings.collect(p))
+    p.export.sound = {"codec": "pcm", "depth": 24}
+    assert any(f.mark == "!" and "削顶" in f.text for f in findings.collect(p))
 
 
 def test_shape_of_the_picture():
@@ -236,6 +259,14 @@ async def test_export_page(show, source, size):
         app.press("acodec", 2)
         await pilot.pause()
         assert app.query_one("#output").value.endswith("A_synced.wav") and app.query_one("#adepthrow").display
+        app.press("arate", 0)
+        await pilot.pause()
+        assert str(app.query_one("#pcmrate").render()) == "2304 kbps" and app.query_one("#pcmrate").region.right <= size[0]
+        app.press("adepth", 2)
+        await pilot.pause()
+        assert app.export_options()["sound"]["depth"] == 32 and "3072 kbps" in str(app.query_one("#summary").render())
+        for radio in app.query_one("#adepth").query(tui.Radio):
+            assert radio.region.width >= radio.get_content_width(app.size, app.size)
         await type_in(app, pilot, "output", str(show / "mine.m4a"))
         assert app.project.export.sound["codec"] == "aac" and app.project.format == "wav"
         app.press("acodec", 0)
