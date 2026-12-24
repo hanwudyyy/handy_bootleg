@@ -3,13 +3,13 @@
 不使用任何颜色：前景、背景都是终端默认值，层次靠边框、粗体、暗淡和反显区分。
 """
 
-import argparse
 import copy
 import math
 import shlex
 import subprocess
 import tempfile
 import threading
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
@@ -30,12 +30,12 @@ from textual.widgets import (
 )
 
 from . import ffmpeg, findings, levels, pipeline, project, render, wave
-from .cli import format_time, parse_time
+from .cli import format_time
 from .compress import DEPTHS, HEIGHTS, KBPS, RATES, SAMPLE_RATES, Sound, Video
 from .levels import clip_spots
 from .ffmpeg import BootlegError
 from .project import (
-    MANUAL, MICS, ORIGINALS, TRACK_NAMES, TRACKS, VIDEOS, Clip, Export, Level, Project, look,
+    IMAGES, MICS, ORIGINALS, TRACK_NAMES, TRACKS, VIDEOS, Project, look, parse_time,
 )
 
 PAGES = ("文件", "时间线", "电平", "导出")
@@ -45,8 +45,6 @@ VIDEO_CODECS = ("", "h265", "h264")  # 与导出页的选项对应，空为不�
 SOUND_CODECS = ("", "aac", "pcm")
 SOUNDS = (*TRACKS, "mix")
 SIZE_NAMES = {"1920x1080": "1080p", "3840x2160": "4K", "photo": "照片原尺寸"}
-IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".heif",
-          ".avif", ".gif", ".jfif"}
 MEDIA = {
     ".mkv", ".mp4", ".mov", ".m4v", ".mts", ".m2ts", ".ts", ".avi", ".webm", ".toml",
     ".wav", ".flac", ".mp3", ".m4a", ".aac", ".aif", ".aiff", ".ogg", ".opus", ".wma", ".w64",
@@ -1077,45 +1075,29 @@ class BootlegApp(App):
         self.query_one("#levelinfo").update(Content(info))
         self.query_one("#waves").refresh()
 
-    @property
-    def sound(self):
-        """要导出的声音；没有特意选过，或选过的音轨已经移除，就用默认的。"""
-        tracks, chosen = self.project.tracks, self.project.export.audio
-        if chosen in tracks or (chosen == "mix" and len(tracks) > 1):
-            return chosen
-        return next((t for t in (*MICS, *ORIGINALS) if t in tracks), "original")
-
-    @property
-    def cut_only(self):
-        """只有一段视频、没有录音也没调过电平：声音画面都能原样复制。"""
-        p = self.project
-        return (len(p.videos) == 1 and not p.mics and all(p.levels[t] == Level() for t in ORIGINALS)
-                and self.format != "wav" and not p.export.video and not p.export.sound)
-
     def show_export(self):
         tracks = self.project.tracks
         available = [*tracks, *(["mix"] if len(tracks) > 1 else [])]
         with self.quiet():
             for sound, radio in zip(SOUNDS, self.query_one("#audio").query(Radio)):
                 radio.display, radio.disabled = sound in available, sound not in available
-            self.press("audio", SOUNDS.index(self.sound))
-            self.press("kind", int(self.format != "wav"))
-            self.press("format", FORMATS.index(self.format if self.format in FORMATS else self.video_format))
+            self.press("audio", SOUNDS.index(self.project.sound))
+            self.press("kind", int(self.project.format != "wav"))
+            self.press("format", FORMATS.index(self.project.format if self.project.format in FORMATS else self.project.video_format))
         self.show_sizes()
         self.show_compression()
-        self.query_one("#formatrow").display = self.format != "wav"
+        self.query_one("#formatrow").display = self.project.format != "wav"
         self.fold("audio", len(available))
         self.fold("attaches", len(tracks))
-        self.query_one("#attachrow").display = len(tracks) > 1 and self.format != "wav"
-        self.query_one("#picturerow").display = not self.project.videos and self.format != "wav"
+        self.query_one("#attachrow").display = len(tracks) > 1 and self.project.format != "wav"
+        self.query_one("#picturerow").display = not self.project.videos and self.project.format != "wav"
         images = [picture.name for *_, picture in self.project.visuals() if picture]
         self.query_one("#pictures").update(Content(
             "黑场" if not images else images[0] if len(self.project.pictures) == 1
             else f"{len(self.project.pictures)} 段，{len(images)} 段是图片"))
         self.query_one("#fillrow").display = any(t in ORIGINALS for t in tracks) and any(t in MICS for t in tracks)
         # 换了素材就更新默认文件名；用户自己改过的不动
-        default = str(pipeline.default_output(
-            self.first_file, "_cut" if self.cut_only else "_synced", "." + self.extension))
+        default = str(self.project.default_output)
         if self.query_one("#output").value in ("", self.default_output):
             self.fill("output", default)
         self.default_output = default
@@ -1134,7 +1116,7 @@ class BootlegApp(App):
             if chosen or id not in self.compression:
                 self.compression[id] = {**vars(defaults), **chosen}
         video, sound = Video(**self.compression["video"]), Sound(**self.compression["sound"])
-        self.query_one("#videosection").display = bool(p.videos and p.tracks) and self.format != "wav"
+        self.query_one("#videosection").display = bool(p.videos and p.tracks) and self.project.format != "wav"
         self.query_one("#soundsection").display = bool(p.tracks)
         if not p.tracks:
             return
@@ -1156,7 +1138,7 @@ class BootlegApp(App):
             self.press("acodec", SOUND_CODECS.index(sound.codec) if p.export.sound else 0)
             self.press("akbps", KBPS.index(sound.kbps))
             self.press("adepth", DEPTHS.index(sound.depth))
-            track = self.sound if self.sound != "mix" else next((t for t in MICS if t in p.tracks), "original")
+            track = self.project.sound if self.project.sound != "mix" else next((t for t in MICS if t in p.tracks), "original")
             source = int(p.clips(track)[0].media.audio[0]["sample_rate"])
             top = Sound(sound.codec).sample_rate(source)
             self.rates = [top, *(r for r in SAMPLE_RATES if r < top)]
@@ -1184,7 +1166,7 @@ class BootlegApp(App):
         """用户自己起的名字只换扩展名；默认的名字由 show_export 更新。"""
         output = self.query_one("#output").value.strip()
         if output not in ("", self.default_output):
-            self.fill("output", str(Path(output).with_suffix("." + self.extension)))
+            self.fill("output", str(Path(output).with_suffix("." + self.project.extension)))
 
     def show_sizes(self):
         """成片尺寸：默认的在最前；素材规格超过三种时只列总时长最长的，但选中的总会列出。"""
@@ -1194,8 +1176,8 @@ class BootlegApp(App):
         self.sizes = names[:3]
         if p.chosen_size in names[3:]:
             self.sizes[2] = p.chosen_size
-        self.query_one("#sizerow").display = len(names) > 1 and self.format != "wav"
-        self.query_one("#sizehint").display = len(names) > 1 and self.format != "wav" and bool(p.videos)
+        self.query_one("#sizerow").display = len(names) > 1 and self.project.format != "wav"
+        self.query_one("#sizehint").display = len(names) > 1 and self.project.format != "wav" and bool(p.videos)
         with self.quiet():
             for i, radio in enumerate(self.query_one("#size").query(Radio)):
                 radio.display = i < len(self.sizes)
@@ -1209,59 +1191,35 @@ class BootlegApp(App):
                 f"{name} {render.clock(sum(s.end - s.start for s in scenes if look(s.clip) != look(clip)))}"
                 for name, clip, _ in p.formats if name in self.sizes)))
 
-    @property
-    def video_format(self):
-        """没有特意选过时的视频格式。图片视频多半要拿去发布，用 mp4。"""
-        return "mkv" if self.project.videos else "mp4"
-
-    @property
-    def format(self):
-        """导出格式；wav 表示只要声音。"""
-        return self.project.export.format or ("mkv" if self.project.videos else "wav")
-
-    @property
-    def extension(self):
-        aac = self.project.export.sound.get("codec") == "aac"
-        return "m4a" if self.format == "wav" and aac else self.format
-
-    @property
-    def first_file(self):
-        """成片用它的文件名：主视频的第一段；没有视频时与工程一样，用文件名排第一的录音。"""
-        p = self.project
-        first = next(iter(p.lanes.values()))[0] if p.videos else min(p.mics, key=lambda c: c.file.name)
-        return first.file.resolve()
-
     def show_choices(self):
         """声音选项之间的联动，以及摘要。"""
         for track in TRACKS:
             present = track in self.project.tracks
-            self.query_one(f"#attach-{track}").display = present and track != self.sound
-            self.query_one(f"#mixrow-{track}").display = present and self.sound == "mix"
+            self.query_one(f"#attach-{track}").display = present and track != self.project.sound
+            self.query_one(f"#mixrow-{track}").display = present and self.project.sound == "mix"
         try:
             options = self.export_options()
-            if self.cut_only:
-                rows = [("总长", format_time(self.project.end)[:-4]),
-                        ("处理", "只裁剪，画面和声音都原样复制")]
-            else:
-                rows = render.describe(self.project, **options)
+            rows = pipeline.summary(self.project, **options)
             self.remember_export()
             content = Content("\n").join(Content.assemble(
                 (set_cell_size(name, 7), "dim"), text) for name, text in rows)
-        except (BootlegError, argparse.ArgumentTypeError) as e:
+        except BootlegError as e:
             content = Content(str(e))
         self.query_one("#summary").update(Content.assemble(("摘要\n", "bold"), content))
 
-    def remember_export(self):
-        """导出页的设置有变化就存进工程。只在设置有效时调用。"""
+    def read_export(self):
+        """导出页现在的设置。"""
         text = {id: self.query_one(f"#{id}").value.strip()
                 for id in ("start", "end", *(f"mix-{t}" for t in TRACKS))}
-        new = Export(
-            audio=self.project.export.audio,
+        return replace(
+            self.project.export,
             attach=[t for t in TRACKS if self.query_one(f"#attach-{t}").value],
             mix={t: number(text[f"mix-{t}"]) for t in TRACKS if text[f"mix-{t}"]},
-            fill=self.query_one("#fill").pressed_index == 1,
-            start=text["start"], end=text["end"], format=self.project.export.format,
-            video=self.project.export.video, sound=self.project.export.sound)
+            fill=self.query_one("#fill").pressed_index == 1, start=text["start"], end=text["end"])
+
+    def remember_export(self):
+        """导出页的设置有变化就存进工程。只在设置有效时调用。"""
+        new = self.read_export()
         if new != self.project.export:
             self.project.export = new
             self.save()
@@ -1278,25 +1236,11 @@ class BootlegApp(App):
         self.fill("output", "")  # 换了工程，保存位置重新按默认生成
 
     def export_options(self):
-        value = {id: self.query_one(f"#{id}").value.strip()
-                 for id in ("start", "end", "output", *(f"mix-{t}" for t in TRACKS))}
-        if not value["output"]:
+        output = self.query_one("#output").value.strip()
+        if not output:
             raise BootlegError("请填写保存位置")
-        tracks = self.project.tracks
-        mix = None
-        if self.sound == "mix":
-            mix = {t: number(value[f"mix-{t}"]) for t in tracks if value[f"mix-{t}"]}
-            if len(mix) < 2:
-                raise BootlegError("混音至少需要两条音轨，请填写它们的 dB 数")
-        return dict(
-            output=Path(value["output"]).expanduser(), audio=self.sound, mix=mix,
-            attach=[] if self.format == "wav" else
-            [t for t in tracks if t != self.sound and self.query_one(f"#attach-{t}").value],
-            fill=self.query_one("#fill").pressed_index == 1,
-            start=parse_time(value["start"]) if value["start"] else None,
-            end=parse_time(value["end"]) if value["end"] else None,
-            **{k: v for k, v in (("video", self.project.videos and self.format != "wav" and self.project.export.video),
-                                 ("sound", self.project.export.sound)) if v})
+        p = replace(self.project, export=self.read_export())
+        return dict(output=Path(output).expanduser(), **p.export_options())
 
     # ---- 光标与缩放 ----
 
@@ -1371,23 +1315,10 @@ class BootlegApp(App):
                     self.write("图片用于填充画面空档，或给没有视频的录音配图，请在时间线页选中位置后再拖入")
                 continue
             try:
-                clip = Clip(path)
-                if any(path.resolve() == c.file.resolve() for c in p.files):
-                    self.write(f"已经添加过：{path.name}")
-                    continue
-                clip.auto_mic = True
-                if clip.media.video:
-                    p.video.append(clip)
-                elif clip.media.audio:
-                    p.mic1.append(clip)
-                else:
-                    self.write(f"没有音视频内容：{path.name}")
-                    continue
+                self.clip = p.add(path)
+                added += 1
             except BootlegError as e:
-                self.write(f"错误：{e}")
-                continue
-            self.clip = clip
-            added += 1
+                self.write(str(e))
         if added:
             self.ready = self.checked = False
             self.write(f"添加了 {added} 个文件，按 F5 对齐")
@@ -1408,22 +1339,16 @@ class BootlegApp(App):
     def action_remove(self):
         if self.clip is None or self.refuse_while_busy():
             return
-        for name in (*VIDEOS, *MICS):
-            setattr(self.project, name, [c for c in getattr(self.project, name) if c is not self.clip])
+        self.project.remove(self.clip)
         self.write(f"已移除 {self.clip.file.name}（只是移出工程，文件还在）")
         self.clip = None
         self.settle()
 
     def set_mic(self, index):
-        clip, p = self.clip, self.project
         if self.refuse_while_busy():
             self.show_clip()
             return
-        names = VIDEOS if clip.media.video else MICS
-        for name in names:
-            setattr(p, name, [c for c in getattr(p, name) if c is not clip])
-        getattr(p, names[index]).append(clip)
-        clip.auto_mic = False
+        self.project.move(self.clip, index)
         self.settle()
 
     # ---- 对齐 ----
@@ -1458,7 +1383,7 @@ class BootlegApp(App):
             setattr(mine, name, getattr(p, name))
         self.clip = None
         self.settle("对齐完成" + ("，请核对“归属”一列" if p.mics else ""))
-        if self.cut_only:
+        if self.project.cut_only:
             self.landing = EXPORT
 
     landing = None  # 测量完成后自动前往的页
@@ -1564,7 +1489,7 @@ class BootlegApp(App):
                     self.save()
                     self.show_export()
                 self.show_choices()
-        except (BootlegError, argparse.ArgumentTypeError) as e:
+        except BootlegError as e:
             self.write(f"错误：{e}")
             self.fill(id, self.shown.get(id, ""))
 
@@ -1574,16 +1499,13 @@ class BootlegApp(App):
         if self.busy:
             raise BootlegError("正在处理，完成或取消后再改")
         seconds = parse_time(text.removeprefix("-"))
-        self.clip.position = -seconds if text.startswith("-") else seconds
-        self.clip.match = MANUAL
+        self.project.place(self.clip, -seconds if text.startswith("-") else seconds)
         self.settle(f"已修改 {self.clip.file.name} 的位置，请用预览核对")
 
     def set_picture(self, path):
-        if path is not None and path.suffix.lower() not in IMAGES:
-            raise BootlegError(f"不是图片：{path.name}")
         p = self.project
         if p.videos:
-            p.gaps[str(self.gap)] = "black" if path is None else p.relative(path)
+            p.set_gap(path, self.gap)
         else:
             p.change_picture(p.pictures[self.gap - 1].start, path)
         self.write(f"{'空档' if p.videos else '画面'}{self.gap} 现在是{'黑场' if path is None else ' ' + path.name}"
@@ -1658,7 +1580,7 @@ class BootlegApp(App):
             if not self.ready:
                 return
             self.project.export.format = (
-                FORMATS[index] if id == "format" else self.video_format if index else "wav")
+                FORMATS[index] if id == "format" else self.project.video_format if index else "wav")
             self.save()
             self.rename_output()
             self.show_export()
@@ -1727,7 +1649,7 @@ class BootlegApp(App):
             if not p.tracks:
                 raise BootlegError("没有声音的视频无法预览")
             options = {k: v for k, v in self.export_options().items() if k in ("audio", "mix", "fill")}
-        except (BootlegError, argparse.ArgumentTypeError) as e:
+        except BootlegError as e:
             self.write(f"错误：{e}")
             return
         self.stop_player()
@@ -1761,23 +1683,16 @@ class BootlegApp(App):
         try:
             options = self.export_options()
             output = options["output"]
-            if self.cut_only:
-                if options["start"] is None and options["end"] is None:
-                    raise BootlegError("只有视频时，请填写开始或结束时间来裁剪")
-                call = partial(pipeline.cut, p.videos[0].file, output,
-                               options["start"], options["end"], overwrite=True)
-            else:
-                render.describe(p, **options)  # 先发现设置错误，免得白问一次覆盖
-                call = partial(render.export, p, overwrite=True, **options)
-        except (BootlegError, argparse.ArgumentTypeError) as e:
+            pipeline.summary(p, **options)  # 先发现设置错误，免得白问一次覆盖
+        except BootlegError as e:
             self.write(f"错误：{e}")
             return
         if output.exists() and not await self.push_screen_wait(
                 Confirm(f"文件已存在，要覆盖吗？\n{output}", "覆盖")):
             return
         if not self.busy:
-            self.start_job("导出", lambda log, on_progress: call(
-                log=log, run=self.runner(on_progress)), self.outputs.append)
+            self.start_job("导出", lambda log, on_progress: pipeline.export(
+                p, overwrite=True, log=log, run=self.runner(on_progress), **options), self.outputs.append)
 
     # ---- 后台任务 ----
 

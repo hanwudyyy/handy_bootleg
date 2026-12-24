@@ -185,7 +185,7 @@ async def test_audio_only_flow(files):
         assert app.ready and app.project.path.name == "1a.toml"
         await pilot.press("f6")
         await pilot.pause()
-        assert app.format == "wav" and not app.query_one("#formatrow").display
+        assert app.project.format == "wav" and not app.query_one("#formatrow").display
         assert "只要声音" in str(app.query_one("#summary").render())
         assert_no_color(app)
         await pilot.press("f6")
@@ -214,7 +214,7 @@ async def test_audio_only_flow(files):
         app.go(tui.EXPORT)
         app.press("kind", 1)
         await pilot.pause()
-        assert app.format == "mp4" and app.query_one("#output").value.endswith(".mp4")
+        assert app.project.format == "mp4" and app.query_one("#output").value.endswith(".mp4")
         assert app.query_one("#picturerow").display and "1 张图片、黑场" in str(app.query_one("#summary").render())
         await type_in(app, pilot, "end", "30")
         await pilot.press("f6")
@@ -233,7 +233,7 @@ async def test_wav_from_video_only(files):
         await pilot.press("f6")  # 不裁剪也可以
         await finish(app, pilot)
         await type_in(app, pilot, "output", str(files / "own.mov"))
-        assert app.format == "mov" and app.cut_only
+        assert app.project.format == "mov" and app.project.cut_only
     assert app.outputs[0].suffix == ".wav" and abs(ffmpeg.probe(app.outputs[0]).duration - 30) < 0.1
 
 

@@ -190,10 +190,10 @@ async def test_adding_recording_later_switches_default_sound(files):
     app = tui.BootlegApp()
     async with app.run_test(size=SIZE) as pilot:
         await aligned(app, pilot, files, "A.mp4")
-        assert app.sound == "original"
+        assert app.project.sound == "original"
         await aligned(app, pilot, files, "2.wav")
         app.go(tui.EXPORT)
-        assert app.sound == "mic1"
+        assert app.project.sound == "mic1"
 
 
 async def test_change_mic_and_remove(files):

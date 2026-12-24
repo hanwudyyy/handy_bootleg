@@ -1,26 +1,17 @@
 """命令行入口。"""
 
 import argparse
-import math
 import shutil
 import sys
-from pathlib import Path
 
 from . import compress, ffmpeg, findings, levels, pipeline, project, render, wave
 
 
 def parse_time(text):
-    """接受 秒、MM:SS、HH:MM:SS，均可带小数。"""
     try:
-        parts = [float(p) for p in text.split(":")]
-    except ValueError:
-        parts = []
-    if not 1 <= len(parts) <= 3 or not all(math.isfinite(p) and p >= 0 for p in parts):
-        raise argparse.ArgumentTypeError(f"无效时间 {text!r}，格式如 90、01:30 或 00:01:30.5")
-    seconds = 0.0
-    for p in parts:
-        seconds = seconds * 60 + p
-    return seconds
+        return project.parse_time(text)
+    except ffmpeg.BootlegError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
 
 
 def format_time(seconds):
@@ -319,23 +310,11 @@ def run_project_command(command, args):
         p.check()
         if not p.videos:
             raise ffmpeg.BootlegError("这个工程没有视频，请用 bootleg picture 设置画面")
-        number = args["number"]
-        count = len(p.gap_list())
-        if number is not None and not 1 <= number <= count:
-            raise ffmpeg.BootlegError(f"没有第 {number} 个空档（共 {count} 个）")
-        value = "black"
-        if args["image"]:
-            image = Path(args["image"])
-            if not image.is_file():
-                raise ffmpeg.BootlegError(f"找不到图片：{image}")
-            value = p.relative(image)
-        if number is None:
-            p.gaps = {"default": value}
-        else:
-            p.gaps[str(number)] = value
+        number, image = args["number"], args["image"]
+        p.set_gap(image, number)
         p.save()
         print(f"已设置{'全部空档' if number is None else f'第 {number} 个空档'}："
-              f"{'黑场' if value == 'black' else value}")
+              f"{image or '黑场'}")
     else:
         args["fill"] = args["fill"] == "original"
         args["mix"] = dict(args["mix"]) if args["mix"] else None
@@ -352,10 +331,6 @@ def run_project_command(command, args):
 def set_picture(p, at, image, black, remove):
     if p.videos:
         raise ffmpeg.BootlegError("这个工程有视频，请用 bootleg gap 设置画面空档")
-    if at >= p.end:
-        raise ffmpeg.BootlegError(f"超出总长 {format_time(p.end)}")
-    if image and not Path(image).is_file():
-        raise ffmpeg.BootlegError(f"找不到图片：{image}")
     same = [x for x in p.pictures if abs(x.start - at) < 0.05]
     if remove and (not same or at < 0.05):
         raise ffmpeg.BootlegError("这个时间没有换画面，或者它是开头的画面，不能取消")

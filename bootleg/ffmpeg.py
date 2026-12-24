@@ -26,6 +26,9 @@ AUDIO_CODECS = {
 }
 
 
+SEEK_MARGIN = 0.001  # 秒；从关键帧前一点开始，避免取整误差跳过该关键帧
+
+
 class BootlegError(Exception):
     """给用户看的错误。"""
 
@@ -224,6 +227,16 @@ def video_span(media):
 def same_file(a, b):
     """是否同一个文件；macOS 默认不分大小写，只比路径会漏掉 a.mp4 和 A.mp4。"""
     return a.exists() and b.exists() and a.samefile(b)
+
+
+def check_output(output, sources, overwrite=False, dry_run=False):
+    """输出路径能不能写；sources 是素材，绝不能覆盖。"""
+    if any(same_file(output, path) for path in sources):
+        raise BootlegError("输出文件不能与素材相同")
+    if output.exists() and not (overwrite or dry_run):
+        raise BootlegError(f"输出文件已存在：{output}（加 -y 覆盖）")
+    if not output.parent.is_dir():
+        raise BootlegError(f"输出目录不存在：{output.parent}")
 
 
 def check_container(output, video_codec, audio_codecs):

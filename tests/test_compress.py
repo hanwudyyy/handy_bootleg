@@ -237,7 +237,7 @@ async def test_export_page(show, source, size):
         await pilot.pause()
         assert app.query_one("#output").value.endswith("A_synced.wav") and app.query_one("#adepthrow").display
         await type_in(app, pilot, "output", str(show / "mine.m4a"))
-        assert app.project.export.sound["codec"] == "aac" and app.format == "wav"
+        assert app.project.export.sound["codec"] == "aac" and app.project.format == "wav"
         app.press("acodec", 0)
         await pilot.pause()
         assert app.query_one("#output").value.endswith("mine.wav") and "sound" not in app.export_options()
@@ -259,11 +259,11 @@ async def test_single_video_without_recording(show):
     async with app.run_test(size=SIZE) as pilot:
         await aligned(app, pilot, show, "A.mp4")
         app.go(tui.EXPORT)
-        assert app.cut_only
+        assert app.project.cut_only
         app.press("vcodec", 2)
         app.press("acodec", 1)
         await pilot.pause()
-        assert not app.cut_only
+        assert not app.project.cut_only
         await pilot.press("f6")
         await finish(app, pilot)
         made = ffmpeg.probe(app.outputs[0])

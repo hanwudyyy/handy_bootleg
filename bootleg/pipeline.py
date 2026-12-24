@@ -1,19 +1,31 @@
-"""sync / cut 流程编排。CLI 和将来的 GUI 都从这里调用；log 用来接收进度文字。"""
+"""命令行和界面共用的流程：导出工程、sync、cut。log 用来接收进度文字。"""
 
 import shlex
 from pathlib import Path
 
-from . import align, ffmpeg
-from .ffmpeg import BootlegError
+from . import align, ffmpeg, render
+from .ffmpeg import SEEK_MARGIN, BootlegError
 
-SEEK_MARGIN = 0.001  # 秒；从关键帧前一点开始，避免取整误差跳过该关键帧
+
+def export(project, output, overwrite=False, dry_run=False, log=print, run=ffmpeg.run, **options):
+    """导出工程；options 来自 project.export_options()。只有一段视频时等于裁剪，声音画面都原样复制。"""
+    if not project.cut_only:
+        return render.export(project, output, dry_run=dry_run, overwrite=overwrite, log=log, run=run, **options)
+    return cut(project.videos[0].file, output, options["start"], options["end"], dry_run, overwrite, log, run)
+
+
+def summary(project, output, **options):
+    """导出前的摘要：[(项目, 内容)]。"""
+    if project.cut_only:
+        return [("总长", render.clock(project.end)), ("处理", "只裁剪，画面和声音都原样复制")]
+    return render.describe(project, output, **options)
 
 
 def cut(video, output=None, start=None, end=None, dry_run=False, overwrite=False, log=print,
         run=ffmpeg.run):
     media = _open_video(video)
     if start is None and end is None:
-        raise BootlegError("请用 --start 和/或 --end 指定要保留的时间段")
+        raise BootlegError("请填写要保留的开始或结束时间（--start、--end）")
     ext = media.path.suffix.lower()
     output = Path(output or default_output(
         media.path, "_cut", ext if ext in ffmpeg.VIDEO_CODECS else ".mkv"))
@@ -160,16 +172,11 @@ def _finish(cmd, media, trimmed, duration, output, inputs,
             cmd += ["-tag:v", "hvc1"]  # 否则 QuickTime 无法播放
     cmd += ["-t", f"{duration:.6f}", "-y", str(output)]
 
-    if any(ffmpeg.same_file(output, p) for p in inputs):
-        raise BootlegError("输出文件不能与输入文件相同")
+    ffmpeg.check_output(output, inputs, overwrite, dry_run)
     if dry_run:
         log(f"命令    {shlex.join(cmd)}")
         log("未生成文件（--dry-run）")
         return output
-    if output.exists() and not overwrite:
-        raise BootlegError(f"输出文件已存在：{output}（加 -y 覆盖）")
-    if not output.parent.is_dir():
-        raise BootlegError(f"输出目录不存在：{output.parent}")
     run(cmd, output, duration)
     log(f"输出    {output}")
     return output

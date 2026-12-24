@@ -456,7 +456,7 @@ async def test_change_which_camera_is_main(show):
             await finish(app, pilot)
         assert {n: [c.file.stem for c in lane] for n, lane in app.project.lanes.items()} == {1: ["B"], 3: ["P"]}
         assert "视频3 手动" in screen_text(app)
-        assert app.first_file.name == "B.mp4"
+        assert app.project.default_output.name == "B_synced.mkv"
         await pilot.press("f5")  # 重新对齐时，手动指定的不动
         await finish(app, pilot)
         assert {n: [c.file.stem for c in lane] for n, lane in app.project.lanes.items()} == {1: ["B"], 3: ["P"]}

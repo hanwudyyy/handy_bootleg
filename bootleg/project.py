@@ -34,6 +34,8 @@ OVERLAP = 0.05  # 秒；同一路的画面重叠超过此值视为位置有误
 EARLY = 5.0  # 秒；为了从关键帧接入，前一段最多提前这么久结束，再远就等下一个关键帧
 PARALLEL = 1.0  # 秒；两个文件重叠超过此值，说明来自不同机位
 SEAMLESS = 0.02  # 秒；两个录音首尾相距小于此值，说明是录音机自动分段，按无缝衔接处理
+IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".heif",
+          ".avif", ".gif", ".jfif"}
 CONVERTIBLE = ("h264", "hevc", "prores", "mjpeg")  # 能编码成与原片相同规格的编码
 PICTURE_SIZES = ("1920x1080", "3840x2160", "photo")  # 没有视频时可选的尺寸，photo 为照片原尺寸
 STAMPED = "时间戳"  # 按录音机写入的时间定位
@@ -108,6 +110,20 @@ def stream_format(clip):
     s = clip.media.video
     # H.264 拼接时会自动带上各自的解码参数，H.265 不会
     return look(clip), s["time_base"], s.get("extradata_hash") if s["codec_name"] == "hevc" else None
+
+
+def parse_time(text):
+    """接受 秒、MM:SS、HH:MM:SS，均可带小数。"""
+    try:
+        parts = [float(p) for p in text.split(":")]
+    except ValueError:
+        parts = []
+    if not 1 <= len(parts) <= 3 or not all(math.isfinite(p) and p >= 0 for p in parts):
+        raise BootlegError(f"无效时间 {text!r}，格式如 90、01:30 或 00:01:30.5")
+    seconds = 0.0
+    for p in parts:
+        seconds = seconds * 60 + p
+    return seconds
 
 
 @dataclass
@@ -332,11 +348,109 @@ class Project:
         return [(p.start, min(b, self.end), None if p.image == "black" else self.path.parent / p.image)
                 for p, b in zip(self.pictures, ends) if p.start < self.end]
 
+    def set_gap(self, image, number=None):
+        """第 number 个空档显示 image（None 为黑场）；不给 number 就是全部空档。"""
+        value = self._image(image)
+        if number is None:
+            self.gaps = {"default": value}
+        elif 1 <= number <= (count := len(self.gap_list())):
+            self.gaps[str(number)] = value
+        else:
+            raise BootlegError(f"没有第 {number} 个空档（共 {count} 个）")
+
     def change_picture(self, at, image):
         """没有视频时，从 at 秒起换成 image（None 为黑场）；同一时间原有的画面被替换。"""
-        self.pictures = [p for p in self.pictures if abs(p.start - at) >= 0.05]
-        self.pictures.append(Picture(at, self.relative(image) if image else "black"))
+        if at >= self.end:
+            raise BootlegError(f"超出总长 {self.end:.3f} 秒")
+        new = Picture(at, self._image(image))
+        self.pictures = [p for p in self.pictures if abs(p.start - at) >= 0.05] + [new]
         self.visuals()  # 顺便按时间排好
+
+    def _image(self, path):
+        if path is None:
+            return "black"
+        if not Path(path).is_file():
+            raise BootlegError(f"找不到图片：{path}")
+        if Path(path).suffix.lower() not in IMAGES:
+            raise BootlegError(f"不是图片：{Path(path).name}")
+        return self.relative(path)
+
+    # ---- 增减和移动文件，改完要重新 check ----
+
+    def add(self, path):
+        """加入一个文件，先放在第一路，对齐后由 assign 判断归属。"""
+        clip = Clip(Path(path), auto_mic=True)
+        if any(clip.file.resolve() == c.file.resolve() for c in self.files):
+            raise BootlegError(f"已经添加过：{clip.file.name}")
+        if not clip.media.video and not clip.media.audio:
+            raise BootlegError(f"没有音视频内容：{clip.file.name}")
+        (self.video if clip.media.video else self.mic1).append(clip)
+        return clip
+
+    def remove(self, clip):
+        for name in (*VIDEOS, *MICS):
+            setattr(self, name, [c for c in getattr(self, name) if c is not clip])
+
+    def move(self, clip, index):
+        """手动指定属于第几路视频、第几个机位，从 0 开始；以后不再自动判断。"""
+        self.remove(clip)
+        getattr(self, (VIDEOS if clip.media.video else MICS)[index]).append(clip)
+        clip.auto_mic = False
+
+    def place(self, clip, seconds):
+        clip.position, clip.match = seconds, MANUAL
+
+    # ---- 按保存的设置导出 ----
+
+    @property
+    def sound(self):
+        """要导出的声音；没有特意选过，或选过的音轨已经移除，就用默认的。"""
+        tracks, chosen = self.tracks, self.export.audio
+        if chosen in tracks or (chosen == "mix" and len(tracks) > 1):
+            return chosen
+        return next((t for t in (*MICS, *ORIGINALS) if t in tracks), "original")
+
+    @property
+    def video_format(self):
+        """没有特意选过时的视频格式。图片视频多半要拿去发布，用 mp4。"""
+        return "mkv" if self.videos else "mp4"
+
+    @property
+    def format(self):
+        """导出格式；wav 表示只要声音。"""
+        return self.export.format or ("mkv" if self.videos else "wav")
+
+    @property
+    def cut_only(self):
+        """只有一段视频、没有录音也没调过电平：声音画面都能原样复制。"""
+        return (len(self.videos) == 1 and not self.mics and all(self.levels[t] == Level() for t in ORIGINALS)
+                and self.format != "wav" and not self.export.video and not self.export.sound)
+
+    @property
+    def extension(self):
+        return "m4a" if self.format == "wav" and self.export.sound.get("codec") == "aac" else self.format
+
+    @property
+    def default_output(self):
+        """用主视频第一段的文件名；没有视频时与工程一样，用文件名排第一的录音。"""
+        first = next(iter(self.lanes.values()))[0] if self.videos else min(self.mics, key=lambda c: c.file.name)
+        path = first.file.resolve()
+        return path.with_name(f"{path.stem}{'_cut' if self.cut_only else '_synced'}.{self.extension}")
+
+    def export_options(self):
+        """保存的设置 → render.export 的参数。"""
+        saved, tracks, audio, mix = self.export, self.tracks, self.sound, None
+        if audio == "mix":
+            mix = {t: saved.mix[t] for t in tracks if t in saved.mix}
+            if len(mix) < 2:
+                raise BootlegError("混音至少需要两条音轨，请填写它们的 dB 数")
+        picture = self.videos and self.format != "wav"
+        return dict(
+            audio=audio, mix=mix, fill=saved.fill,
+            attach=[] if self.format == "wav" else [t for t in tracks if t != audio and t in saved.attach],
+            start=parse_time(saved.start) if saved.start else None,
+            end=parse_time(saved.end) if saved.end else None,
+            **{k: v for k, v in (("video", picture and saved.video), ("sound", saved.sound)) if v})
 
     def check(self):
         """确认工程可以用来渲染，并把时间线 0 秒对到第一段画面。"""

@@ -245,7 +245,7 @@ bootleg export live.toml -o live.mp4                      # 配上画面做成�
 
 - `bootleg/cli.py`：命令行入口
 - `bootleg/tui.py`：全屏界面，用 [Textual](https://github.com/Textualize/textual) 实现
-- `bootleg/pipeline.py`：`sync` / `cut` 流程，命令行和界面共用
+- `bootleg/pipeline.py`：命令行和界面共用的流程：导出工程、sync、cut
 - `bootleg/project.py`：多段素材工程，`show.toml` 的读写与全部文件的统一对齐
 - `bootleg/render.py`：工程的导出与预览
 - `bootleg/compress.py`：降编码的设置、码率换算和编码器

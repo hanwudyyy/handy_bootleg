@@ -213,7 +213,7 @@ def test_source_is_never_overwritten(folder, tmp_path):
         if (tmp_path / name).exists():  # 不分大小写的磁盘上，a.mp4 就是 A.mp4
             with pytest.raises(ffmpeg.BootlegError, match="素材相同"):
                 render.export(p, tmp_path / name, overwrite=True)
-            with pytest.raises(ffmpeg.BootlegError, match="输入文件相同"):
+            with pytest.raises(ffmpeg.BootlegError, match="素材相同"):
                 pipeline.cut(paths["A"], tmp_path / name, 1, None, overwrite=True)
     assert paths["A"].read_bytes() == before
 

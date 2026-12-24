@@ -10,8 +10,7 @@ from pathlib import Path
 
 from . import ffmpeg, levels, mp4
 from .compress import SPEED, Sound, Video, hardware
-from .ffmpeg import BootlegError, frame_rate, rotation
-from .pipeline import SEEK_MARGIN
+from .ffmpeg import SEEK_MARGIN, BootlegError, frame_rate, rotation
 from .project import GAP, ORIGINALS, TRACK_NAMES, Level, look
 
 SOUND_ONLY = (".wav", ".m4a")
@@ -48,13 +47,7 @@ def export(project, output, audio="mic1", attach=(), mix=None, fill=False, start
     codec = target.video["codec_name"]
     if not sound_only:
         ffmpeg.check_container(output, codec, [])
-    if any(ffmpeg.same_file(output, c.file)
-           for c in project.files):
-        raise BootlegError("输出文件不能与素材相同")
-    if output.exists() and not (overwrite or dry_run):
-        raise BootlegError(f"输出文件已存在：{output}（加 -y 覆盖）")
-    if not output.parent.is_dir():
-        raise BootlegError(f"输出目录不存在：{output.parent}")
+    ffmpeg.check_output(output, [c.file for c in project.files], overwrite, dry_run)
     stop = min(end, project.end) if end is not None else project.end
     if (start or 0) >= stop:
         raise BootlegError(f"时间范围无效：起点必须早于终点，且在总长 {project.end:.3f} 秒以内")
