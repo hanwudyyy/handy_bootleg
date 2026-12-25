@@ -168,6 +168,8 @@ def _add_project_commands(commands):
     preview = commands.add_parser("preview", parents=[audio], help="工程：弹窗预览一小段合成效果")
     preview.add_argument("--at", type=parse_time, default=0.0, metavar="TIME", help="从哪里开始")
     preview.add_argument("--duration", type=parse_time, default=30.0, metavar="TIME", help="默认 30 秒")
+    preview.add_argument("--check", action="store_true",
+                         help="检查对齐：开头、中间、结尾各听几秒，左耳原声、右耳录音（用 --audio 选机位）")
 
     export = commands.add_parser("export", parents=[audio, _encoding()], help="工程：导出成片",
                                  description="没写的参数用工程里保存的设置（在界面的导出页调整）；写了的只管这一次。")
@@ -377,6 +379,9 @@ def run_project_command(command, args):
     else:
         p.check()
         if command == "preview":
+            if args["check"]:
+                render.check(p, args["audio"])
+                return
             options = {k: v for k, v in _options(p, args).items() if k in ("audio", "mix", "fill")}
             render.preview(p, at=args["at"], duration=args["duration"], **options)
             return

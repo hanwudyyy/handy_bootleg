@@ -8,10 +8,13 @@ import tempfile
 from functools import lru_cache
 from pathlib import Path
 
+import numpy as np
+from scipy.io import wavfile
+
 from . import ffmpeg, levels, mp4, temp
 from .compress import SPEED, Sound, Video, hardware
 from .ffmpeg import SEEK_MARGIN, BootlegError, frame_rate, rotation
-from .project import GAP, ORIGINALS, TRACK_NAMES, Level, look
+from .project import GAP, MICS, ORIGINALS, TRACK_NAMES, Level, look
 
 SOUND_ONLY = (".wav", ".m4a")
 FILL_SECONDS = 10  # 空档画面只编码这么长，更长的空档重复使用
@@ -144,8 +147,7 @@ def export(project, output, audio="mic1", attach=(), mix=None, fill=False, start
 def render_preview(project, folder, at=0.0, duration=30.0, audio="mic1", mix=None, fill=False,
                    log=print, run=ffmpeg.run):
     """渲染一小段到 folder 里，走的就是正式导出的流程；返回播放它的命令。"""
-    if not shutil.which("ffplay"):
-        raise BootlegError("找不到 ffplay，请安装完整版 FFmpeg（macOS：brew install ffmpeg）")
+    _need_player()
     others = [t for t in project.tracks if t != audio]
     # 要转换规格的画面用原尺寸编码太慢，整段改用小画面
     small = any(s.clip in project.converted and s.start < at + duration and s.end > at for s in project.scenes())
@@ -159,6 +161,69 @@ def render_preview(project, folder, at=0.0, duration=30.0, audio="mic1", mix=Non
     log(f"预览    按 a 切换音轨（{names}），左右方向键快进快退，q 关闭")
     return ["ffplay", "-v", "error", "-nostats", "-autoexit", "-window_title", "bootleg 预览",
             str(path)]
+
+
+def _need_player():
+    if not shutil.which("ffplay"):
+        raise BootlegError("找不到 ffplay，请安装完整版 FFmpeg（macOS：brew install ffmpeg）")
+
+
+def render_check(project, folder, track=None, only=None, seconds=5.0, log=print):
+    """检查对齐：开头、中间、结尾各取几秒，左耳原声、右耳录音；返回播放它的命令。
+
+    track 是要听的机位，不给就用要导出的；only 是只听某个文件。
+    """
+    _need_player()
+    if only:
+        track = next((t for t in MICS if any(c is only for c in project.clips(t))), None)
+    if track not in MICS:
+        track = project.sound if project.sound in MICS else next((t for t in MICS if t in project.tracks), None)
+    spots = [] if track is None else [
+        (max(a, x), min(b, y), original) for original in ORIGINALS if original in project.tracks
+        for x, y, _, camera in _pieces(project, original, 0.0, project.end, False) if camera
+        for a, b, _, clip in _pieces(project, track, 0.0, project.end, False)
+        if clip and min(b, y) - max(a, x) >= 1 and (only is None or only is clip or only is camera)]
+    if not spots:
+        raise BootlegError(f"{only.file.name if only else '录音'}没有与原声重叠的部分，无法用听的方式检查")
+    spots.sort()
+    total, windows = sum(b - a for a, b, _ in spots), []
+    for share in (0.03, 0.5, 0.97):
+        at = share * total
+        for a, b, original in spots:
+            if at < b - a:
+                begin = max(a, min(a + at, b - seconds))
+                windows.append((begin, min(b, begin + seconds), original))
+                break
+            at -= b - a
+    windows = [w for i, w in enumerate(windows) if i == 0 or w[0] >= windows[i - 1][1]]  # 太短时不重复听
+
+    inputs, filters = [], []
+    for n, (a, b, original) in enumerate(windows):
+        for name, source in (("left", original), ("right", track)):
+            _track(project, source, a, b, 48000, False, inputs, filters, f"{name}{n}", mixing=True)
+            filters.append(f"[{name}{n}]pan=mono|c0=0.5*c0+0.5*c1,aformat=sample_fmts=fltp:channel_layouts=mono[{name}ear{n}]")
+        filters.append(f"[leftear{n}][rightear{n}]join=inputs=2:channel_layout=stereo[both{n}]")
+    filters.append("".join(f"[both{n}]" for n in range(len(windows))) + f"concat=n={len(windows)}:v=0:a=1[out]")
+    sound = np.frombuffer(ffmpeg._output(
+        ["ffmpeg", "-v", "error", *inputs, "-filter_complex", ";".join(filters), "-map", "[out]", "-f", "f32le", "-"],
+        "无法准备要听的声音"), np.float32).reshape(-1, 2)
+    parts, start = [], 0
+    for a, b, _ in windows:
+        part = sound[start:start + round((b - a) * 48000)]
+        start += len(part)
+        loud, peak = np.sqrt((part ** 2).mean(0)) + 1e-9, np.abs(part).max(0) + 1e-9
+        parts += [part * np.minimum(0.1 / loud, 0.9 / peak), np.zeros((19200, 2), np.float32)]  # 两耳一样响
+    path = Path(folder, "check.wav")
+    wavfile.write(path, 48000, np.concatenate(parts[:-1]).astype(np.float32))
+    log(f"检查    左耳原声，右耳{TRACK_NAMES[track]}：{'、'.join(clock(a) for a, *_ in windows)}。"
+        "没有回声就是对上了，q 关闭")
+    return ["ffplay", "-v", "error", "-nostats", "-autoexit", "-showmode", "waves",
+            "-window_title", "bootleg 检查对齐：左耳原声，右耳录音", str(path)]
+
+
+def check(project, track=None):
+    with temp.Space(project.path.parent) as tmp:
+        subprocess.run(render_check(project, tmp, track))
 
 
 def preview(project, **options):

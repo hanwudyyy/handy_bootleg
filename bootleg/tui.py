@@ -428,6 +428,8 @@ KEYS = """\
   F2 F3       上一页、下一页
   F4          从光标处预览 30 秒（预览窗口里 a 换音轨，q 关闭）
   F5 F6       开始对齐；导出（先到导出页，再按一次开始）
+  F7          检查对齐：左耳原声、右耳录音，开头、中间、结尾各听几秒
+              （文件页只听选中的文件；窗口里 q 关闭）
   Tab ↑ ↓     移到下一项、换行；Shift+Tab 往回
   ← → 回车    在一组选项里移动、选中；按钮和勾选也用回车
   Esc         从输入框或选项回到表格、图；处理中则取消任务
@@ -547,6 +549,7 @@ class BootlegApp(App):
         Binding("f4", "preview", priority=True),
         Binding("f5", "align", priority=True),
         Binding("f6", "export", priority=True),
+        Binding("f7", "check", priority=True),
         Binding("ctrl+z", "undo", priority=True),
         Binding("l", "log"),
         Binding("up", "row(-1)"),
@@ -609,7 +612,7 @@ class BootlegApp(App):
     .-narrow #options { width: 100%; }
     .-narrow #summary { width: 100%; border-left: none; padding: 0; margin-top: 1; }
     #options .row > Label { width: 9; margin: 0; }
-    #status { width: 1fr; padding: 0 1; }
+    #status { width: 1fr; padding: 0 1; text-wrap: nowrap; text-overflow: ellipsis; }
     .hint { width: auto; text-style: dim; padding: 0 1; }
     #videosection, #soundsection, #details { height: auto; }
     #presethint { padding: 0 0 0 9; }
@@ -686,6 +689,7 @@ class BootlegApp(App):
                 yield DataTable(id="findings", cursor_type="row", show_header=False)
                 with Horizontal(classes="row gap"):
                     yield Button("[开始对齐 F5]", id="align")
+                    yield Button("[检查对齐 F7]", id="check")
             with CanvasPage(id="page1"):
                 yield Timeline(id="timeline")
                 with Horizontal(classes="row", id="scenerow"):
@@ -901,6 +905,7 @@ class BootlegApp(App):
         where = p.path.name if p.path else ""
         self.query_one("#where").update(
             Content(f"{where} · {format_time(p.end)[:-4]}" if self.ready else where))
+        self.query_one("#check").display = self.ready and bool(p.mics) and any(t in ORIGINALS for t in p.tracks)
         self.show_files()
         self.show_findings()
         if self.ready:
@@ -1558,8 +1563,9 @@ class BootlegApp(App):
         self.refresh_all()
         if message:
             todo = sum(f.mark == "!" for f in self.found)
-            self.write(f"{message}；" + (f"有 {todo} 项需要处理，见检查结果" if todo
-                                        else "没有发现问题，可以按 F6 导出"))
+            self.write(f"{message}；" + (f"有 {todo} 项需要处理，见检查结果" if todo else
+                                        "没有发现问题，可以按 F6 导出" if not self.query_one("#check").display else
+                                        "没有发现问题，F7 听一下对齐，F6 导出"))
         if self.landing is not None:
             self.go(self.landing)
 
@@ -1827,12 +1833,29 @@ class BootlegApp(App):
         except BootlegError as e:
             self.write(f"错误：{e}")
             return
+        at = max(0.0, min(self.cursor_time, p.end - 1))
+        folder = self.player_folder()
+        self.start_job("预览", lambda log, on_progress: render.render_preview(
+            p, folder, at, log=log, run=self.runner(on_progress), **options), self.play)
+
+    def action_check(self):
+        """文件页听选中的文件，其他页听要导出的机位；电平页听选中的机位。"""
+        if len(self.screen_stack) > 1 or self.refuse_while_busy():
+            return
+        self.commit_focused()
+        if not self.ready:
+            self.write("请先对齐（F5）")
+            return
+        p, folder = self.project, self.player_folder()
+        only, track = self.clip if self.page == FILES else None, self.track if self.page == LEVELS else None
+        self.start_job("准备检查", lambda log, on_progress: render.render_check(p, folder, track, only, log=log), self.play)
+
+    def player_folder(self):
+        """关掉正在放的，返回放预览文件的文件夹。"""
         self.stop_player()
         if self.preview_folder is None:
-            self.preview_folder = temp.Space(p.path.parent)
-        at = max(0.0, min(self.cursor_time, p.end - 1))
-        self.start_job("预览", lambda log, on_progress: render.render_preview(
-            p, self.preview_folder.name, at, log=log, run=self.runner(on_progress), **options), self.play)
+            self.preview_folder = temp.Space(self.project.path.parent)
+        return self.preview_folder.name
 
     def play(self, command):
         self.player = subprocess.Popen(command, stdin=subprocess.DEVNULL,
@@ -1874,6 +1897,7 @@ class BootlegApp(App):
 
     def exported(self, output):
         self.outputs.append(output)
+        self.write(f"导出完成：{output.name}")
         desktop.notify(f"导出完成：{output.name}")
         if desktop.MAC:
             self.query_one("#reveal").display = True
