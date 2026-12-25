@@ -48,6 +48,16 @@ def set_folder(text):
     _save(folder=text)
 
 
+def places():
+    """哪些文件夹里放过中间文件，启动时在这些地方找残留。"""
+    return _load().get("places", [])
+
+
+def note_place(folder):
+    if str(folder) not in places():
+        _save(places=[str(folder), *places()][:50])
+
+
 def recent():
     """最近打开过、现在还在的工程，新的在前。"""
     return [p for p in map(Path, _load().get("recent", [])) if p.is_file()]

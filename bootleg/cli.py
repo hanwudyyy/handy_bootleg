@@ -70,7 +70,7 @@ def build_parser():
                       help="手动指定偏移（毫秒）；正值 = 录音比视频晚开始")
     sync.add_argument("--fix-drift", action="store_true", help="漂移现在总会修正，保留这个参数只为兼容以前的命令")
     sync.add_argument("--keep-original", action="store_true", help="保留原声为第二音轨")
-    sync.add_argument("--force", action="store_true", help="置信度低时仍然继续")
+    sync.add_argument("--force", action="store_true", help="置信度低，或磁盘空间不够时仍然继续")
     _add_project_commands(commands)
     return parser
 
@@ -178,6 +178,7 @@ def _add_project_commands(commands):
     export.add_argument("--end", type=parse_time, metavar="TIME", help="结束时间，以时间线为准")
     export.add_argument("--dry-run", action="store_true", help="只打印 ffmpeg 命令")
     export.add_argument("-y", "--overwrite", action="store_true", help="覆盖已有输出文件")
+    export.add_argument("--force", action="store_true", help="磁盘空间不够时仍然继续")
 
 
 def _encoding():
@@ -387,7 +388,7 @@ def run_project_command(command, args):
         levels.measure_all(p)
         for name, text in pipeline.summary(p, output, **options):
             print(f"{set_cell_size(name, 8)}{text}")
-        pipeline.export(p, output, args["overwrite"], args["dry_run"], **options)
+        pipeline.export(p, output, args["overwrite"], args["dry_run"], force=args["force"], **options)
 
 
 def change_clip(p, file, track, position, remove):

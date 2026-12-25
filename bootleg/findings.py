@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from . import levels, render, settings
+from . import levels, render, settings, temp
 from .ffmpeg import BootlegError
 from .project import MANUAL, MICS, NAMED, ORIGINALS, STAMPED, TRACK_NAMES
 
@@ -16,13 +16,15 @@ class Finding:
     mark: str
     text: str
     hint: str = ""  # 界面里按回车会做什么
-    action: tuple = ()  # ("clip", 文件) ("gain", 音轨) ("gap", 编号) ("time", 秒) ("level", 音轨, 秒) ("open", 工程) ("place",)
+    action: tuple = ()  # ("clip", 文件) ("gain", 音轨) ("gap", 编号) ("time", 秒) ("level", 音轨, 秒) ("open", 工程) ("place",) ("clean",)
 
 
 def start():
     """还没有素材时：最近的工程，以及新工程放在哪里。"""
     found = [Finding("·", f"{path.stem}   {datetime.fromtimestamp(path.stat().st_mtime):%m-%d %H:%M}   {_short(path.parent)}",
                      "继续", ("open", path)) for path in settings.recent()]
+    if left := temp.leftovers():
+        found.insert(0, Finding("!", f"上次中断留下的中间文件，共 {render.show_size(temp.size(left))}", "删除", ("clean",)))
     folder = settings.folder()
     if folder is not None:
         found.append(Finding("·", f"新工程放在{' ' + _short(folder) if folder else '素材旁边'}", "更改", ("place",)))

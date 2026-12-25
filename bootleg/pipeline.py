@@ -1,19 +1,42 @@
 """命令行和界面共用的流程：导出工程、sync、cut。log 用来接收进度文字。"""
 
 import shlex
-import tempfile
 from pathlib import Path
 
-from . import align, ffmpeg, render
+from . import align, ffmpeg, render, temp
 from .ffmpeg import SEEK_MARGIN, BootlegError
 from .project import Clip, Project, solve
 
 
-def export(project, output, overwrite=False, dry_run=False, log=print, run=ffmpeg.run, **options):
-    """导出工程；options 来自 project.export_options()。只有一段视频时等于裁剪，声音画面都原样复制。"""
+def export(project, output, overwrite=False, dry_run=False, log=print, run=ffmpeg.run, force=False, **options):
+    """导出工程；options 来自 project.export_options()。只有一段视频时等于裁剪，声音画面都原样复制。
+
+    空间不够时不开始，除非 force。
+    """
+    if not dry_run and not force and (short := shortage(project, output, **options)):
+        raise BootlegError(f"{short}。确定要继续请加 --force")
     if not project.cut_only:
         return render.export(project, output, dry_run=dry_run, overwrite=overwrite, log=log, run=run, **options)
     return cut(project.videos[0].file, output, options["start"], options["end"], dry_run, overwrite, log, run)
+
+
+def shortage(project, output, **options):
+    """空间不够时返回说明，否则返回空文字。都是估算。"""
+    output = Path(output)
+    if not output.parent.is_dir():
+        return ""  # 导出时会说明
+    project.check()
+    if project.cut_only:
+        media = project.videos[0].media
+        part = min(options["end"] or media.duration, media.duration) - (options["start"] or 0)
+        size, extra = media.path.stat().st_size * max(0, part) / media.duration, 0
+    else:
+        size, _, extra = render.sizes(project, output, **options)
+    free = render.free_space(output)
+    return "" if size + extra <= free else (
+        f"空间不够：大约需要 {render.show_size(size + extra)}"
+        + (f"（其中中间文件 {render.show_size(extra)}，用完就删）" if extra else "")
+        + f"，磁盘只剩 {render.show_size(free)}")
 
 
 def summary(project, output, **options):
@@ -93,7 +116,7 @@ def sync(video, audio, output=None, offset_ms=None, fix_drift=False, keep_origin
     first = video.frames[0]  # 时间线从第一帧画面开始，命令行的时间从文件开头算起
     start, end = (None if t is None else max(0.0, t - first) for t in (start, end))
 
-    with tempfile.TemporaryDirectory(prefix="bootleg-") as tmp:
+    with temp.Space(None if dry_run else Path(output or video.file).parent) as tmp:
         project = Project(Path(tmp, "sync.toml"), [video], [audio], [])
         project.export.attach = ["original"] if keep_original else []
         if audio.media.audio[0]["codec_name"].startswith("pcm_f"):
@@ -110,7 +133,7 @@ def sync(video, audio, output=None, offset_ms=None, fix_drift=False, keep_origin
             _align(video, audio, force, log)
         _report_coverage(audio, start or 0.0, min(project.end, end or project.end), log)
         options = {**project.export_options(), "start": start, "end": end}
-        return export(project, output, overwrite, dry_run, log, run, **options)
+        return export(project, output, overwrite, dry_run, log, run, force, **options)
 
 
 def _align(video, audio, force, log):

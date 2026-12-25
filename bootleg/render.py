@@ -8,7 +8,7 @@ import tempfile
 from functools import lru_cache
 from pathlib import Path
 
-from . import ffmpeg, levels, mp4
+from . import ffmpeg, levels, mp4, temp
 from .compress import SPEED, Sound, Video, hardware
 from .ffmpeg import SEEK_MARGIN, BootlegError, frame_rate, rotation
 from .project import GAP, ORIGINALS, TRACK_NAMES, Level, look
@@ -53,7 +53,7 @@ def export(project, output, audio="mic1", attach=(), mix=None, fill=False, start
     if (start or 0) >= stop:
         raise BootlegError(f"时间范围无效：起点必须早于终点，且在总长 {project.end:.3f} 秒以内")
 
-    with tempfile.TemporaryDirectory(prefix="bootleg-") as tmp:
+    with temp.Space(None if dry_run else output.parent) as tmp:
         cmd = ["ffmpeg", "-hide_banner", "-v", "error"]
         inputs, filters, maps, fills, listing = [], [], [], [], ""
         base, trimmed = start or 0.0, False
@@ -162,7 +162,7 @@ def render_preview(project, folder, at=0.0, duration=30.0, audio="mic1", mix=Non
 
 
 def preview(project, **options):
-    with tempfile.TemporaryDirectory(prefix="bootleg-") as tmp:
+    with temp.Space(project.path.parent) as tmp:
         subprocess.run(render_preview(project, tmp, **options))
 
 
@@ -175,9 +175,10 @@ def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, sta
     if start >= stop:
         raise BootlegError(f"时间范围无效：起点必须早于终点，且在总长 {project.end:.3f} 秒以内")
     sound_only = Path(output).suffix.lower() in SOUND_ONLY
+    size, before, extra = sizes(project, output, audio, attach, mix, fill, start, stop, video, sound)
     video, sound = _compression(project, Path(output), attach, video, sound)
     stream = (video.media(_source(project)) if video else _source(project)).video
-    count, size, converted, lanes, work = 0, 0.0, [], {}, 0.0
+    count, converted, lanes, work = 0, [], {}, 0.0
     for scene in () if sound_only else project.scenes():
         clip, used = scene.clip, min(stop, scene.end) - max(start, scene.start)
         if used > 0:
@@ -188,8 +189,6 @@ def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, sta
             # 实测用时：读原片约占三分之一，编码成片约占三分之二
             work += sum(n * s["width"] * s["height"] * frame_rate(s) / 3
                         for n, s in ((1, clip.media.video), (2, stream))) * used
-            own = sum(int(s.get("bit_rate", 0)) for s in clip.media.audio) / 8
-            size += max(0.0, clip.file.stat().st_size / clip.media.duration - own) * used
     gaps = [(min(b, stop) - max(a, start), p) for a, b, p in project.visuals() if a < stop and b > start]
     pictures = {"图片" if p else "黑场" for _, p in gaps}
     shape = f"{stream['codec_name']} {stream['width']}x{stream['height']}"
@@ -213,10 +212,7 @@ def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, sta
         if video and hardware():
             scene.insert(1, ("用时", f"大约 {clock(work / SPEED[fast])}，视电脑而定"))
     sources = lambda track: list(mix) if track == "mix" else [track]
-    peaks, rates, before = [], [], size  # before 是不降编码时的大小
-    if video:
-        size = video.mbps(stream) * 1e6 / 8 * (stop - start)
-    names = []
+    peaks, rates, names = [], [], []
     for n, track in enumerate((audio, *attach)):
         copied = _copied(project, track, Path(output), sound) if n else None
         names.append(TRACK_NAMES.get(track, "混音") + ("（主）" if attach and not n else "（原样复制）" if copied else ""))
@@ -227,17 +223,10 @@ def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, sta
             peak = levels.peak_after(project, track)
         peaks.append(f"{TRACK_NAMES.get(track, '混音')} {levels.signed(peak)} dB"
                      f"{'' if peak <= 0.05 or copied else '（超过 0 dB，float 会保留）' if sound and sound.float else '（会削顶）'}")
-        rate = int(project.clips(sources(track)[0])[0].media.audio[0]["sample_rate"])
-        rates.append(rate)
-        if copied:
-            same = int(copied.media.audio[0].get("bit_rate", 0)) / 8 * (stop - start)
-            before, size = before + same, size + same
-            continue
-        before += rate * 2 * 3 * (stop - start)  # 双声道 24 bit 未压缩时的大小
-        size += (sound.bits(rate) / 8 if sound else rate * 2 * 3) * (stop - start)
+        rates.append(int(project.clips(sources(track)[0])[0].media.audio[0]["sample_rate"]))
     silent = [f"{TRACK_NAMES[t]} {clock(missing)}" for t in sources(audio) if (missing := sum(
         b - a for a, b, _, clip in _pieces(project, t, start, stop, False) if clip is None)) >= 0.5]
-    free = shutil.disk_usage(output.parent).free if output.parent.is_dir() else None
+    free = free_space(output) if output.parent.is_dir() else None
     return [
         ("总长", clock(stop - start)),
         *scene,
@@ -246,10 +235,52 @@ def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, sta
         ("峰值", "，".join(peaks)),
         ("无录音", ("，".join(silent) + ("，用原声补上" if fill and audio not in ORIGINALS else "，静音"))
          if silent else "无"),
-        ("大小", f"约 {_size(size)}"
-         + (f"（不降编码约 {_size(before)}{'，不会变小' if size >= before else ''}）" if video or sound else "") + (f"，磁盘剩余 {_size(free)}" if free is not None else "")
-         + ("（空间不够）" if free is not None and free < size else "")),
+        ("大小", f"约 {show_size(size)}"
+         + (f"（不降编码约 {show_size(before)}{'，不会变小' if size >= before else ''}）" if video or sound else "")
+         + (f"，中间文件约 {show_size(extra)}" if extra else "")
+         + (f"，磁盘剩余 {show_size(free)}" if free is not None else "")
+         + ("（空间不够）" if free is not None and free < size + extra else "")),
     ]
+
+
+def free_space(output):
+    """output 所在的盘还能用多少；要覆盖的旧文件会让出来。"""
+    return shutil.disk_usage(output.parent).free + (output.stat().st_size if output.exists() else 0)
+
+
+def sizes(project, output, audio="mic1", attach=(), mix=None, fill=False, start=None, end=None,
+          video=None, sound=None, fast=True):
+    """估算 (成片, 不降编码时的成片, 导出过程中的中间文件) 的字节数。"""
+    start, stop = start or 0.0, min(end or project.end, project.end)
+    video, sound = _compression(project, output, attach, video, sound)
+    size = extra = 0.0
+    if output.suffix.lower() not in SOUND_ONLY and project.videos:
+        reference, scenes = project.reference.media.video, []
+        for scene in project.scenes():
+            if (used := min(stop, scene.end) - max(start, scene.start)) > 0:
+                media = scene.clip.media
+                own = sum(int(s.get("bit_rate", 0)) for s in media.audio) / 8
+                part = max(0.0, scene.clip.file.stat().st_size / media.duration - own) * used
+                size += part
+                scenes.append((scene, media.video, part))
+        # 转换、截取、重新封装的画面要先写成中间文件；H.265 的 MKV 里参数不一致时，全部都要重新封装
+        other = [s.get("extradata_hash") != reference.get("extradata_hash") for _, s, _ in scenes]
+        every = reference["codec_name"] == "hevc" and output.suffix.lower() == ".mkv" and any(other)
+        extra = sum(part for (scene, s, part), differs in zip(scenes, other)
+                    if every or scene.clip in project.converted or not scene.whole
+                    or s["time_base"] != reference["time_base"] or (differs and s["codec_name"] == "hevc"))
+    before = size
+    if video:
+        size = extra = video.mbps(video.media(_source(project)).video) * 1e6 / 8 * (stop - start)
+    for n, track in enumerate((audio, *attach)):
+        if n and (copied := _copied(project, track, output, sound)):
+            same = int(copied.media.audio[0].get("bit_rate", 0)) / 8 * (stop - start)
+            before, size = before + same, size + same
+            continue
+        rate = int(project.clips(next(iter(mix)) if track == "mix" else track)[0].media.audio[0]["sample_rate"])
+        before += rate * 2 * 3 * (stop - start)  # 双声道 24 bit 未压缩时的大小
+        size += (sound.bits(rate) / 8 if sound else rate * 2 * 3) * (stop - start)
+    return size, before, extra
 
 
 def clock(seconds):
@@ -257,7 +288,7 @@ def clock(seconds):
     return f"{seconds // 3600}:{seconds // 60 % 60:02}:{seconds % 60:02}"
 
 
-def _size(count):
+def show_size(count):
     return f"{count / 1e9:.1f} GB" if count >= 1e9 else f"{count / 1e6:.1f} MB"
 
 
@@ -514,7 +545,7 @@ def _still(picture, output):
 
 @lru_cache(maxsize=256)
 def _photo_size(picture, modified):
-    with tempfile.TemporaryDirectory(prefix="bootleg-") as tmp:
+    with tempfile.TemporaryDirectory(dir=temp.SYSTEM) as tmp:
         stream = ffmpeg.probe(_still(picture, Path(tmp, "still.png"))).video
     return stream["width"], stream["height"]
 

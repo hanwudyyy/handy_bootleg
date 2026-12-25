@@ -8,7 +8,6 @@ import itertools
 import math
 import shlex
 import subprocess
-import tempfile
 import threading
 from dataclasses import replace
 from functools import partial
@@ -30,7 +29,7 @@ from textual.widgets import (
     RadioSet, Static,
 )
 
-from . import ffmpeg, findings, levels, pipeline, project, render, settings, wave
+from . import desktop, ffmpeg, findings, levels, pipeline, project, render, settings, temp, wave
 from .cli import format_time
 from .compress import DEPTHS, HEIGHTS, KBPS, RATES, SAMPLE_RATES, Sound, Video, hardware
 from .levels import clip_spots
@@ -821,6 +820,7 @@ class BootlegApp(App):
                     yield Static(id="summary")
                 with Horizontal(classes="row gap"):
                     yield Button("[确认导出 F6]", id="export")
+                    yield Button("[在访达里显示成片]", id="reveal")
         with Horizontal(id="statusbar"):
             yield Status(id="status")
             yield Static("F1 按键 · L 日志", classes="hint")
@@ -833,6 +833,7 @@ class BootlegApp(App):
     def on_mount(self):
         self.query_one("#files").add_columns("文件", "归属", "时长", "格式", "匹配", "位置")
         self.query_one("#findings").add_columns("", "")
+        self.query_one("#reveal").display = False
         self.refresh_all()
         self.query_one("#findings" if settings.recent() else "#path").focus()
 
@@ -973,6 +974,10 @@ class BootlegApp(App):
             self.open_project(target[0])
         elif kind == "place":
             self.choose_place()
+        elif kind == "clean":
+            temp.clean(temp.leftovers())
+            self.show_findings()
+            self.write("中间文件已删除")
         elif kind == "clip":
             self.clip = target[0]
             self.show_files()
@@ -1743,7 +1748,7 @@ class BootlegApp(App):
             return
         self.stop_player()
         if self.preview_folder is None:
-            self.preview_folder = tempfile.TemporaryDirectory(prefix="bootleg-")
+            self.preview_folder = temp.Space(p.path.parent)
         at = max(0.0, min(self.cursor_time, p.end - 1))
         self.start_job("预览", lambda log, on_progress: render.render_preview(
             p, self.preview_folder.name, at, log=log, run=self.runner(on_progress), **options), self.play)
@@ -1779,9 +1784,23 @@ class BootlegApp(App):
         if output.exists() and not await self.push_screen_wait(
                 Confirm(f"文件已存在，要覆盖吗？\n{output}", "覆盖")):
             return
+        short = pipeline.shortage(p, **options)
+        if short and not await self.push_screen_wait(Confirm(f"{short}。\n这是估算，仍然要导出吗？", "仍然导出")):
+            return
         if not self.busy:
             self.start_job("导出", lambda log, on_progress: pipeline.export(
-                p, overwrite=True, log=log, run=self.runner(on_progress), **options), self.outputs.append)
+                p, overwrite=True, log=log, run=self.runner(on_progress), force=True, **options), self.exported)
+
+    def exported(self, output):
+        self.outputs.append(output)
+        desktop.notify(f"导出完成：{output.name}")
+        if desktop.MAC:
+            self.query_one("#reveal").display = True
+            if self.page == EXPORT and len(self.screen_stack) == 1:
+                self.call_after_refresh(self.query_one("#reveal").focus)
+
+    def action_reveal(self):
+        desktop.reveal(self.outputs[-1])
 
     # ---- 后台任务 ----
 
@@ -1820,6 +1839,8 @@ class BootlegApp(App):
             self.exit()
         elif error:
             self.write(error)
+            if done == self.exported and not self.cancel.is_set():
+                desktop.notify("导出没有完成，请回到 bootleg 查看")
             self.refresh_all()  # 没做成的设置要恢复原样
         else:
             done(result)

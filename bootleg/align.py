@@ -105,7 +105,7 @@ def align_all(samples, pairs, on_progress=lambda fraction: None):
 
     context = multiprocessing.get_context("spawn")
     done = context.RawArray("d", len(pairs) + 1)  # 各对的进度；最后一格不为 0 表示取消
-    with tempfile.TemporaryDirectory(prefix="bootleg-") as tmp:
+    with tempfile.TemporaryDirectory() as tmp:
         for i in {i for pair in pairs for i in pair}:
             np.save(Path(tmp, f"{i}.npy"), samples[i])  # 各进程共用同一份，不必各自复制
         with contextlib.redirect_stderr(sys.__stderr__):  # 界面换掉的 stderr 不能交给子进程

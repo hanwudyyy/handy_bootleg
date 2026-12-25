@@ -19,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import align, cache, ffmpeg
+from . import align, cache, ffmpeg, temp
 from .compress import Sound, Video
 from .ffmpeg import BootlegError, rotation
 from .levels import measuring
@@ -585,9 +585,9 @@ class Project:
         if self.export != Export():
             lines += ["", "# 界面导出页的设置", "[export]"]
             lines += [f"{k} = {_toml(v)}" for k, v in vars(self.export).items()]
-        temp = self.path.with_name(self.path.name + ".tmp")
-        temp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        os.replace(temp, self.path)
+        new = self.path.with_name(self.path.name + ".tmp")
+        new.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.replace(new, self.path)
 
 
 def _toml(value):
@@ -667,7 +667,7 @@ def create(path, video=(), mic1=(), mic2=(), overwrite=False, log=print, files=(
 
 def realign(project, log=print, on_progress=lambda fraction: None):
     """对齐全部文件，再判断归属；手动填写的位置和归属不变。"""
-    with measuring(project, log):  # 对齐后马上要用，趁这时先测好
+    with temp.Space(project.path.parent), measuring(project, log):  # 对齐后马上要用电平，趁这时先测好
         locate(project, log, on_progress)
     assign(project, log)
 
