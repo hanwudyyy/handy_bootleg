@@ -101,7 +101,7 @@ def sync(video, audio, output=None, offset_ms=None, fix_drift=False, keep_origin
         if output:
             project.follow_output(output)
         adjust(project)
-        output = Path(output or project.default_output)
+        output = Path(output or video.file.with_name(f"{video.file.stem}_synced.{project.extension}"))
 
         if offset_ms is not None:
             audio.position = offset_ms / 1000 - first

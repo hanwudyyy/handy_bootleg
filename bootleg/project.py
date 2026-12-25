@@ -454,10 +454,12 @@ class Project:
 
     @property
     def default_output(self):
-        """用主视频第一段的文件名；没有视频时与工程一样，用文件名排第一的录音。"""
+        """放在工程旁边，用主视频第一段的文件名；没有视频时用文件名排第一的录音。"""
         first = next(iter(self.lanes.values()))[0] if self.videos else min(self.mics, key=lambda c: c.file.name)
-        path = first.file.resolve()
-        return path.with_name(f"{path.stem}{'_cut' if self.cut_only else '_synced'}.{self.extension}")
+        name = first.file.resolve().stem
+        if self.path.stem.startswith(name):  # 同名的素材，工程叫“名字 2”，成片也要分开
+            name = self.path.stem
+        return self.path.resolve().with_name(f"{name}{'_cut' if self.cut_only else '_synced'}.{self.extension}")
 
     def export_options(self):
         """保存的设置 → render.export 的参数。"""

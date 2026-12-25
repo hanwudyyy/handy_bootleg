@@ -4,6 +4,7 @@
 """
 
 import copy
+import itertools
 import math
 import shlex
 import subprocess
@@ -29,7 +30,7 @@ from textual.widgets import (
     RadioSet, Static,
 )
 
-from . import ffmpeg, findings, levels, pipeline, project, render, wave
+from . import ffmpeg, findings, levels, pipeline, project, render, settings, wave
 from .cli import format_time
 from .compress import DEPTHS, HEIGHTS, KBPS, RATES, SAMPLE_RATES, Sound, Video, hardware
 from .levels import clip_spots
@@ -388,6 +389,41 @@ class Confirm(ModalScreen):
         self.dismiss(event.button.id == "yes")
 
 
+class Place(ModalScreen):
+    """新工程放在哪里：给出文件夹，空文字表示素材旁边，None 表示取消。"""
+
+    BINDINGS = [("escape", "dismiss(None)"), ("left", "app.focus_previous"), ("right", "app.focus_next")]
+
+    def __init__(self, footage=None):
+        super().__init__()
+        self.footage = footage
+
+    def compose(self):
+        with Vertical(classes="dialog"):
+            yield Label("工程和成片放在哪个文件夹？素材只会读取，不会改动。\n选好后会记住，以后可以在开始时的文件页更改。")
+            yield Field(settings.folder() or settings.suggested(self.footage), id="folder")
+            with Horizontal(classes="buttons gap"):
+                yield Button("放在这里", id="here")
+                yield Button("放在素材旁边", id="beside")
+                yield Button("取消", id="no")
+
+    def on_input_submitted(self, event):
+        event.stop()
+        self.choose()
+
+    def choose(self):
+        text = self.query_one("#folder").value.strip()
+        if text:
+            self.dismiss(str(Path(text).expanduser().absolute()))
+
+    def on_button_pressed(self, event):
+        event.stop()
+        if event.button.id == "here":
+            self.choose()
+        else:
+            self.dismiss("" if event.button.id == "beside" else None)
+
+
 KEYS = """\
 所有页面
   F2 F3       上一页、下一页
@@ -641,7 +677,7 @@ class BootlegApp(App):
                     yield Field(id="position", classes="time")
                     yield Button("[移除]", id="remove")
                 with Horizontal(classes="row gap", id="findingsrow"):
-                    yield Label("检查结果")
+                    yield Label("检查结果", id="findingstitle")
                     yield Static("↑↓ 选择 · 回车 处理", classes="hint")
                 yield DataTable(id="findings", cursor_type="row", show_header=False)
                 with Horizontal(classes="row gap"):
@@ -798,7 +834,7 @@ class BootlegApp(App):
         self.query_one("#files").add_columns("文件", "归属", "时长", "格式", "匹配", "位置")
         self.query_one("#findings").add_columns("", "")
         self.refresh_all()
-        self.query_one("#path").focus()
+        self.query_one("#findings" if settings.recent() else "#path").focus()
 
     def on_unmount(self):
         self.stop_player()
@@ -916,7 +952,9 @@ class BootlegApp(App):
 
     def show_findings(self):
         table = self.query_one("#findings")
-        self.found = findings.collect(self.project) if self.checked else []
+        start = not self.project.files  # 还没有素材时，这里列出最近的工程
+        self.found = findings.start() if start else findings.collect(self.project) if self.checked else []
+        self.query_one("#findingstitle").update("继续上次的" if start else "检查结果")
         self.query_one("#findingsrow").display = table.display = bool(self.found)
         row = table.cursor_row
         table.clear()
@@ -931,7 +969,11 @@ class BootlegApp(App):
     def handle(self, action):
         """处理一条检查结果：能当场改的就改，其余带用户去能改的地方。"""
         kind, *target = action
-        if kind == "clip":
+        if kind == "open":
+            self.open_project(target[0])
+        elif kind == "place":
+            self.choose_place()
+        elif kind == "clip":
             self.clip = target[0]
             self.show_files()
             self.query_one("#position").focus()
@@ -1342,6 +1384,7 @@ class BootlegApp(App):
             self.write(f"错误：{e}")
             return
         self.project, self.clip = p, None
+        settings.remember(path)
         self.restore_export()
         self.settle(f"已打开 {path.name}")
 
@@ -1372,7 +1415,11 @@ class BootlegApp(App):
             return
         if p.path is None:
             first = min(p.videos or p.mics, key=lambda c: c.file.name).file.resolve()
-            p.path = first.with_name(first.stem + ".toml")
+            if settings.folder() is None and not await self.ask_place(first):
+                return
+            p.path = self.new_path(first)
+            if p.path is None:
+                return
             if p.path.exists() and not await self.push_screen_wait(Confirm(
                     f"已经有工程文件 {p.path.name}，重新建立会覆盖它。\n"
                     "要继续用原来的工程，请取消后把它拖进来。", "覆盖")):
@@ -1385,7 +1432,41 @@ class BootlegApp(App):
         if not self.busy:
             self.start_job("对齐", job, self.aligned)
 
+    async def ask_place(self, footage=None):
+        """问新工程放在哪里并记住；取消时返回 False。"""
+        folder = await self.push_screen_wait(Place(footage))
+        if folder is None:
+            return False
+        settings.set_folder(folder)
+        return True
+
+    @work
+    async def choose_place(self):
+        if await self.ask_place():
+            self.show_findings()
+
+    def new_path(self, first):
+        """新工程的路径；文件夹不能用时返回 None。"""
+        folder = settings.folder()
+        if not folder:
+            return first.with_suffix(".toml")
+        try:
+            Path(folder).mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            self.write(f"错误：工程文件夹 {folder} 不能用：{e.strerror}。请重新选择")
+            settings.set_folder(None)
+            return None
+        # 相机的文件名常常重复：别的演出用掉的名字要避开，同一个素材的工程才问要不要覆盖
+        for n in itertools.count(1):
+            path = Path(folder, f"{first.stem}{f' {n}' if n > 1 else ''}.toml")
+            try:
+                if not path.exists() or any(c.file.resolve() == first for c in project.load(path).files):
+                    return path
+            except BootlegError:  # 读不出来的，更不能覆盖
+                pass
+
     def aligned(self, p):
+        settings.remember(p.path)
         mine = self.project
         for name in ("path", "cuts", *VIDEOS, *MICS):
             setattr(mine, name, getattr(p, name))

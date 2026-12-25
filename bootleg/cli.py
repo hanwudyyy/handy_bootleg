@@ -7,7 +7,7 @@ from pathlib import Path
 
 from rich.cells import set_cell_size
 
-from . import compress, ffmpeg, findings, levels, pipeline, project, render, wave
+from . import compress, ffmpeg, findings, levels, pipeline, project, render, settings, wave
 
 
 def parse_time(text):
@@ -171,7 +171,7 @@ def _add_project_commands(commands):
 
     export = commands.add_parser("export", parents=[audio, _encoding()], help="工程：导出成片",
                                  description="没写的参数用工程里保存的设置（在界面的导出页调整）；写了的只管这一次。")
-    export.add_argument("-o", "--output", help="输出路径，默认在第一个素材旁边（.mkv / .mp4 / .mov；.wav、.m4a 只要声音）")
+    export.add_argument("-o", "--output", help="输出路径，默认在工程旁边（.mkv / .mp4 / .mov；.wav、.m4a 只要声音）")
     export.add_argument("--attach", nargs="+", choices=[*project.TRACKS, "none"],
                         help="附带的其他音轨，可在播放器里切换；none 为不附带")
     export.add_argument("--start", type=parse_time, metavar="TIME", help="起始时间，以时间线为准")
@@ -313,6 +313,7 @@ def run_project_command(command, args):
     path = args.pop("project")
     if command == "new":
         print_project_summary(project.create(path, **args))
+        settings.remember(path)
         return
     p = project.load(path)
     if command == "show":
