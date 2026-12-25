@@ -35,7 +35,7 @@ from .compress import DEPTHS, HEIGHTS, KBPS, RATES, SAMPLE_RATES, Sound, Video, 
 from .levels import clip_spots
 from .ffmpeg import BootlegError
 from .project import (
-    IMAGES, MICS, ORIGINALS, TRACK_NAMES, TRACKS, VIDEOS, Project, look, parse_time,
+    IMAGES, MICS, ORIGINALS, TRACK_NAMES, TRACKS, VIDEOS, Clip, Project, look, parse_time,
 )
 
 PAGES = ("文件", "时间线", "电平", "导出")
@@ -431,6 +431,7 @@ KEYS = """\
   Tab ↑ ↓     移到下一项、换行；Shift+Tab 往回
   ← → 回车    在一组选项里移动、选中；按钮和勾选也用回车
   Esc         从输入框或选项回到表格、图；处理中则取消任务
+  Ctrl+Z      撤销上一步改动，可以连续撤销（只在这次打开期间有效）
   L           日志（正在输入文字时先按 Esc）
   Ctrl+Q      退出
 
@@ -546,6 +547,7 @@ class BootlegApp(App):
         Binding("f4", "preview", priority=True),
         Binding("f5", "align", priority=True),
         Binding("f6", "export", priority=True),
+        Binding("ctrl+z", "undo", priority=True),
         Binding("l", "log"),
         Binding("up", "row(-1)"),
         Binding("down", "row(1)"),
@@ -648,6 +650,7 @@ class BootlegApp(App):
         self.default_output = None
         self.compression = {}  # 降编码最近一次的选择，选回“原样”再打开时还在
         self.messages = []
+        self.history = []  # 每次保存的工程内容，最后一个是现在的
         self.cancel = threading.Event()
         self.busy = self.quitting = False
         self.player = self.preview_folder = None
@@ -828,7 +831,7 @@ class BootlegApp(App):
             yield Bar("[上一步 F2]", id="previous")
             yield Bar("[下一步 F3]", id="next")
             yield Bar("[预览 F4]", id="preview")
-            yield Static("Esc 取消 · Ctrl+Q 退出", id="keys", classes="hint")
+            yield Static("Ctrl+Z 撤销 · Esc 取消 · Ctrl+Q 退出", id="keys", classes="hint")
 
     def on_mount(self):
         self.query_one("#files").add_columns("文件", "归属", "时长", "格式", "匹配", "位置")
@@ -1388,7 +1391,7 @@ class BootlegApp(App):
         except BootlegError as e:
             self.write(f"错误：{e}")
             return
-        self.project, self.clip = p, None
+        self.project, self.clip, self.history = p, None, []
         settings.remember(path)
         self.restore_export()
         self.settle(f"已打开 {path.name}")
@@ -1526,10 +1529,46 @@ class BootlegApp(App):
             self.go(self.landing)
 
     def save(self):
+        text = self.project.text()
+        if text != next(reversed(self.history), None):
+            self.history = [*self.history[-99:], text]
         try:
             self.project.save()
         except OSError as e:
             self.write(f"错误：工程没有保存成功：{e}")
+
+    def action_undo(self):
+        """回到上一次保存的样子；文字还没生效时只撤销文字。"""
+        if len(self.screen_stack) > 1 or self.refuse_while_busy():
+            return
+        field, before = self.focused, self.project
+        if isinstance(field, Field) and field.value != self.shown.get(field.id, ""):
+            self.fill(field.id, self.shown.get(field.id, ""))
+            return
+        past = list(self.history)
+        if past and before.text() == past[-1]:
+            past.pop()
+        if not past:
+            self.write("没有可以撤销的改动")
+            return
+        try:
+            p = project.load(before.path, past.pop())
+            known = {c.file.resolve(): c for c in before.files}
+            for clip in p.files:
+                if same := known.get(clip.file.resolve()):  # 文件没变，读过的信息接着用
+                    vars(clip).update({k: v for k, v in vars(same).items() if k not in vars(Clip(clip.file))})
+                clip.media
+        except BootlegError as e:
+            self.write(f"错误：不能撤销：{e}")
+            return
+        output = self.query_one("#output").value.strip()
+        self.project, self.clip, self.history = p, None, past
+        self.restore_export()
+        if output != self.default_output:  # 用户自己起的名字留着
+            self.fill("output", output)
+            self.rename_output()
+        self.write("已撤销上一步改动" + (f"，还可以撤销 {len(past)} 步" if past else ""))
+        self.settle()
 
     # ---- 修改设置 ----
 

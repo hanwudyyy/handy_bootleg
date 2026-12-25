@@ -544,7 +544,8 @@ class Project:
         base, path = self.path.parent.resolve(), Path(path).resolve()
         return str(path.relative_to(base)) if path.is_relative_to(base) else str(path)
 
-    def save(self):
+    def text(self):
+        """工程文件的内容。"""
         lines = [
             "# bootleg 工程文件，可以手动修改；用 bootleg 命令调整后会重写，自己加的注释不会保留",
             "# position：在时间线上的位置（秒）。视频指第一帧画面，录音指文件开头",
@@ -585,8 +586,11 @@ class Project:
         if self.export != Export():
             lines += ["", "# 界面导出页的设置", "[export]"]
             lines += [f"{k} = {_toml(v)}" for k, v in vars(self.export).items()]
+        return "\n".join(lines) + "\n"
+
+    def save(self):
         new = self.path.with_name(self.path.name + ".tmp")
-        new.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        new.write_text(self.text(), encoding="utf-8")
         os.replace(new, self.path)
 
 
@@ -598,12 +602,13 @@ def _toml(value):
     return json.dumps(value, ensure_ascii=False)  # 字符串、布尔、字符串列表的写法与 TOML 相同
 
 
-def load(path):
+def load(path, text=None):
+    """text 是工程文件的内容，不给就从文件读。"""
     path = Path(path)
-    if not path.is_file():
+    if text is None and not path.is_file():
         raise BootlegError(f"工程文件不存在：{path}")
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        data = tomllib.loads(path.read_text(encoding="utf-8") if text is None else text)
         clips = {
             name: [Clip(path.parent / c["file"],
                         None if c.get("position") is None else float(c["position"]),
