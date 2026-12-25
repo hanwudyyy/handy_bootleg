@@ -189,6 +189,7 @@ async def test_choose_size_in_ui(files):
     app = tui.BootlegApp()
     async with app.run_test(size=(80, 24)) as pilot:
         await aligned(app, pilot, files, "A2.mp4", "B.mp4", "C.mp4", "2.wav")
+        app.details = True
         app.go(tui.EXPORT)
         await pilot.pause()
         text = screen_text(app)

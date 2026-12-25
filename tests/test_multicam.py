@@ -578,6 +578,7 @@ async def test_every_sound_option_is_visible(show, size):
     async with app.run_test(size=size) as pilot:
         await aligned(app, pilot, show, "A.mp4", "B.mp4", "C.mp4", "P.mp4", "Q.mp4", "R.mp4",
                       "mic.wav", "m2.wav", "m3.wav", "m4.wav")
+        app.details = True
         app.go(tui.EXPORT)
         await pilot.pause()
         for row, count in (("#audiorow", 9), ("#attachrow", 7)):

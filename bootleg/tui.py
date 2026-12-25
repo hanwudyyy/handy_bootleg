@@ -35,7 +35,7 @@ from .compress import DEPTHS, HEIGHTS, KBPS, RATES, SAMPLE_RATES, Sound, Video, 
 from .levels import clip_spots
 from .ffmpeg import BootlegError
 from .project import (
-    IMAGES, MICS, ORIGINALS, TRACK_NAMES, TRACKS, VIDEOS, Clip, Project, look, parse_time,
+    IMAGES, MICS, ORIGINALS, PRESETS, TRACK_NAMES, TRACKS, VIDEOS, Clip, Project, look, parse_time,
 )
 
 PAGES = ("文件", "时间线", "电平", "导出")
@@ -611,7 +611,8 @@ class BootlegApp(App):
     #options .row > Label { width: 9; margin: 0; }
     #status { width: 1fr; padding: 0 1; }
     .hint { width: auto; text-style: dim; padding: 0 1; }
-    #videosection, #soundsection { height: auto; }
+    #videosection, #soundsection, #details { height: auto; }
+    #presethint { padding: 0 0 0 9; }
     #keys { width: 1fr; content-align: right middle; }
     ModalScreen { align: center middle; }
     .dialog { width: 70; max-width: 95%; height: auto; border: heavy ansi_default; padding: 1 2; }
@@ -648,6 +649,7 @@ class BootlegApp(App):
         self.cursor_time = 0.0
         self.shown = {}  # 各输入框里程序填入或已生效的文字
         self.default_output = None
+        self.details = False  # 导出页的细项是否展开
         self.compression = {}  # 降编码最近一次的选择，选回“原样”再打开时还在
         self.messages = []
         self.history = []  # 每次保存的工程内容，最后一个是现在的
@@ -725,98 +727,106 @@ class BootlegApp(App):
             with FormPage(id="page3", can_focus=False):
                 with Horizontal(id="columns"):
                     with Vertical(id="options"):
-                        with Horizontal(classes="row"):
-                            yield Label("导出")
-                            with Choice(id="kind"):
-                                yield Radio("只要声音")
-                                yield Radio("视频", value=True)
-                        with Horizontal(classes="row", id="picturerow"):
-                            yield Label("画面")
-                            yield Static(id="pictures")
-                            yield Button("[去设置]", id="visual")
+                        with Horizontal(classes="row", id="presetrow"):
+                            yield Label("预设")
+                            with Choice(id="preset"):
+                                for name in PRESETS:
+                                    yield Radio(name)
+                        yield Static(id="presethint", classes="hint")
                         with Horizontal(classes="row", id="audiorow"):
                             yield Label("声音")
                             with Choice(id="audio"):
                                 for sound in SOUNDS:
                                     yield Radio(TRACK_NAMES.get(sound, "混音"))
-                        with Horizontal(classes="row", id="attachrow"):
-                            yield Label("附带")
-                            with Horizontal(id="attaches"):
-                                for track in TRACKS:
-                                    yield Check(TRACK_NAMES[track], id=f"attach-{track}")
                         for track in TRACKS:
                             with Horizontal(classes="row", id=f"mixrow-{track}"):
                                 yield Label("  " + TRACK_NAMES[track])
                                 yield Field(value="" if track in ORIGINALS else "0",
                                             placeholder="不加入", id=f"mix-{track}", classes="short")
                                 yield Label("dB")
-                        with Horizontal(classes="row", id="fillrow"):
-                            yield Label("录音中断")
-                            with Choice(id="fill"):
-                                yield Radio("静音", value=True)
-                                yield Radio("用原声补")
                         for id, label, hint in (("start", "开始", "开头，如 3:10"),
                                                 ("end", "结束", "结尾，如 1:45:00")):
                             with Horizontal(classes="row"):
                                 yield Label(label)
                                 yield Field(placeholder=hint, id=id)
-                        with Horizontal(classes="row", id="sizerow"):
-                            yield Label("尺寸")
-                            with Choice(id="size"):
-                                for _ in range(3):
-                                    yield Radio("")
-                        yield Static(id="sizehint", classes="hint")
-                        with Vertical(id="videosection"):
+                        yield Button("[更多设置]", id="more")
+                        with Vertical(id="details"):
                             with Horizontal(classes="row"):
-                                yield Label("视频编码")
-                                with Choice(id="vcodec"):
-                                    for name in ("原样", "H.265", "H.264"):
-                                        yield Radio(name)
-                            with Horizontal(classes="row", id="vraterow"):
-                                yield Label("  码率")
-                                with Choice(id="vrate"):
-                                    for name in ("高", "中", "低", "自填"):
-                                        yield Radio(name)
-                                yield Field(id="mbps", classes="short")
-                                yield Label("Mbps")
-                            with Horizontal(classes="row", id="vheightrow"):
-                                yield Label("  分辨率")
-                                with Choice(id="vheight"):
-                                    for name in ("原样", "4K", "1080p", "720p"):
-                                        yield Radio(name)
-                            with Horizontal(classes="row", id="vspeedrow"):
-                                yield Label("编码速度")
-                                with Choice(id="vspeed"):
-                                    yield Radio("优先")
-                                    yield Radio("标准")
-                        with Vertical(id="soundsection"):
-                            with Horizontal(classes="row"):
-                                yield Label("音频编码")
-                                with Choice(id="acodec"):
-                                    for name in ("无损", "AAC", "PCM"):
-                                        yield Radio(name)
-                                yield Label(id="pcmrate")
-                            with Horizontal(classes="row", id="akbpsrow"):
-                                yield Label("  码率")
-                                with Choice(id="akbps"):
-                                    for kbps in KBPS:
-                                        yield Radio(str(kbps))
-                                yield Label("kbps")
-                            with Horizontal(classes="row", id="adepthrow"):
-                                yield Label("  位深")
-                                with Choice(id="adepth"):
-                                    for depth in DEPTHS:
-                                        yield Radio(f"{depth} bit{' float' if depth == 32 else ''}")
-                            with Horizontal(classes="row", id="araterow"):
-                                yield Label("  采样率")
-                                with Choice(id="arate"):
-                                    for _ in range(4):
+                                yield Label("导出")
+                                with Choice(id="kind"):
+                                    yield Radio("只要声音")
+                                    yield Radio("视频", value=True)
+                            with Horizontal(classes="row", id="picturerow"):
+                                yield Label("画面")
+                                yield Static(id="pictures")
+                                yield Button("[去设置]", id="visual")
+                            with Horizontal(classes="row", id="attachrow"):
+                                yield Label("附带")
+                                with Horizontal(id="attaches"):
+                                    for track in TRACKS:
+                                        yield Check(TRACK_NAMES[track], id=f"attach-{track}")
+                            with Horizontal(classes="row", id="fillrow"):
+                                yield Label("录音中断")
+                                with Choice(id="fill"):
+                                    yield Radio("静音", value=True)
+                                    yield Radio("用原声补")
+                            with Horizontal(classes="row", id="sizerow"):
+                                yield Label("尺寸")
+                                with Choice(id="size"):
+                                    for _ in range(3):
                                         yield Radio("")
-                        with Horizontal(classes="row", id="formatrow"):
-                            yield Label("格式")
-                            with Choice(id="format"):
-                                for name in FORMATS:
-                                    yield Radio(name, value=name == "mkv")
+                            yield Static(id="sizehint", classes="hint")
+                            with Vertical(id="videosection"):
+                                with Horizontal(classes="row"):
+                                    yield Label("视频编码")
+                                    with Choice(id="vcodec"):
+                                        for name in ("原样", "H.265", "H.264"):
+                                            yield Radio(name)
+                                with Horizontal(classes="row", id="vraterow"):
+                                    yield Label("  码率")
+                                    with Choice(id="vrate"):
+                                        for name in ("高", "中", "低", "自填"):
+                                            yield Radio(name)
+                                    yield Field(id="mbps", classes="short")
+                                    yield Label("Mbps")
+                                with Horizontal(classes="row", id="vheightrow"):
+                                    yield Label("  分辨率")
+                                    with Choice(id="vheight"):
+                                        for name in ("原样", "4K", "1080p", "720p"):
+                                            yield Radio(name)
+                                with Horizontal(classes="row", id="vspeedrow"):
+                                    yield Label("编码速度")
+                                    with Choice(id="vspeed"):
+                                        yield Radio("优先")
+                                        yield Radio("标准")
+                            with Vertical(id="soundsection"):
+                                with Horizontal(classes="row"):
+                                    yield Label("音频编码")
+                                    with Choice(id="acodec"):
+                                        for name in ("无损", "AAC", "PCM"):
+                                            yield Radio(name)
+                                    yield Label(id="pcmrate")
+                                with Horizontal(classes="row", id="akbpsrow"):
+                                    yield Label("  码率")
+                                    with Choice(id="akbps"):
+                                        for kbps in KBPS:
+                                            yield Radio(str(kbps))
+                                    yield Label("kbps")
+                                with Horizontal(classes="row", id="adepthrow"):
+                                    yield Label("  位深")
+                                    with Choice(id="adepth"):
+                                        for depth in DEPTHS:
+                                            yield Radio(f"{depth} bit{' float' if depth == 32 else ''}")
+                                with Horizontal(classes="row", id="araterow"):
+                                    yield Label("  采样率")
+                                    with Choice(id="arate"):
+                                        for _ in range(4):
+                                            yield Radio("")
+                            with Horizontal(classes="row", id="formatrow"):
+                                yield Label("格式")
+                                with Choice(id="format"):
+                                    for name in FORMATS:
+                                        yield Radio(name, value=name == "mkv")
                         with Horizontal(classes="row"):
                             yield Label("保存到")
                             yield Field(id="output")
@@ -859,7 +869,7 @@ class BootlegApp(App):
 
     def home(self):
         """焦点回到这一页的主要部分。"""
-        self.query_one(("#files", "#timeline", "#waves", "#audio")[self.page]).focus()
+        self.query_one(("#files", "#timeline", "#waves", "#preset" if self.query_one("#presetrow").display else "#start")[self.page]).focus()
 
     def action_row(self, step):
         """焦点移到上一行或下一行的第一个控件。"""
@@ -906,19 +916,21 @@ class BootlegApp(App):
             field.cursor_position = len(text)
 
     def press(self, id, index):
-        """选中一项，同时取消其余的。
+        """选中一项，同时取消其余的；index 为 None 时都不选。
 
         不能只设 value 等单选组自己取消旧的：在“选项已改变”的处理过程中改回去时，
         Textual 不会通知单选组，两项就会都亮着，之后也点不动。
         """
         group = self.query_one(f"#{id}")
-        chosen = group.query(Radio)[index]
+        chosen = None if index is None else group.query(Radio)[index]
         if group.pressed_button is chosen:
             return
         with self.prevent(Radio.Changed):
             for radio in group.query(Radio):
                 radio.value = radio is chosen
         group._pressed_button = chosen
+        if chosen is None:
+            return
         group._selected = index  # 键盘的高亮跟着走
         group.post_message(RadioSet.Changed(group, chosen))
 
@@ -1142,6 +1154,7 @@ class BootlegApp(App):
             self.press("format", FORMATS.index(self.project.format if self.project.format in FORMATS else self.project.video_format))
         self.show_sizes()
         self.show_compression()
+        self.show_presets()
         self.query_one("#formatrow").display = self.project.format != "wav"
         self.fold("audio", len(available))
         self.fold("attaches", len(tracks))
@@ -1158,6 +1171,27 @@ class BootlegApp(App):
             self.fill("output", default)
         self.default_output = default
         self.show_choices()
+
+    def show_presets(self):
+        p = self.project
+        presets = p.presets() if p.tracks else {}
+        now = p.preset
+        self.query_one("#presetrow").display = self.query_one("#more").display = bool(presets)
+        with self.quiet():
+            for name, radio in zip(PRESETS, self.query_one("#preset").query(Radio)):
+                radio.display, radio.disabled = name in presets, name not in presets
+            self.press("preset", [*PRESETS].index(now) if now else None)
+        hint = PRESETS.get(now, "自己调的设置")
+        if now == "上传分享" and p.videos and not p.export.video:
+            hint = "mp4，画面本来就适合上传，不重编码；声音 AAC"
+        self.query_one("#presethint").update(hint)
+        self.query_one("#presethint").display = bool(presets)
+        self.query_one("#details").display = self.details or not presets
+        self.query_one("#more").label = "[收起]" if self.details else "[更多设置]"
+
+    def action_more(self):
+        self.details = not self.details
+        self.show_presets()
 
     def fold(self, id, count):
         """选项多到一行放不下时排成几行。"""
@@ -1285,6 +1319,7 @@ class BootlegApp(App):
 
     def restore_export(self):
         saved = self.project.export
+        self.details = self.details or self.project.preset is None  # 不是预设的，直接看到细项
         with self.quiet():
             for track in TRACKS:
                 self.query_one(f"#attach-{track}").value = track in saved.attach
@@ -1712,6 +1747,13 @@ class BootlegApp(App):
             self.save()
             self.rename_output()
             self.show_export()
+        elif id == "preset":
+            if self.ready:
+                name = [*PRESETS][index]
+                vars(self.project.export).update(self.project.presets()[name])
+                self.save()
+                self.rename_output()
+                self.show_export()
         elif id == "vspeed":
             if self.ready:
                 self.project.export.fast = index == 0

@@ -221,6 +221,7 @@ async def test_export_page(show, source, size):
     app = tui.BootlegApp()
     async with app.run_test(size=size) as pilot:
         await aligned(app, pilot, show, "A.mp4", "B.mp4", "mic.wav")
+        app.details = True
         app.go(tui.EXPORT)
         await pilot.pause()
         assert "video" not in app.export_options() and not app.query_one("#vraterow").display

@@ -43,6 +43,11 @@ STAMPED = "时间戳"  # 按录音机写入的时间定位
 NAMED = "按文件名"  # 没有任何依据，按文件名顺序首尾相接
 ALONE = "单独"  # 只有这一个录音，就是时间线本身
 MANUAL = "手动"  # match 为此值的文件，重新对齐时保留位置
+PRESETS = {  # 导出页的预设和说明
+    "原样存档": "画面不重编码，声音无损",
+    "上传分享": "mp4，H.264 + AAC，网站和手机都能放",
+    "只要声音": "wav，24 bit 无损",
+}
 NEGLIGIBLE_DRIFT = 0.001  # 秒；文件全长累计漂移小于此值就不重采样
 
 
@@ -432,6 +437,30 @@ class Project:
     def format(self):
         """导出格式；wav 表示只要声音。"""
         return self.export.format or ("mkv" if self.videos else "wav")
+
+    def presets(self):
+        """{预设: 要改的导出设置}，只列出适用的。"""
+        keep = self.export.format if self.export.format in ("mkv", "mp4", "mov") else self.video_format
+        found = {"原样存档": dict(format=keep, video={}, sound={})} if self.videos else {}
+        share = {"codec": "h264"}
+        if not self.videos or all(self._light(c, Video(**share)) for c in self.videos):
+            share = {}  # 画面是生成的，或者本来就不大，再压一遍没有好处
+        found["上传分享"] = dict(format="mp4", video=share, sound={"codec": "aac"})
+        found["只要声音"] = dict(format="wav", video=self.export.video, sound={})
+        return found
+
+    def _light(self, clip, video):
+        """已经是 H.264，码率也不比降编码后的高。"""
+        s = clip.media.video
+        return (clip not in self.converted and s["codec_name"] == "h264" and s.get("pix_fmt") in ("yuv420p", "yuvj420p")
+                and clip.file.stat().st_size * 8 / clip.media.duration <= video.mbps(s) * 1.1e6)
+
+    @property
+    def preset(self):
+        """现在的设置是哪个预设；都不是就返回 None。"""
+        full = lambda video, sound: (video and Video(**video), sound and Sound(**sound))
+        return next((name for name, want in self.presets().items() if self.format == want["format"]
+                     and full(self.export.video, self.export.sound) == full(want["video"], want["sound"])), None)
 
     def follow_output(self, output, aac=None):
         """按输出文件的扩展名改格式；aac 是换成 .m4a 时用的设置。"""

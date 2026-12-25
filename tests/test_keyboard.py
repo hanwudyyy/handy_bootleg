@@ -73,6 +73,8 @@ async def test_whole_film(show, size, monkeypatch):
         await press(pilot, "f3")  # 电平
         await write(app, pilot, "gain", "-2")
         await press(pilot, "f3")  # 导出
+        await reach(app, pilot, "more")
+        await press(pilot, "enter")
         await choose(app, pilot, "vcodec", 1)
         await choose(app, pilot, "vrate", 3)
         await write(app, pilot, "mbps", "2")
@@ -160,15 +162,19 @@ async def test_levels_and_export(show):
         assert app.track == "original"
 
         await press(pilot, "f3")
-        assert app.page == tui.EXPORT and app.focused.id == "audio"
-        await press(pilot, "down")  # 换行：声音 → 附带 → 录音中断 → 开始
+        assert app.page == tui.EXPORT and app.focused.id == "preset"
+        await press(pilot, "down")  # 换行：预设 → 声音 → 开始 → 结束 → 更多设置
+        assert app.focused.id == "audio"
+        await press(pilot, "down", *"0:05", "down", *"0:12", "down", "enter")
+        assert app.focused.id == "more" and app.query_one("#details").display
+        await press(pilot, "down", "down")  # 导出 → 附带 → 录音中断
         assert app.focused.id == "attach-original"
         await press(pilot, "space", "down")
         assert app.focused.id == "fill" and app.query_one("#attach-original").value
-        await press(pilot, "down", *"0:05", "down", *"0:12", "down")
+        await press(pilot, "down")
         assert app.focused.id == "vcodec"
-        await press(pilot, "up", "up")
-        assert app.focused.id == "start"
+        await press(pilot, *["up"] * 5)
+        assert app.focused.id == "end"
         await choose(app, pilot, "acodec", 1)
         await choose(app, pilot, "format", 1)
         page = app.query_one("#page3")
@@ -215,6 +221,7 @@ async def test_every_control_is_reachable(show, size):
         for page in range(4):
             app.go(page)
             if page == tui.EXPORT:
+                app.details = True
                 app.press("vcodec", 1)
                 app.press("acodec", 2)
                 app.press("audio", tui.SOUNDS.index("mix"))

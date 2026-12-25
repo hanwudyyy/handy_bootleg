@@ -263,6 +263,7 @@ async def test_picture_size_in_ui(files):
     app = tui.BootlegApp()
     async with app.run_test(size=SIZE) as pilot:
         await aligned(app, pilot, files, "2.wav")
+        app.details = True
         app.go(tui.EXPORT)
         app.press("kind", 1)
         await pilot.pause()
