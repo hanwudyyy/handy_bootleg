@@ -6,7 +6,7 @@
 例外只有两种：多段视频规格不同时，转换少数的那几段；或者导出时选择了[重编码](#重编码)。
 没有画面时，也可以只导出声音，或配上黑场、图片做成视频。
 
-这是 `high-performance` 分支，用 Go 重写。Python 版的说明见 [bootleg/README.md](bootleg/README.md)。
+这是 `high-performance` 分支，用 Go 重写。Python 版的说明见 [bootleg/README.md](bootleg/README.md)，命令是 `bootleg-py`。
 
 ## 与 Python 版的关系
 
@@ -43,6 +43,7 @@ go install ./cmd/bootleg
 export PATH="$HOME/go/bin:$PATH"
 ```
 
+- 也可以装到已经在 `PATH` 里的文件夹，例如 `GOBIN=$HOME/.local/bin go install ./cmd/bootleg`。更新代码后要重新安装。
 - 第一次编译要联网下载依赖。
 - 不要在项目目录下写 `go build -o bootleg`：同名的 `bootleg/` 是 Python 版的代码，程序会被放进去。
 - Python 版的虚拟环境激活时，`bootleg` 运行的是 Python 版。

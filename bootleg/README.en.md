@@ -22,6 +22,16 @@ If a pip mirror returns 403 for `audalign`, use the official index: `pip install
 After changing the source, run `pip install .` again. `pip install -e .` is not recommended: macOS may mark the `.pth` file in `.venv` as hidden,
 Python then skips it, and the `bootleg` module cannot be found.
 
+### Use from any folder
+
+The `bootleg` command above works only while the virtual environment is active. To run it from anywhere, link `bootleg-py` from the project into a folder in `PATH`:
+
+```bash
+ln -s "$PWD/bootleg-py" ~/.local/bin/bootleg-py
+```
+
+It is used like `bootleg`, e.g. `bootleg-py show show.toml`. It runs the source in the project directly, so changes take effect without reinstalling; link it again after moving the project folder.
+
 ## Language
 
 The interface, messages and help are available in English and Chinese. By default the program follows the system language: Chinese if it is Chinese, English otherwise.

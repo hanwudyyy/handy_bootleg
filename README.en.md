@@ -7,7 +7,7 @@ The video stream is copied, not re-encoded. There are two exceptions: when the c
 and you can choose to [re-encode](#re-encoding) when exporting.
 Without video, export the audio alone, or combine it with black or images to make a video.
 
-This is the `high-performance` branch, a rewrite in Go. For the Python version, see [bootleg/README.en.md](bootleg/README.en.md).
+This is the `high-performance` branch, a rewrite in Go. For the Python version, see [bootleg/README.en.md](bootleg/README.en.md); its command is `bootleg-py`.
 
 ## Relation to the Python version
 
@@ -44,6 +44,7 @@ The program is installed as `~/go/bin/bootleg`. If that folder is not in `PATH`,
 export PATH="$HOME/go/bin:$PATH"
 ```
 
+- It can also be installed in a folder already in `PATH`, e.g. `GOBIN=$HOME/.local/bin go install ./cmd/bootleg`. Install again after updating the code.
 - The first build downloads the dependencies.
 - Do not run `go build -o bootleg` in the project folder: `bootleg/` there is the Python code, and the program would be placed inside it.
 - While the Python version's virtual environment is active, `bootleg` runs the Python version.

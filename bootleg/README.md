@@ -21,6 +21,16 @@ pip install .
 修改源码后需重新执行 `pip install .`。不建议用 `pip install -e .`：macOS 可能把 `.venv` 里的
 `.pth` 文件标为隐藏，Python 会跳过它们，导致找不到 `bootleg` 模块。
 
+### 在任意文件夹使用
+
+上面的 `bootleg` 只在激活虚拟环境后可用。把项目里的 `bootleg-py` 链接到 `PATH` 里的文件夹，就能在任何地方直接运行：
+
+```bash
+ln -s "$PWD/bootleg-py" ~/.local/bin/bootleg-py
+```
+
+用法与 `bootleg` 相同，例如 `bootleg-py show show.toml`。它直接运行项目里的源码，修改后不用重新安装；项目文件夹挪动后要重新链接。
+
 ## 语言
 
 界面、消息和命令说明有中文和英文。默认跟随系统：系统语言是中文就用中文，否则用英文。

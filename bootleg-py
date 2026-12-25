@@ -1,0 +1,4 @@
+#!/bin/sh
+# 直接运行这个文件夹里的 Python 版源码，不用激活虚拟环境，改完代码也不用重新安装。
+repo=$(dirname "$(readlink -f "$0")")
+PYTHONPATH=$repo exec "$repo/.venv/bin/python" -m bootleg.cli "$@"
