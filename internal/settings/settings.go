@@ -52,6 +52,22 @@ func encode(value any) ([]byte, error) {
 	return out.Bytes(), err
 }
 
+const recent = 8 // 最多记住几个工程
+
+// Remember 记下最近打开过的工程，新的在前。
+func Remember(path string) {
+	if full, err := filepath.Abs(path); err == nil {
+		path = full
+	}
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	var known []string
+	json.Unmarshal(load()["recent"], &known)
+	known = append([]string{path}, slices.DeleteFunc(known, func(p string) bool { return p == path })...)
+	save("recent", known[:min(recent, len(known))])
+}
+
 // Places 是放过中间文件的文件夹，启动时在这些地方找残留。
 func Places() (places []string) {
 	json.Unmarshal(load()["places"], &places)

@@ -39,6 +39,8 @@ type Stream struct {
 	SampleRate        string         `json:"sample_rate"`
 	SampleFormat      string         `json:"sample_fmt"`
 	Channels          int            `json:"channels"`
+	BitsPerSample     int            `json:"bits_per_sample"`
+	BitsPerRawSample  string         `json:"bits_per_raw_sample"`
 	Width             int            `json:"width"`
 	Height            int            `json:"height"`
 	SampleAspectRatio string         `json:"sample_aspect_ratio"`
@@ -61,6 +63,14 @@ func (s *Stream) Rate() int {
 
 // FrameRate 是平均帧率。
 func (s *Stream) FrameRate() float64 { return Fraction(s.FrameRateText, "/") }
+
+// Depth 是声音的位深；有损编码没有位深，为 0。
+func (s *Stream) Depth() int {
+	if raw := int(parse(s.BitsPerRawSample)); raw != 0 {
+		return raw
+	}
+	return s.BitsPerSample
+}
 
 // Bits 是每秒的 bit 数；没有写明时为 0。
 func (s *Stream) Bits() float64 { return parse(s.BitRate) }
@@ -135,6 +145,21 @@ func parse(text string) float64 {
 	return value
 }
 
+// CheckTools 确认装了 ffmpeg。
+func CheckTools() error {
+	var missing []string
+	for _, tool := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			missing = append(missing, tool)
+		}
+	}
+	if len(missing) > 0 {
+		return Errorf("找不到 %s，请先安装 FFmpeg（macOS：brew install ffmpeg）", strings.Join(missing, " 和 "))
+	}
+	return nil
+}
+
+// Probe 读取一个文件的格式和各条流。
 func Probe(ctx context.Context, path string) (*Media, error) {
 	if info, err := os.Stat(path); err != nil || info.IsDir() {
 		return nil, Errorf("文件不存在：%s", path)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 
 	"handy_bootleg/internal/levels"
@@ -127,7 +128,7 @@ func DB(value float64) float64 {
 
 // Signed 是带正负号的 dB 文字，避免出现 -0.0。
 func Signed(value float64) string {
-	return fmt.Sprintf("%+.1f", number.Round(value, 1)+0)
+	return strings.ToLower(fmt.Sprintf("%+.1f", number.Round(value, 1)+0)) // 静音是 -inf
 }
 
 // Gains 是左右声道的线性增益。
