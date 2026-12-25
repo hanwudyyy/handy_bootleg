@@ -8,7 +8,7 @@ import pytest
 from bootleg import cli, ffmpeg, project, tui
 from test_multicam import cameras, show, source  # noqa: F401
 from test_project import error_ms, stereo
-from test_tui import SIZE, aligned, finish
+from test_tui import SIZE, aligned, change, finish, method, type_in
 
 
 @pytest.fixture
@@ -83,15 +83,12 @@ async def test_uses_what_the_interface_saved(show, capsys):
     async with app.run_test(size=SIZE) as pilot:
         await aligned(app, pilot, show, "A.mp4", "B.mp4", "mic.wav")
         app.go(tui.EXPORT)
-        app.press("format", 1)
-        app.press("acodec", 2)
-        await pilot.pause()
-        app.press("adepth", 0)
-        app.query_one("#attach-original").value = True
-        app.query_one("#end").value = "0:08"
-        await pilot.pause()
-        app.query_one("#end").focus()
-        await pilot.press("enter")
+        await method(app, pilot, "重编码")
+        await change(app, pilot, "acodec", "PCM")
+        await change(app, pilot, "adepth", "16-bit")
+        await change(app, pilot, "vcodec", "复制")
+        await change(app, pilot, "attach", "原声")
+        await type_in(app, pilot, "range", "- 0:08")
         await pilot.press("f6")
         await finish(app, pilot)
         expected = app.outputs[0]

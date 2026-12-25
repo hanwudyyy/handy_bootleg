@@ -1,548 +1,198 @@
-"""全屏终端界面：文件、时间线、电平、导出四页。只负责显示和输入，处理都在其他模块。
-
-不使用任何颜色：前景、背景都是终端默认值，层次靠边框、粗体、暗淡和反显区分。
-"""
+"""全屏终端界面：文件、电平、时间线、导出四页。只负责显示和输入，处理都在其他模块；控件在 widgets.py。"""
 
 import copy
 import itertools
 import math
-import shlex
+import re
 import subprocess
 import threading
 from dataclasses import replace
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 
-import numpy as np
-from rich.cells import cell_len, set_cell_size
-from rich.text import Text
+from rich.cells import cell_len
 from textual import work
 from textual.app import App
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
-from textual.screen import ModalScreen
-from textual.theme import Theme
-from textual.widget import Widget
-from textual.widgets import (
-    Button, Checkbox, ContentSwitcher, DataTable, DirectoryTree, Input, Label, RadioButton,
-    RadioSet, Static,
-)
+from textual.widgets import Button, ContentSwitcher, Static
 
-from . import desktop, ffmpeg, findings, levels, pipeline, project, render, settings, temp, wave
-from .cli import format_time
-from .compress import DEPTHS, HEIGHTS, KBPS, RATES, SAMPLE_RATES, Sound, Video, hardware
-from .levels import clip_spots
+from . import desktop, ffmpeg, findings, levels, pipeline, project, render, settings, temp
+from .compress import DEPTHS, HEIGHTS, KBPS, SAMPLE_RATES, Sound, Video, hardware
 from .ffmpeg import BootlegError
+from .levels import clip_spots
 from .project import (
-    IMAGES, MICS, ORIGINALS, PRESETS, TRACK_NAMES, TRACKS, VIDEOS, Clip, Project, look, parse_time,
+    IMAGES, METHODS, MICS, ORIGINALS, TRACKS, VIDEOS, Clip, Project, parse_time,
+)
+from .widgets import (
+    INDENT, LABEL, MEDIA, NAMES, PALETTES, THEMES, Bar, Canvas, Confirm, Field, Listing, LogView, Menu, Picker, Place,
+    Report, Row, Rows, Segment, Status, Timeline, Underline, Waves, keys, parse_paths,
 )
 
-PAGES = ("文件", "时间线", "电平", "导出")
-FILES, TIMELINE, LEVELS, EXPORT = range(4)
+PAGES = ("文件", "电平", "时间线", "导出")
+FILES, LEVELS, TIMELINE, EXPORT = range(4)
 FORMATS = ("mkv", "mp4", "mov")
-VIDEO_CODECS = ("", "h265", "h264")  # 与导出页的选项对应，空为不降编码
-SOUND_CODECS = ("", "aac", "pcm")
-SOUNDS = (*TRACKS, "mix")
-SIZE_NAMES = {"1920x1080": "1080p", "3840x2160": "4K", "photo": "照片原尺寸"}
-MEDIA = {
-    ".mkv", ".mp4", ".mov", ".m4v", ".mts", ".m2ts", ".ts", ".avi", ".webm", ".toml",
-    ".wav", ".flac", ".mp3", ".m4a", ".aac", ".aif", ".aiff", ".ogg", ".opus", ".wma", ".w64",
-}
-MARGIN = 7  # 波形左侧留给名称和刻度的宽度
+APPEARANCES = {"auto": "跟随系统", "dark": "深色", "light": "浅色"}
+CODECS = {"h264": "H.264", "hevc": "H.265", "prores": "ProRes", "mjpeg": "MJPEG", "av1": "AV1", "vp9": "VP9",
+          "aac": "AAC", "mp3": "MP3", "flac": "FLAC", "alac": "ALAC", "ac3": "AC-3", "eac3": "E-AC-3", "opus": "Opus"}
+MBPS = (1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 25, 30, 40, 50, 60, 80, 100, 150, 200)  # ←→ 调码率时的各档
+STEP = 0.5  # dB；←→ 调增益时的一格
 MIN_VIEW = 10.0  # 秒；放大到这么窄为止
 
-# 把主题里会用到的颜色变量全部指向终端默认色
-PLAIN = Theme(
-    name="plain", ansi=True,
-    **dict.fromkeys(
-        ("primary", "secondary", "warning", "error", "success", "accent",
-         "foreground", "background", "surface", "panel", "boost"), "ansi_default"),
-    variables=dict.fromkeys(
-        ("ansi-background", "ansi-foreground", "border", "border-blurred",
-         "block-cursor-foreground", "block-cursor-background",
-         "block-cursor-blurred-foreground", "block-cursor-blurred-background",
-         "block-hover-background", "input-cursor-background", "input-cursor-foreground",
-         "input-selection-background", "input-selection-foreground",
-         "screen-selection-background", "screen-selection-foreground",
-         "scrollbar", "scrollbar-hover", "scrollbar-active", "scrollbar-background",
-         "scrollbar-background-hover", "scrollbar-background-active", "scrollbar-corner-color",
-         ), "ansi_default"),
-)
+KEYS = """\
+通用
+  tab  shift+tab    下一页、上一页
+  ↑ ↓               选择
+  ← →               更改当前项；时间线和波形上移动光标
+  shift+← →         每次移动 10 格
+  回车              编辑、确定
+  esc               取消编辑；处理中则取消任务
+  空格              文件页：试听对齐，L 原声，R 录音
+                    其他页：从光标处预览 30 秒
+                    播放窗口：a 切换音轨，q 关闭
+  ctrl+z            撤销，可连续撤销
+  t                 外观：跟随系统、深色、浅色
+  l                 日志
+  ctrl+q            退出
+
+文件
+  a                 添加文件；也可以拖入
+  delete            移出工程，不删除文件
+
+电平
+  a                 当前项设为自动
+  n                 下一处削波
+
+时间线
+  n                 下一空档
+  1–4               从光标处切换到该路视频
+  delete            删除光标处生效的切换点
+
+电平、时间线
+  + -               缩放
+  home  end         开头、结尾
+
+功能键
+  F1 按键  F2 上一页  F3 下一页  F4 预览
+  F5 对齐  F6 导出    F7 试听对齐"""
 
 
-def parse_paths(text):
-    """解析拖入或粘贴的路径（终端会给空格加反斜杠或引号）；不全是现存文件则返回 []。"""
-    text = text.strip()
+def brief(seconds, digits=0):
+    """0:12.340、42:10、1:24:45。"""
+    seconds, sign = round(abs(seconds), digits), "-" if round(seconds, digits) < 0 else ""
+    hours, minutes, rest = int(seconds // 3600), int(seconds // 60 % 60), seconds % 60
+    rest = f"{rest:0{digits + 3 if digits else 2}.{digits}f}"
+    return f"{sign}{hours}:{minutes:02}:{rest}" if hours else f"{sign}{minutes}:{rest}"
+
+
+def number(text, unit="dB"):
     try:
-        candidates = [[text], shlex.split(text)]
+        value = float(text)
     except ValueError:
-        candidates = [[text]]
-    for names in candidates:
-        paths = [Path(n).expanduser() for n in names if n]
-        try:
-            if paths and all(p.is_file() for p in paths):
-                return paths
-        except OSError:  # 粘贴了超长文本
-            pass
-    return []
+        value = math.nan
+    if not math.isfinite(value):
+        raise BootlegError(f"无效数值 {text!r}，单位为 {unit}")
+    return value
 
 
-class Field(Input):
-    """拖到任意输入框上的文件都当作添加文件，而不是填进框里。"""
-
-    def _on_paste(self, event):
-        paths = parse_paths(event.text)
-        if paths:
-            event.stop()
-            event.prevent_default()
-            self.app.add_files(paths)
+def decibels(value):
+    return f"{value + 0.0:.1f} dB" if abs(value) < 0.05 else f"{value:+.1f} dB"
 
 
-class Check(Checkbox):
-    @property
-    def _button(self):
-        return Content("[x]" if self.value else "[ ]")
+def full_scale(value):
+    return f"{'0.0' if abs(value) < 0.05 else levels.signed(value)} dBFS"
 
 
-class Radio(RadioButton):
-    @property
-    def _button(self):
-        return Content("(•)" if self.value else "( )")
+def short(path):
+    path, home = Path(path), Path.home()
+    return f"~/{path.relative_to(home)}" if path.is_relative_to(home) else str(path)
 
 
-class Choice(RadioSet):
-    """选项横着排，所以左右键选，上下键留给换行。"""
-
-    BINDINGS = [
-        Binding("left", "previous_button"), Binding("right", "next_button"),
-        Binding("up", "app.row(-1)"), Binding("down", "app.row(1)"),
-    ]
+def kilohertz(rate):
+    return f"{rate / 1000:g} kHz"
 
 
-class Bar(Button, can_focus=False):
-    """页签和底部按钮：都有对应的功能键，Tab 不在这里停。"""
+def video_format(clip):
+    """编码、尺寸、帧率、码率。"""
+    s = clip.media.video
+    turned = ffmpeg.rotation(s) in (90, 270)
+    width, height = (s["height"], s["width"]) if turned else (s["width"], s["height"])
+    fields = s.get("field_order", "progressive") not in ("progressive", "unknown")
+    rate = f"{round(ffmpeg.frame_rate(s) * (2 if fields else 1), 2):g}{'i' if fields else 'p'}"
+    return [CODECS.get(s["codec_name"], s["codec_name"]), f"{width}×{height}", rate, f"{bitrate(clip):.3g} Mbps"]
 
 
-class Status(Static):
-    """底部一行：平时显示最新消息，处理时显示进度条。"""
-
-    fraction = None
-    message = "把视频和录音拖进来"
-
-    def show(self, label, fraction):
-        self.label, self.fraction = label, fraction
-        self.refresh()
-
-    def say(self, message):
-        self.message = message
-        self.refresh()
-
-    def clear(self):
-        self.fraction = None
-        self.refresh()
-
-    def render(self):
-        if self.fraction is None:
-            return Content(self.message.splitlines()[0])
-        width = max(0, self.size.width - cell_len(self.label) - 9)
-        done = round(width * self.fraction)
-        return Content.assemble(
-            f"{self.label}  ", ("━" * done, "bold"), ("─" * (width - done), "dim"),
-            f"  {self.fraction:4.0%}")
+def readable(text):
+    """“160x120 hevc yuv420p10le”一类的规格换成常用写法。"""
+    def word(w):
+        if m := re.fullmatch(r"yuvj?(\d)(\d)(\d)p(\d*).*", w):
+            return f"{m[1]}:{m[2]}:{m[3]} {m[4] or 8}-bit"
+        return CODECS.get(w) or re.sub(r"^(\d+)x(\d+)$", r"\1×\2", w)
+    return " ".join(map(word, text.split()))
 
 
-# ---- 时间线与波形 ----
+def bitrate(clip):
+    return clip.file.stat().st_size * 8e-6 / clip.media.duration
 
 
-def put(line, column, text):
-    """把文字写进逐格的一行；全角字占两格，后一格留空串。"""
-    for ch in text:
-        width = cell_len(ch)
-        if column + width > len(line):
-            break
-        line[column] = ch
-        if width == 2:
-            line[column + 1] = ""
-        column += width
+def sound_format(stream):
+    """编码或位深、采样率。"""
+    codec, form = stream["codec_name"], stream["sample_fmt"]
+    depth = ("32-bit float" if form.startswith("flt") else "64-bit float" if form.startswith("dbl") else
+             "16-bit" if form.startswith("s16") else f"{stream.get('bits_per_raw_sample') or 24}-bit")
+    known = CODECS.get(codec, codec)
+    if codec.startswith("pcm_"):
+        return [depth, kilohertz(int(stream["sample_rate"]))]
+    return [known, *([depth] if codec in ("flac", "alac") else []), kilohertz(int(stream["sample_rate"]))]
 
 
-class Canvas(Widget, can_focus=True):
-    """共用光标和缩放的绘图区。子类的 lines() 返回 [(左侧文字, 逐格内容, 逐格样式)]。"""
-
-    BINDINGS = [  # 其余的键在整页都有效，见 CanvasPage
-        Binding("left", "move(-1)"), Binding("right", "move(1)"),
-        Binding("shift+left", "move(-10)"), Binding("shift+right", "move(10)"),
-        Binding("home", "move(-1000000)"), Binding("end", "move(1000000)"),
-        Binding("space", "app.preview"),
-    ]
-
-    reach = 0.0  # 光标离空档多近（秒）就算落在空档里
-
-    @property
-    def columns(self):
-        return max(10, self.size.width - MARGIN)
-
-    def column(self, time):
-        start, end = self.app.view
-        return int((time - start) / (end - start) * self.columns)
-
-    def action_move(self, steps):
-        start, end = self.app.view
-        self.app.move_cursor(self.app.cursor_time + steps * (end - start) / self.columns, self.reach)
-
-    def on_click(self, event):
-        start, end = self.app.view
-        if event.x >= MARGIN:
-            self.app.move_cursor(start + (event.x - MARGIN + 0.5) / self.columns * (end - start), self.reach)
-
-    def render(self):
-        if not self.app.ready or self.size.height < 4:
-            return Content("")
-        cursor = min(self.columns - 1, max(0, self.column(self.app.cursor_time)))
-        rows = []
-        for label, line, styles in self.lines(self.app.project, self.columns):
-            at = cursor - 1 if line[cursor] == "" else cursor
-            styles[at] = "reverse"
-            parts = [(set_cell_size(label, MARGIN), "bold" if self.has_focus else "")]
-            for ch, style in zip(line, styles):
-                if parts[-1][1] == style:
-                    parts[-1] = (parts[-1][0] + ch, style)
-                else:
-                    parts.append((ch, style))
-            rows.append(Content.assemble(*parts))
-        return Content("\n").join(rows)
+def key_line(line):
+    """按键说明的一行：小标题、键名和作用各一种颜色。"""
+    if not line.startswith(" "):
+        return Content.assemble((line, "bold $lavender"))
+    if line.startswith("  F"):
+        return Content.assemble(*((part, "$text" if re.fullmatch(r"F\d", part) else "$secondary")
+                                  for part in re.split(r"(F\d)", line)))
+    split = next((i for i in range(len(line)) if cell_len(line[:i]) == 20), len(line))
+    return Content.assemble((line[:split], "$text"), (line[split:], "$secondary"))
 
 
-def blank(width):
-    return [" "] * width, [""] * width
-
-
-class Timeline(Canvas):
-    @property
-    def reach(self):
-        """半格：短空档占不满一格，点在它那一格上也要能选中。"""
-        start, end = self.app.view
-        return (end - start) / self.columns / 2
-
-    def lines(self, p, width):
-        view = self.app.view
-        line, styles = blank(width)
-        out, scenes = [], p.scenes()
-        if len(p.lanes) > 1:
-            for video, clips in p.lanes.items():
-                lane = blank(width)
-                for clip in clips:
-                    self.bar(lane[0], clip.position, clip.end, clip.file.name)
-                out.append((f"视频{video}", *lane))
-        for scene in scenes:
-            self.bar(line, scene.start, scene.end, str(scene.video) if out else scene.clip.file.name)
-        for number, (a, b, picture) in enumerate(p.visuals(), 1):
-            name = f"空档{number}" if p.videos else picture.name if picture else "黑场"
-            low, high = self.bar(line, a, b, name, "╌", "" if p.videos else "├┤")
-            if number == self.app.gap:
-                styles[low:high] = ["reverse"] * (high - low)
-        out.append(("成片" if out else "画面", line, styles))
-        # 其余几路的原声不画，留出高度；放不下波形时只画起止
-        tracks = [t for t in p.tracks if t not in ORIGINALS[1:]] or p.tracks[:1]
-        rows = (self.size.height - 1 - len(out) - len(tracks)) // max(1, len(tracks))
-        rows = min(6, max(1 if len(out) == 1 else 0, rows))
-        for track in tracks:
-            line, styles = blank(width)
-            covered = np.zeros(width, bool)
-            for clip in p.clips(track):
-                name = "" if track in ORIGINALS else clip.file.name
-                low, high = self.bar(line, clip.to_timeline(0),
-                                     clip.to_timeline(clip.media.duration), name)
-                covered[low:high] = True
-            out.append((TRACK_NAMES[track], line, styles))
-            peaks = levels.envelope(p, track, *view, width * 2)[0].max(axis=1)
-            for row in wave.braille(peaks, rows) if rows else ():
-                out.append(("", [c if on else " " for c, on in zip(row, covered)], [""] * width))
-        line, styles = blank(width)
-        put(line, 0, wave.axis(*view, width))
-        return [*out, ("", line, styles)]
-
-    def bar(self, line, start, end, name, fill="─", ends="├┤"):
-        """画一段素材的起止和文件名，返回占用的列；再短也占一格，太短就不写名字。"""
-        if end <= self.app.view[0]:
-            return 0, 0
-        low = max(0, self.column(start))
-        high = min(len(line), max(self.column(end), self.column(start) + 1))
-        if high <= low:
-            return low, low
-        line[low:high] = fill * (high - low)
-        if ends and high - low > 1:
-            line[low], line[high - 1] = ends
-        room = high - low - 2
-        if room >= min(4, cell_len(name)) and name:
-            put(line, low + 1, name if cell_len(name) <= room else set_cell_size(name, room - 1) + "…")
-        return low, high
-
-    def action_next(self):
-        """跳到下一个空档（没有视频时是下一张画面），到头后从第一个开始。"""
-        gaps = self.app.project.visuals()
-        if gaps:
-            number = self.app.gap % len(gaps) + 1 if self.app.in_gap() else next(
-                (i for i, (a, *_) in enumerate(gaps, 1) if a > self.app.cursor_time), 1)
-            self.app.move_cursor(gaps[number - 1][0])
-
-
-class Waves(Canvas):
-    def lines(self, p, width):
-        track, view = self.app.track, self.app.view
-        if track not in p.tracks:
-            return []
-        rows = max(1, (self.size.height - 3) // 2)
-        rows -= 1 - rows % 2  # 奇数行，中线才能落在一行正中
-        peaks, clipped = levels.envelope(p, track, *view, width * 2)
-        labels, guides = {rows // 2: ""}, set()
-        for value in (0, -6, -12):
-            row = min(rows - 1, int((1 - 10 ** (value / 20)) / 2 * rows))
-            if row not in labels and rows - 1 - row not in labels:
-                labels[row] = labels[rows - 1 - row] = f"{value} dB" if value == 0 else str(value)
-                guides |= {row, rows - 1 - row}
-        out = []
-        for channel, name in enumerate("LR"):
-            for i, row in enumerate(wave.braille(peaks[:, channel], rows)):
-                empty = "╌" if i in guides else " "
-                out.append((name.rjust(5) if i == rows // 2 else labels.get(i, "").rjust(5),
-                            [empty if c == "⠀" else c for c in row],
-                            ["dim" if c == "⠀" else "" for c in row]))
-            if channel == 0:
-                out.append(("", *blank(width)))
-        line, styles = blank(width)
-        for clip in p.clips(track):
-            for time in (clip.to_timeline(0), clip.to_timeline(clip.media.duration)):
-                if view[0] < time < view[1]:
-                    line[min(width - 1, self.column(time))] = "|"
-        for i in range(width):
-            if clipped[2 * i:2 * i + 2].any():
-                line[i], styles[i] = "!", "bold"
-        out.append(("爆音", line, styles))
-        line, styles = blank(width)
-        put(line, 0, wave.axis(*view, width))
-        return [*out, ("", line, styles)]
-
-    def action_next(self):
-        """跳到下一处爆音，到头后从第一处开始。"""
-        spots = clip_spots(levels.summary(self.app.project, self.app.track)[2])
-        if spots:
-            step = (self.app.view[1] - self.app.view[0]) / self.columns
-            self.app.move_cursor(next((t for t in spots if t > self.app.cursor_time + step / 2), spots[0]))
-
-
-class CanvasPage(Vertical):
-    """时间线页和电平页：焦点在哪个控件上，图的快捷键都有效（正在输入文字时除外）。"""
+class Page(Vertical):
+    """焦点在哪个控件上，这一页的快捷键都有效。"""
 
     BINDINGS = [
         Binding("plus,equals_sign", "zoom(0.5)"), Binding("minus", "zoom(2.0)"), Binding("n", "next"),
         *(Binding(str(i), f"switch({i})") for i in range(1, len(VIDEOS) + 1)),
-        Binding("delete,backspace", "unswitch"),
+        Binding("delete,backspace", "delete"),
     ]
 
     def action_zoom(self, factor):
-        self.app.zoom(factor)
+        if self.query(Canvas):
+            self.app.zoom(factor)
 
     def action_next(self):
-        self.query_one(Canvas).action_next()
+        for canvas in self.query(Canvas):
+            canvas.action_next()
 
     def action_switch(self, video):
-        if self.id == "page1":
-            self.app.switch(video)
+        if self.id == "page2":
+            self.app.attempt(self.app.switch, video)
 
-    def action_unswitch(self):
-        if self.id == "page1":
+    def action_delete(self):
+        if self.id == "page0":
+            self.app.action_remove()
+        elif self.id == "page2":
             self.app.action_unswitch()
 
 
-class FormPage(VerticalScroll):
-    """导出页：上下键换行，翻页键滚动。"""
-
-    BINDINGS = [Binding("up", "app.row(-1)"), Binding("down", "app.row(1)")]
-
-
-class Files(DataTable):
-    BINDINGS = [Binding("delete,backspace", "app.remove")]
-
-
-# ---- 对话框 ----
-
-
-class Confirm(ModalScreen):
-    BINDINGS = [("escape", "dismiss(False)"), ("left", "app.focus_previous"), ("right", "app.focus_next")]
-
-    def __init__(self, message, yes):
-        super().__init__()
-        self.message, self.yes = message, yes
-
-    def compose(self):
-        with Vertical(classes="dialog"):
-            yield Label(self.message, markup=False)
-            with Horizontal(classes="buttons"):
-                yield Button("取消", id="no")
-                yield Button(self.yes, id="yes")
-
-    def on_button_pressed(self, event):
-        event.stop()
-        self.dismiss(event.button.id == "yes")
-
-
-class Place(ModalScreen):
-    """新工程放在哪里：给出文件夹，空文字表示素材旁边，None 表示取消。"""
-
-    BINDINGS = [("escape", "dismiss(None)"), ("left", "app.focus_previous"), ("right", "app.focus_next")]
-
-    def __init__(self, footage=None):
-        super().__init__()
-        self.footage = footage
-
-    def compose(self):
-        with Vertical(classes="dialog"):
-            yield Label("工程和成片放在哪个文件夹？素材只会读取，不会改动。\n选好后会记住，以后可以在开始时的文件页更改。")
-            yield Field(settings.folder() or settings.suggested(self.footage), id="folder")
-            with Horizontal(classes="buttons gap"):
-                yield Button("放在这里", id="here")
-                yield Button("放在素材旁边", id="beside")
-                yield Button("取消", id="no")
-
-    def on_input_submitted(self, event):
-        event.stop()
-        self.choose()
-
-    def choose(self):
-        text = self.query_one("#folder").value.strip()
-        if text:
-            self.dismiss(str(Path(text).expanduser().absolute()))
-
-    def on_button_pressed(self, event):
-        event.stop()
-        if event.button.id == "here":
-            self.choose()
-        else:
-            self.dismiss("" if event.button.id == "beside" else None)
-
-
-KEYS = """\
-所有页面
-  F2 F3       上一页、下一页
-  F4          从光标处预览 30 秒（预览窗口里 a 换音轨，q 关闭）
-  F5 F6       开始对齐；导出（先到导出页，再按一次开始）
-  F7          检查对齐：左耳原声、右耳录音，开头、中间、结尾各听几秒
-              （文件页只听选中的文件；窗口里 q 关闭）
-  Tab ↑ ↓     移到下一项、换行；Shift+Tab 往回
-  ← → 回车    在一组选项里移动、选中；按钮和勾选也用回车
-  Esc         从输入框或选项回到表格、图；处理中则取消任务
-  Ctrl+Z      撤销上一步改动，可以连续撤销（只在这次打开期间有效）
-  L           日志（正在输入文字时先按 Esc）
-  Ctrl+Q      退出
-
-文件页
-  回车        路径框空着时打开浏览窗口，空格勾选，回车添加
-  ↑ ↓ 回车    选文件、改它的归属和位置
-  Delete      把选中的文件移出工程（不会删除文件）
-
-时间线页、电平页
-  ← →         移动光标，加 Shift 更快；Home End 到开头、结尾
-  + -         放大、缩小
-  N           下一个空档、下一处爆音
-  1～4        时间线页：从光标处起改用第几路视频
-  Delete      时间线页：取消光标处生效的切换
-
-导出页
-  PageUp、PageDown 滚动"""
-
-
-class LogView(ModalScreen):
-    BINDINGS = [("escape", "dismiss"), ("l", "dismiss")]
-
-    def __init__(self, messages, title="日志", end=True):
-        super().__init__()
-        self.messages, self.heading, self.end = messages, title, end
-
-    def compose(self):
-        with Vertical(classes="dialog tall"):
-            yield Label(f"{self.heading} · ↑↓ 滚动 · Esc 关闭")
-            with VerticalScroll():
-                yield Static(Content("\n".join(self.messages) or "还没有消息"))
-
-    def on_mount(self):
-        if self.end:
-            self.query_one(VerticalScroll).scroll_end(animate=False)
-
-
-class MediaTree(DirectoryTree):
-    BINDINGS = [Binding("space", "mark")]
-
-    def __init__(self, path, extensions):
-        super().__init__(path)
-        self.extensions = extensions
-        self.marked = []  # 勾选的文件，按勾选的先后
-
-    def action_mark(self):
-        """勾选文件并移到下一个；在文件夹上则是展开、收起。"""
-        node = self.cursor_node
-        if node is None or node.data.path.is_dir():
-            self.action_toggle_node()
-            return
-        path = node.data.path
-        self.marked.remove(path) if path in self.marked else self.marked.append(path)
-        node.refresh()
-        self.action_cursor_down()
-
-    def render_label(self, node, base_style, style):
-        label = super().render_label(node, base_style, style)
-        return Text.assemble("[x] ", label) if node.data and node.data.path in self.marked else label
-
-    def filter_paths(self, paths):
-        return [p for p in paths if not p.name.startswith(".")
-                and (p.is_dir() or p.suffix.lower() in self.extensions)]
-
-
-class Picker(ModalScreen):
-    BINDINGS = [("escape", "dismiss(None)"), ("backspace", "up")]
-
-    def __init__(self, folder, extensions):
-        super().__init__()
-        self.folder, self.extensions = folder, extensions
-
-    def compose(self):
-        with Vertical(classes="dialog tall"):
-            several = " · 空格勾选多个" if self.extensions is MEDIA else ""
-            yield Label(f"回车选择{several} · 退格键到上级文件夹 · Esc 关闭")
-            yield MediaTree(self.folder, self.extensions)
-
-    def action_up(self):
-        tree = self.query_one(MediaTree)
-        tree.path = Path(tree.path).parent
-
-    def on_directory_tree_file_selected(self, event):
-        event.stop()
-        self.dismiss(self.query_one(MediaTree).marked or [event.path])
-
-
-# ---- 主程序 ----
-
-
-def signed_time(seconds):
-    return ("-" if round(seconds, 3) < 0 else "") + format_time(abs(seconds))
-
-
-def number(text, example="dB 数，如 -3"):
-    try:
-        value = float(text or 0)
-    except ValueError:
-        value = math.nan
-    if not math.isfinite(value):
-        raise BootlegError(f"无效数值 {text!r}，请填 {example}")
-    return value
-
-
 class BootlegApp(App):
-    TITLE = "bootleg"
+    TITLE = "handy_bootleg"
     ENABLE_COMMAND_PALETTE = False
-    HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (100, "-wide")]
     BINDINGS = [
+        Binding("tab", "tab(1)", priority=True),
+        Binding("shift+tab", "tab(-1)", priority=True),
         Binding("f1", "help", priority=True),
         Binding("f2", "step(-1)", priority=True),
         Binding("f3", "step(1)", priority=True),
@@ -551,7 +201,11 @@ class BootlegApp(App):
         Binding("f6", "export", priority=True),
         Binding("f7", "check", priority=True),
         Binding("ctrl+z", "undo", priority=True),
+        Binding("question_mark", "help"),
+        Binding("space", "listen"),
         Binding("l", "log"),
+        Binding("a", "auto"),
+        Binding("t", "appearance(1)"),
         Binding("up", "row(-1)"),
         Binding("down", "row(1)"),
         Binding("left", "focus_previous"),
@@ -562,309 +216,129 @@ class BootlegApp(App):
     ]
     CSS = """
     * { scrollbar-size-vertical: 1; }
-    #top, #tabs, .row, #bottom, #statusbar { height: 1; }
-    #title { width: 10; text-style: bold; padding: 0 1; }
-    #where { width: 1fr; content-align: right middle; text-style: dim; padding: 0 1; }
-    #pages { height: 1fr; border: round ansi_default; padding: 0 1; }
+    Screen { layers: base edit; background: $canvas; color: $text; padding: 1 2 0 2; }
+    #top, Underline { height: 1; }
+    #title { width: auto; background: $lavender; color: $ink; text-style: bold; padding: 0 1; margin-right: 1; }
+    #where { width: 1fr; text-align: right; color: $muted; text-wrap: nowrap; text-overflow: ellipsis; }
+    #pages { height: 1fr; }
     #page0, #page1, #page2, #page3 { height: 100%; }
-    .row Label, .row Static { width: auto; margin-right: 1; }
-    .gap { margin-top: 1; }
-    .row Static.wide { width: 1fr; }
-    Field { border: none; height: 1; padding: 0; width: 1fr; text-style: underline; }
-    Field:focus { border: none; text-style: bold underline; }
-    Field.short { width: 8; margin-right: 1; }
-    Field.time { width: 15; margin-right: 1; }
-    Field > .input--cursor { color: ansi_default !important; background: ansi_default !important; text-style: reverse; }
-    Field > .input--placeholder { text-style: dim; }
-    Field > .input--selection { text-style: reverse; }
-    Check, Radio, Check:focus, Radio:focus { border: none; padding: 0; height: 1; }
-    Check { width: auto; margin-right: 2; }
-    Check:focus > .toggle--label { text-style: reverse; }
-    RadioSet, RadioSet:focus { layout: horizontal; border: none; padding: 0; height: 1; width: auto; margin-right: 1; }
-    Radio { width: auto; margin-right: 1; }
-    RadioSet:focus > .-selected > .toggle--label { text-style: reverse; }
+    #status, #keys { height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
+    Rows { height: auto; text-wrap: nowrap; text-overflow: ellipsis; }
+    VerticalScroll { height: 1fr; }
+    Segment { height: 1; margin-bottom: 1; }
+    Canvas { text-wrap: nowrap; }
+    Timeline { height: auto; }
+    Waves { height: 1fr; min-height: 5; margin-bottom: 1; }
+    #scene { height: 2; margin-top: 1; text-wrap: nowrap; text-overflow: ellipsis; }
+    .foot { height: 1; margin: 1 0; }
+    .foot Static { width: 1fr; text-wrap: nowrap; text-overflow: ellipsis; color: $secondary; }
+    Field, Field:focus { border: none; height: 1; padding: 0; background: $surface; color: $text; background-tint: $canvas 0%; }
+    Field > .input--placeholder { color: $muted; }
+    #edit { layer: edit; position: absolute; display: none; }
     Button, Button:hover, Button.-active {
-        border: none !important; height: 1; min-width: 0; width: auto; padding: 0; margin-right: 1;
-        text-style: none;
+        border: none !important; height: 1; min-width: 0; width: auto; padding: 0 1; margin-right: 2;
+        color: $lavender; background: $sel; text-style: none; tint: $canvas 0%; background-tint: $canvas 0%;
     }
-    Button:focus, Button.-on, Button.-on:hover { text-style: bold reverse; }
-    Button.-on:focus { text-style: bold reverse underline; }
-    Button.-locked { text-style: dim; }
-    DataTable { height: 1fr; min-height: 4; background: ansi_default !important; }
-    #findings { min-height: 1; height: auto; max-height: 6; }
-    #pictures { max-width: 32; }
-    DataTable > .datatable--header, DataTable > .datatable--header-hover {
-        color: ansi_default; background: ansi_default; text-style: dim;
-    }
-    DataTable > .datatable--odd-row, DataTable > .datatable--even-row, DataTable > .datatable--hover {
-        color: ansi_default !important; background: ansi_default !important;
-    }
-    DataTable:focus { background-tint: ansi_default 0%; }
-    DataTable:focus > .datatable--header { background-tint: ansi_default 0%; }
-    DataTable > .datatable--cursor, DataTable:focus > .datatable--cursor {
-        color: ansi_default !important; background: ansi_default !important; text-style: reverse;
-    }
-    Canvas { height: 1fr; min-height: 6; text-wrap: nowrap; }
-    #options { width: 6fr; height: auto; }
-    #summary { width: 5fr; height: auto; border-left: solid ansi_default; padding-left: 1; }
-    #columns { height: auto; }
-    .-narrow #columns { layout: vertical; }
-    .-narrow #options { width: 100%; }
-    .-narrow #summary { width: 100%; border-left: none; padding: 0; margin-top: 1; }
-    #options .row > Label { width: 9; margin: 0; }
-    #status { width: 1fr; padding: 0 1; text-wrap: nowrap; text-overflow: ellipsis; }
-    .hint { width: auto; text-style: dim; padding: 0 1; }
-    #videosection, #soundsection, #details { height: auto; }
-    #presethint { padding: 0 0 0 9; }
-    #keys { width: 1fr; content-align: right middle; }
-    ModalScreen { align: center middle; }
-    .dialog { width: 70; max-width: 95%; height: auto; border: heavy ansi_default; padding: 1 2; }
+    Button:focus { color: $ink; background: $orchid; text-style: bold; }
+    Bar, Bar:hover, Bar.-active { color: $secondary; background: $canvas; margin-right: 0; }
+    Bar.-on, Bar.-on:hover { color: $lavender; text-style: bold; }
+    Bar.-locked { color: $muted; }
+    ModalScreen { align: center middle; background: $canvas 60%; padding: 0; }
+    .dialog { width: 70; max-width: 95%; height: auto; max-height: 95%; background: $canvas; border: round $line; padding: 1 2; }
+    .small { width: 46; }
     .dialog Label { width: 100%; margin-bottom: 1; }
-    .dialog .buttons { height: 1; }
-    #attaches { height: 1; }
-    .row .many, .row RadioSet.many:focus { layout: grid; grid-size: 5; grid-columns: 11; grid-rows: 1; height: auto; width: 1fr; }
-    .-wide #audio.many, .-wide #audio.many:focus, .-wide #attaches.many { grid-size: 4; }
-    #attaches.many { height: auto; }
-    .row.-double { height: auto; }
-    .tall { height: 80%; }
-    .tall VerticalScroll, MediaTree { height: 1fr; }
-    MediaTree > .tree--cursor, MediaTree:focus > .tree--cursor {
-        color: ansi_default !important; background: ansi_default !important; text-style: reverse;
-    }
-    MediaTree > .tree--guides, MediaTree > .directory-tree--extension, MediaTree > .directory-tree--hidden {
-        color: ansi_default !important; text-style: dim;
-    }
+    .dialog Rows { max-height: 14; }
+    Report Label { padding-left: 2; }
+    Report .keys { padding-left: 2; }
+    .dialog .keys { margin-top: 1; }
+    .buttons { height: 1; }
+    .gap { margin-top: 1; }
+    .tall { height: 85%; }
+    MediaTree, MediaTree:focus { height: 1fr; background: $canvas; background-tint: $canvas 0%; margin-top: 1; }
+    MediaTree > .tree--cursor, MediaTree:focus > .tree--cursor { color: $orchid; background: $sel; text-style: none; }
+    MediaTree > .tree--guides, MediaTree > .directory-tree--extension { color: $muted; }
+    MediaTree > .directory-tree--folder { color: $lavender; }
     """
 
     def __init__(self):
         super().__init__()
-        self.register_theme(PLAIN)
-        self.theme = "plain"
+        for theme in THEMES:
+            self.register_theme(theme)
+        self.theme = "dark"
         self.project = Project(None, [], [], [])
         self.ready = False  # 全部文件已定位且测量完，后三页可用
+        self.problem = ""  # 没有 ready 的原因
         self.page = FILES
         self.clip = None  # 文件页选中的文件
         self.track = "mic1"  # 电平页选中的音轨
-        self.gap = 1  # 时间线页选中的空档；没有视频时是第几张画面
-        self.checked = False  # 文件页是否有检查结果可看
-        self.found = []
         self.view = (0.0, 1.0)
         self.cursor_time = 0.0
-        self.shown = {}  # 各输入框里程序填入或已生效的文字
-        self.default_output = None
-        self.details = False  # 导出页的细项是否展开
-        self.compression = {}  # 降编码最近一次的选择，选回“原样”再打开时还在
+        self.output = None  # 用户自己填的导出路径
+        self.compression = {"video": vars(Video("h264")), "sound": vars(Sound())}  # 重编码最近一次的参数
+        self.containers = {"encode": "mp4"}  # 各导出方式最近用的容器
+        self.editing = None  # 正在编辑的 (列表, 原来的文字, 生效时调用的函数)
         self.messages = []
         self.history = []  # 每次保存的工程内容，最后一个是现在的
+        self.stepping = self.stepped = None  # 正在、上次用 ←→ 调整的是哪一行；连续调整合成一步撤销
         self.cancel = threading.Event()
-        self.busy = self.quitting = False
+        self.busy = self.quitting = self.reporting = False
         self.player = self.preview_folder = None
         self.outputs = []
 
     def compose(self):
         with Horizontal(id="top"):
-            yield Static("bootleg", id="title")
-            yield Static(id="where")
-        with Horizontal(id="tabs"):
+            yield Static("handy_bootleg", id="title")
             for i, name in enumerate(PAGES):
-                yield Bar(f" {i + 1} {name} ", id=f"tab{i}")
+                yield Bar(name, id=f"tab{i}")
+            yield Static(id="where")
+        yield Underline()
         with ContentSwitcher(id="pages", initial="page0"):
-            with Vertical(id="page0"):
-                with Horizontal(classes="row"):
-                    yield Field(placeholder="把视频和录音拖进来，或输入路径；直接回车可浏览", id="path")
-                    yield Button("[浏览]", id="browse")
-                yield Files(id="files", cursor_type="row", classes="gap")
-                with Horizontal(classes="row"):
-                    yield Static(id="chosen")
-                with Horizontal(classes="row", id="detail"):
-                    with Choice(id="mic"):
-                        for track in MICS:
-                            yield Radio(TRACK_NAMES[track])
-                    yield Label("位置")
-                    yield Field(id="position", classes="time")
-                    yield Button("[移除]", id="remove")
-                with Horizontal(classes="row gap", id="findingsrow"):
-                    yield Label("检查结果", id="findingstitle")
-                    yield Static("↑↓ 选择 · 回车 处理", classes="hint")
-                yield DataTable(id="findings", cursor_type="row", show_header=False)
-                with Horizontal(classes="row gap"):
-                    yield Button("[开始对齐 F5]", id="align")
-                    yield Button("[检查对齐 F7]", id="check")
-            with CanvasPage(id="page1"):
-                yield Timeline(id="timeline")
-                with Horizontal(classes="row", id="scenerow"):
-                    yield Label("从光标起用")
-                    with Choice(id="lane"):
-                        for i in range(1, len(VIDEOS) + 1):
-                            yield Radio(f"视频{i}")
-                    yield Button("[取消切换]", id="unswitch")
-                    yield Static(id="scene")
-                with Horizontal(classes="row"):
-                    yield Static(id="gapname")
-                    with Choice(id="picture"):
-                        yield Radio("黑场")
-                        yield Radio("图片")
-                    yield Field(placeholder="拖入图片，或输入路径后回车", id="image")
-                    yield Button("[浏览]", id="pick")
-                with Horizontal(classes="row", id="cutrow"):
-                    yield Button("[从光标处换一张]", id="split")
-                    yield Button("[删除这一段]", id="merge")
-                yield Static(id="timelinehint", classes="hint")
-            with CanvasPage(id="page2"):
-                with Horizontal(classes="row"):
-                    with Choice(id="track"):
-                        for track in TRACKS:
-                            yield Radio(TRACK_NAMES[track])
+            with Page(id="page0"):
+                with VerticalScroll(can_focus=False):
+                    yield Listing(id="files")
+                with Horizontal(classes="foot", id="alignrow"):
+                    yield Button("对齐", id="align")
+                    yield Static(id="problem")
+            with Page(id="page1"):
+                yield Segment(id="track")
                 yield Waves(id="waves")
-                with Horizontal(classes="row"):
-                    yield Label("增益")
-                    yield Field(id="gain", classes="short")
-                    yield Button("[自动]", id="autogain")
-                    yield Label("左")
-                    yield Field(id="left", classes="short")
-                    yield Label("右")
-                    yield Field(id="right", classes="short")
-                    yield Button("[自动]", id="autobalance")
-                    yield Check("修复爆音", id="declip")
-                yield Static(id="levelinfo", classes="hint")
-                yield Static("←→ 移动 · + - 缩放 · N 下一处爆音 · F4 预览", classes="hint")
-            with FormPage(id="page3", can_focus=False):
-                with Horizontal(id="columns"):
-                    with Vertical(id="options"):
-                        with Horizontal(classes="row", id="presetrow"):
-                            yield Label("预设")
-                            with Choice(id="preset"):
-                                for name in PRESETS:
-                                    yield Radio(name)
-                        yield Static(id="presethint", classes="hint")
-                        with Horizontal(classes="row", id="audiorow"):
-                            yield Label("声音")
-                            with Choice(id="audio"):
-                                for sound in SOUNDS:
-                                    yield Radio(TRACK_NAMES.get(sound, "混音"))
-                        for track in TRACKS:
-                            with Horizontal(classes="row", id=f"mixrow-{track}"):
-                                yield Label("  " + TRACK_NAMES[track])
-                                yield Field(value="" if track in ORIGINALS else "0",
-                                            placeholder="不加入", id=f"mix-{track}", classes="short")
-                                yield Label("dB")
-                        for id, label, hint in (("start", "开始", "开头，如 3:10"),
-                                                ("end", "结束", "结尾，如 1:45:00")):
-                            with Horizontal(classes="row"):
-                                yield Label(label)
-                                yield Field(placeholder=hint, id=id)
-                        yield Button("[更多设置]", id="more")
-                        with Vertical(id="details"):
-                            with Horizontal(classes="row"):
-                                yield Label("导出")
-                                with Choice(id="kind"):
-                                    yield Radio("只要声音")
-                                    yield Radio("视频", value=True)
-                            with Horizontal(classes="row", id="picturerow"):
-                                yield Label("画面")
-                                yield Static(id="pictures")
-                                yield Button("[去设置]", id="visual")
-                            with Horizontal(classes="row", id="attachrow"):
-                                yield Label("附带")
-                                with Horizontal(id="attaches"):
-                                    for track in TRACKS:
-                                        yield Check(TRACK_NAMES[track], id=f"attach-{track}")
-                            with Horizontal(classes="row", id="fillrow"):
-                                yield Label("录音中断")
-                                with Choice(id="fill"):
-                                    yield Radio("静音", value=True)
-                                    yield Radio("用原声补")
-                            with Horizontal(classes="row", id="sizerow"):
-                                yield Label("尺寸")
-                                with Choice(id="size"):
-                                    for _ in range(3):
-                                        yield Radio("")
-                            yield Static(id="sizehint", classes="hint")
-                            with Vertical(id="videosection"):
-                                with Horizontal(classes="row"):
-                                    yield Label("视频编码")
-                                    with Choice(id="vcodec"):
-                                        for name in ("原样", "H.265", "H.264"):
-                                            yield Radio(name)
-                                with Horizontal(classes="row", id="vraterow"):
-                                    yield Label("  码率")
-                                    with Choice(id="vrate"):
-                                        for name in ("高", "中", "低", "自填"):
-                                            yield Radio(name)
-                                    yield Field(id="mbps", classes="short")
-                                    yield Label("Mbps")
-                                with Horizontal(classes="row", id="vheightrow"):
-                                    yield Label("  分辨率")
-                                    with Choice(id="vheight"):
-                                        for name in ("原样", "4K", "1080p", "720p"):
-                                            yield Radio(name)
-                                with Horizontal(classes="row", id="vspeedrow"):
-                                    yield Label("编码速度")
-                                    with Choice(id="vspeed"):
-                                        yield Radio("优先")
-                                        yield Radio("标准")
-                            with Vertical(id="soundsection"):
-                                with Horizontal(classes="row"):
-                                    yield Label("音频编码")
-                                    with Choice(id="acodec"):
-                                        for name in ("无损", "AAC", "PCM"):
-                                            yield Radio(name)
-                                    yield Label(id="pcmrate")
-                                with Horizontal(classes="row", id="akbpsrow"):
-                                    yield Label("  码率")
-                                    with Choice(id="akbps"):
-                                        for kbps in KBPS:
-                                            yield Radio(str(kbps))
-                                    yield Label("kbps")
-                                with Horizontal(classes="row", id="adepthrow"):
-                                    yield Label("  位深")
-                                    with Choice(id="adepth"):
-                                        for depth in DEPTHS:
-                                            yield Radio(f"{depth} bit{' float' if depth == 32 else ''}")
-                                with Horizontal(classes="row", id="araterow"):
-                                    yield Label("  采样率")
-                                    with Choice(id="arate"):
-                                        for _ in range(4):
-                                            yield Radio("")
-                            with Horizontal(classes="row", id="formatrow"):
-                                yield Label("格式")
-                                with Choice(id="format"):
-                                    for name in FORMATS:
-                                        yield Radio(name, value=name == "mkv")
-                        with Horizontal(classes="row"):
-                            yield Label("保存到")
-                            yield Field(id="output")
-                    yield Static(id="summary")
-                with Horizontal(classes="row gap"):
-                    yield Button("[确认导出 F6]", id="export")
-                    yield Button("[在访达里显示成片]", id="reveal")
-        with Horizontal(id="statusbar"):
-            yield Status(id="status")
-            yield Static("F1 按键 · L 日志", classes="hint")
-        with Horizontal(id="bottom"):
-            yield Bar("[上一步 F2]", id="previous")
-            yield Bar("[下一步 F3]", id="next")
-            yield Bar("[预览 F4]", id="preview")
-            yield Static("Ctrl+Z 撤销 · Esc 取消 · Ctrl+Q 退出", id="keys", classes="hint")
+                yield Rows(id="level")
+            with Page(id="page2"):
+                yield Timeline(id="timeline")
+                yield Static(id="scene")
+            with Page(id="page3"):
+                yield Segment(id="method")
+                with VerticalScroll(can_focus=False):
+                    yield Rows(id="options")
+                with Horizontal(classes="foot"):
+                    yield Button("导出", id="export")
+                    yield Button("在访达中显示", id="reveal")
+                    yield Static(id="estimate")
+        yield Status(id="status")
+        yield Static(id="keys")
+        yield Field(id="edit")
 
     def on_mount(self):
-        self.query_one("#files").add_columns("文件", "归属", "时长", "格式", "匹配", "位置")
-        self.query_one("#findings").add_columns("", "")
+        self.show_appearance()
         self.query_one("#reveal").display = False
         self.refresh_all()
-        self.query_one("#findings" if settings.recent() else "#path").focus()
+        rows = self.query_one("#files")
+        rows.at = next((i for i, row in enumerate(rows.items) if row.id.endswith(".toml")), rows.at)
+        self.home()
+        self.watch(self.screen, "focused", lambda: self.show_keys())
 
     def on_unmount(self):
         self.stop_player()
         if self.preview_folder:
             self.preview_folder.cleanup()
 
-    # ---- 换页 ----
+    # ---- 换页与焦点 ----
 
     def go(self, page):
-        self.commit_focused()
+        self.end_edit()
+        self.stepped = None
         if page != FILES and not self.ready:
-            self.write("正在处理，请稍等" if self.busy else "请先在文件页添加素材并对齐（F5）")
+            self.write("正在处理" if self.busy else "未对齐" if self.project.files else "未添加素材")
             return
         self.page = page
         self.query_one("#pages").current = f"page{page}"
@@ -873,28 +347,122 @@ class BootlegApp(App):
 
     def home(self):
         """焦点回到这一页的主要部分。"""
-        self.query_one(("#files", "#timeline", "#waves", "#preset" if self.query_one("#presetrow").display else "#start")[self.page]).focus()
+        todo = self.project.files and not self.ready and not self.problem
+        self.query_one(("#align" if todo else "#files", "#level", "#timeline", "#method")[self.page]).focus()
 
-    def action_row(self, step):
-        """焦点移到上一行或下一行的第一个控件。"""
-        if self.focused is None:
-            self.home()
-            return
-        here = self.focused.region.y
-        rows = [w for w in self.screen.focus_chain if (w.region.y - here) * step > 0]
-        if rows:
-            nearest = min(abs(w.region.y - here) for w in rows)
-            next(w for w in rows if abs(w.region.y - here) == nearest).focus()
+    def action_tab(self, step):
+        if len(self.screen_stack) > 1:
+            self.screen.focus_next() if step > 0 else self.screen.focus_previous()
+        else:
+            self.action_step(step)
 
     def action_step(self, step):
         if len(self.screen_stack) == 1 and 0 <= self.page + step < len(PAGES):
+            self.query_one(Status).say("")
             self.go(self.page + step)
 
-    # ---- 显示 ----
+    def action_row(self, step):
+        """列表到头后，焦点移到上面或下面的控件；正在编辑时先生效。"""
+        if self.editing:
+            rows = self.editing[0]
+            if self.commit():
+                rows.action_step(step)
+            return
+        chain = self.screen.focus_chain
+        if self.focused in chain and 0 <= (at := chain.index(self.focused) + step) < len(chain):
+            chain[at].focus()
+            if isinstance(chain[at], Rows):
+                chain[at].action_edge(0 if step > 0 else -1)
 
-    def quiet(self):
-        """程序填写控件时，不触发“用户改了设置”的处理。"""
-        return self.prevent(RadioSet.Changed, Checkbox.Changed, DataTable.RowHighlighted)
+    # ---- 编辑 ----
+
+    def attempt(self, action, *args):
+        try:
+            action(*args)
+        except BootlegError as e:
+            self.write(str(e), "coral")
+
+    def choice(self, id, label, options, now, apply, note="", check=None, note_tone="muted"):
+        """从几项里选一项的参数行；options 为 [(值, 名称)]。"""
+        values, names = zip(*options)
+        at = values.index(now)
+
+        def change(step):
+            if 0 <= at + step < len(values):
+                apply(values[at + step])
+
+        def enter():
+            if len(values) == 2:
+                apply(values[1 - at])
+            else:
+                self.choose(label.strip(), [(v, n, "") for v, n in options], [now], lambda chosen: apply(chosen[0]))
+
+        usable = len(values) > 1
+        return Row(id, label, names[at], note, note_tone=note_tone, check=check, change=change if usable else None, enter=enter if usable else None,
+                   ends=(at > 0, at < len(values) - 1))
+
+    def choose(self, title, options, chosen, apply, several=False):
+        self.push_screen(Menu(title, options, chosen, several),
+                         lambda result: None if result is None else self.attempt(apply, result))
+
+    def edit(self, id, text, apply):
+        """在列表 id 当前行的内容处放一个输入框；apply 收到改后的文字。"""
+        rows = self.query_one(f"#{id}")
+        rows.reveal()
+        self.editing = (rows, text, apply)
+        field = self.query_one("#edit")
+        field.value, field.cursor_position = text, len(text)
+        self.call_after_refresh(self.place_field)
+
+    def place_field(self):
+        if not self.editing:
+            return
+        rows, field = self.editing[0], self.query_one("#edit")
+        line = max((y for y, (i, _) in enumerate(rows.lines()) if i == rows.at), default=0)
+        x = rows.region.x + INDENT + LABEL
+        base = self.screen.content_region.offset
+        field.styles.offset = (x - base.x, rows.region.y + line - base.y)
+        field.styles.width = rows.region.right - x
+        field.display = True
+        field.focus()
+
+    def commit(self):
+        """让输入框里的文字生效；内容无效时留在输入框里，返回 False。"""
+        rows, before, apply = self.editing
+        text = self.query_one("#edit").value.strip()
+        self.editing = None
+        try:
+            if text != before:
+                apply(text)
+        except BootlegError as e:
+            self.write(str(e), "coral")
+            self.editing = (rows, before, apply)
+            return False
+        self.close_field(rows)
+        return True
+
+    def end_edit(self, discard=False):
+        """离开输入框：有效的生效，无效的丢掉。"""
+        if self.editing and (discard or not self.commit()):
+            rows, self.editing = self.editing[0], None
+            self.close_field(rows)
+
+    def close_field(self, rows):
+        field = self.query_one("#edit")
+        if field.has_focus and len(self.screen_stack) == 1:
+            rows.focus()
+        field.display = False
+        self.refresh_all()
+
+    def on_input_submitted(self, event):
+        if self.editing:
+            self.commit()
+
+    def on_input_blurred(self, event):
+        if event.input.display:
+            self.end_edit()
+
+    # ---- 显示 ----
 
     def refresh_all(self):
         p = self.project
@@ -902,489 +470,171 @@ class BootlegApp(App):
             tab = self.query_one(f"#tab{i}")
             tab.set_class(i == self.page, "-on")
             tab.set_class(i != FILES and not self.ready, "-locked")
-        where = p.path.name if p.path else ""
-        self.query_one("#where").update(
-            Content(f"{where} · {format_time(p.end)[:-4]}" if self.ready else where))
-        self.query_one("#check").display = self.ready and bool(p.mics) and any(t in ORIGINALS for t in p.tracks)
+        self.call_after_refresh(self.underline)
+        self.query_one("#where").update(Content(" · ".join(
+            ([p.path.stem] if p.path else []) + ([brief(p.end)] if self.ready else []))))
         self.show_files()
-        self.show_findings()
         if self.ready:
-            self.show_gap()
             self.show_level()
+            self.show_scene()
             self.show_export()
+        self.show_keys()
 
-    def fill(self, id, text):
-        self.shown[id] = text
-        field = self.query_one(f"#{id}")
-        if field.value != text:
-            field.value = text
-            field.cursor_position = len(text)
+    def underline(self):
+        self.query_one(Underline).move(self.query_one(f"#tab{self.page}").content_region.shrink((0, 1, 0, 1)))
 
-    def press(self, id, index):
-        """选中一项，同时取消其余的；index 为 None 时都不选。
+    def on_resize(self):
+        self.call_after_refresh(self.underline)
 
-        不能只设 value 等单选组自己取消旧的：在“选项已改变”的处理过程中改回去时，
-        Textual 不会通知单选组，两项就会都亮着，之后也点不动。
-        """
-        group = self.query_one(f"#{id}")
-        chosen = None if index is None else group.query(Radio)[index]
-        if group.pressed_button is chosen:
-            return
-        with self.prevent(Radio.Changed):
-            for radio in group.query(Radio):
-                radio.value = radio is chosen
-        group._pressed_button = chosen
-        if chosen is None:
-            return
-        group._selected = index  # 键盘的高亮跟着走
-        group.post_message(RadioSet.Changed(group, chosen))
+    def show_keys(self):
+        """底部一行：现在能用的几个键。"""
+        focus, more = self.focused, ("?", "按键")
+        if self.editing:
+            pairs = [("回车", "确定"), ("esc", "取消")]
+        elif self.page == FILES and not self.project.files:
+            pairs = [("↑↓", "选择"), ("回车", "打开"), ("a", "添加文件"), ("ctrl+q", "退出"), more]
+        elif self.page == FILES:
+            pairs = [("↑↓", "选择"), ("回车", "对齐" if focus and focus.id == "align" else "编辑"), ("a", "添加"),
+                     *[("空格", "试听"), ("tab", "换页")] * self.ready, more]
+        elif self.page == TIMELINE:
+            pairs = [("←→", "移动"), ("+-", "缩放"), ("n", "下一空档" if self.project.videos else "下一画面"),
+                     ("回车", "编辑"), ("空格", "预览"), ("tab", "换页"), more]
+        elif isinstance(focus, Waves):
+            pairs = [("←→", "移动"), ("+-", "缩放"), ("n", "下一处削波"), ("空格", "试听"), ("tab", "换页"), more]
+        elif isinstance(focus, Button):
+            pairs = [("↑", "选择"), ("回车", str(focus.label)), ("空格", "预览"), ("tab", "换页"), more]
+        elif self.page == LEVELS:
+            pairs = [("↑↓", "选择"), ("←→", "调整"), ("a", "自动"), ("空格", "试听"), ("tab", "换页"), more]
+        else:
+            pairs = [("↑↓", "选择"), ("←→", "更改"), ("回车", "编辑"), ("空格", "预览"), ("tab", "换页"), more]
+        if self.busy:
+            pairs = [("esc", "取消任务"), more]
+        self.query_one("#keys").update(keys(*pairs))
+
+    def selected(self, rows):
+        """列表里选中的行变了。"""
+        self.stepped = None
+        if rows.id == "files" and rows.current:
+            self.clip = next((c for c in self.project.files if str(c.file) == rows.current.id), None)
+
+    def show_appearance(self):
+        name = settings.appearance()
+        self.theme = name if name != "auto" else "dark" if desktop.dark() else "light"
+
+    def set_appearance(self, name):
+        settings.set_appearance(name)
+        self.show_appearance()
+        self.show_files()
+
+    def action_appearance(self, step):
+        names = [*APPEARANCES]
+        self.set_appearance(names[(names.index(settings.appearance()) + step) % len(names)])
+        self.write(f"外观  {APPEARANCES[settings.appearance()]}")
+
+    # ---- 文件 ----
 
     def show_files(self):
-        table, p = self.query_one("#files"), self.project
-        clips = p.files
-        if self.clip not in clips:
-            self.clip = clips[0] if clips else None
-        with self.quiet():
-            table.clear()
+        p, rows = self.project, self.query_one("#files")
+        self.query_one("#alignrow").display = bool(p.files) and not self.ready
+        self.query_one("#problem").update(Content.assemble(
+            (self.problem, "$coral") if self.problem else f"{sum(c.position is None for c in p.files)} 个文件未对齐"))
+        if not p.files:
+            rows.show(self.start_rows())
+            return
+        if self.clip not in p.files:
+            self.clip = None
+        items = []
+        order = lambda c: math.inf if c.position is None else c.position
+        for i, name in enumerate((*VIDEOS, *MICS)):
+            clips = sorted(getattr(p, name), key=order)
+            if clips:
+                lane, video = i % 4 + 1, name in VIDEOS
+                items.append(Row(label=("视频" if video else "录音") if p.path is None else
+                                 f"{'视频' if video else '机位'} {lane}", tone="lavender" if video else "glacier"))
             for clip in clips:
-                media, stream = clip.media, clip.media.video or clip.media.audio[0]
-                lane = f"{self.lane(clip) + 1} {'自动' if clip.auto_mic else '手动'}"
-                if media.video:
-                    detail = f"{stream['codec_name']} {stream['width']}x{stream['height']}"
-                    owner = f"视频{lane}" if len(p.lanes) > 1 else "视频"
-                else:
-                    detail = f"{stream['codec_name']} {int(stream['sample_rate']) / 1000:g}k"
-                    owner = f"机位{lane}" if p.path or not clip.auto_mic else "录音"
-                placed = clip.position is not None
-                name = clip.file.name
-                table.add_row(*(Text(x) for x in (
-                    name if cell_len(name) <= 24 else set_cell_size(name, 23) + "…", owner,
-                    format_time(media.duration)[:-4], detail,
-                    clip.match or ("" if placed else "对不上" if p.path else "未对齐"),
-                    signed_time(clip.position) if placed else "请填写" if p.path else "")))
-            if self.clip:
-                table.move_cursor(row=next(i for i, c in enumerate(clips) if c is self.clip))
-        self.show_clip()
+                lost = p.path and clip.position is None and not self.busy
+                items.append(Row(str(clip.file), clip.file.name, "未匹配" if lost else brief(clip.media.duration),
+                                 self.clip_detail(clip), "coral" if lost else "", enter=partial(self.file_menu, clip),
+                                 state="coral" if lost else "pending" if clip.position is None else
+                                 "amber" if clip.match == project.NAMED else "mint"))
+        rows.show(items)
+        if self.clip:
+            rows.at = next(i for i, row in enumerate(items) if row.id == str(self.clip.file))
+        self.selected(rows)
+
+    def start_rows(self):
+        """还没有素材时：添加、最近的工程、几项设置。"""
+        items = [Row("add", "添加文件", enter=self.action_add)]
+        if recent := settings.recent():
+            items.append(Row(label="最近工程"))
+            items += [Row(str(path), path.stem, f"{datetime.fromtimestamp(path.stat().st_mtime):%m-%d %H:%M}",
+                          short(path.parent), enter=partial(self.open_project, path)) for path in recent]
+        items.append(Row(label="设置"))
+        folder = settings.folder()
+        items.append(Row("folder", "工程目录", "未设定" if folder is None else short(folder) if folder else "素材所在目录",
+                         enter=self.choose_place))
+        items.append(self.choice("appearance", "外观", [*APPEARANCES.items()], settings.appearance(), self.set_appearance))
+        if left := temp.leftovers():
+            items.append(Row("leftovers", "残留临时文件", render.show_size(temp.size(left)), "上次中断的任务，回车删除", "amber",
+                             enter=self.clean))
+        return items
+
+    def clean(self):
+        temp.clean(temp.leftovers())
+        self.show_files()
+        self.write("残留临时文件已删除", "mint")
+
+    def clip_detail(self, clip):
+        parts = [] if clip.position is None else [f"起始 {brief(clip.position, 3)}"]
+        if clip.media.video:
+            parts += video_format(clip)
+        else:
+            parts += sound_format(clip.media.audio[0])
+        if clip.position is not None and clip.match:
+            parts.append(f"匹配 {clip.match.split()[-1]}" if "/" in clip.match else clip.match)
+        if clip.drift:
+            parts.append(f"漂移 {clip.drift * 1e6:+.1f} ppm")
+        return " · ".join(parts + ["反相"] * clip.inverted)
 
     def lane(self, clip):
         """文件在第几路视频或第几个机位，从 0 开始。"""
         names = VIDEOS if clip.media.video else MICS
         return next(i for i, name in enumerate(names) if any(c is clip for c in getattr(self.project, name)))
 
-    def show_findings(self):
-        table = self.query_one("#findings")
-        start = not self.project.files  # 还没有素材时，这里列出最近的工程
-        self.found = findings.start() if start else findings.collect(self.project) if self.checked else []
-        self.query_one("#findingstitle").update("继续上次的" if start else "检查结果")
-        self.query_one("#findingsrow").display = table.display = bool(self.found)
-        row = table.cursor_row
-        table.clear()
-        for f in self.found:
-            # 太长就截断文字，让右边的处理方式总能看到
-            text, room = f"{f.mark} {f.text}", max(30, self.size.width - 26)
-            table.add_row(Text(text if cell_len(text) <= room else set_cell_size(text, room - 1) + "…"),
-                          Text(f"回车：{f.hint}" if f.hint else ""))
-        if self.found:
-            table.move_cursor(row=min(row, len(self.found) - 1))
+    def file_menu(self, clip):
+        name = "视频" if clip.media.video else "机位"
+        options = [(i, f"{name} {i + 1}", "") for i in range(4)] if name == "机位" or len(self.project.videos) > 1 else []
+        if self.project.path:
+            options.append(("position", "起始位置", "" if clip.position is None else brief(clip.position, 3)))
+        options.append(("remove", "移出工程", ""))
 
-    def handle(self, action):
-        """处理一条检查结果：能当场改的就改，其余带用户去能改的地方。"""
-        kind, *target = action
-        if kind == "open":
-            self.open_project(target[0])
-        elif kind == "place":
-            self.choose_place()
-        elif kind == "clean":
-            temp.clean(temp.leftovers())
-            self.show_findings()
-            self.write("中间文件已删除")
-        elif kind == "clip":
-            self.clip = target[0]
-            self.show_files()
-            self.query_one("#position").focus()
-        elif self.refuse_while_busy():
-            pass
-        elif kind == "gain":
-            self.track = target[0]
-            self.adjust(gain="auto")
-            self.show_findings()
-            self.write(f"{TRACK_NAMES[self.track]}增益已设为 {self.project.levels[self.track].gain:+.1f} dB，"
-                       "可在电平页调整")
-        elif kind == "level":
-            self.track = target[0]
-            self.go(LEVELS)
-            self.move_cursor(target[1])
-        else:
-            self.go(TIMELINE)
-            if kind == "gap":
-                self.gap = target[0]
-                self.show_gap()
-            self.move_cursor(self.project.visuals()[target[0] - 1][0] if kind == "gap" else target[0])
+        def apply(chosen):
+            if chosen[0] == "position":
+                self.edit_position(clip)
+            elif chosen[0] == "remove":
+                self.action_remove()
+            elif chosen[0] != self.lane(clip) and not self.refuse_while_busy():
+                self.project.move(clip, chosen[0])
+                self.settle()
 
-    def show_clip(self):
-        clip = self.clip
-        self.query_one("#detail").display = clip is not None
-        if clip is None:
-            self.query_one("#chosen").update("")
-            return
-        text = clip.file.name
-        if clip.drift:
-            text += f" · 漂移 {clip.drift * 1e6:+.1f} ppm，自动修正"
-        if clip.inverted:
-            text += f" · 极性与{'相机' if self.project.videos else '其他录音'}相反，混音时自动统一"
-        self.query_one("#chosen").update(Content(text))
-        self.query_one("#mic").display = not clip.media.video or len(self.project.videos) > 1
-        with self.quiet():
-            for i, radio in enumerate(self.query_one("#mic").query(Radio), 1):
-                radio.label = f"{'视频' if clip.media.video else '机位'}{i}"
-            self.press("mic", self.lane(clip))
-        self.fill("position", "" if clip.position is None else signed_time(clip.position))
+        self.choose(clip.file.name, options, [self.lane(clip)], apply)
 
-    def in_gap(self):
-        return any(a <= self.cursor_time < b for a, b, _ in self.project.visuals())
+    def edit_position(self, clip):
+        rows = self.query_one("#files")
+        rows.current.note = "起始位置"
+        rows.refresh()
+        self.edit("files", "" if clip.position is None else brief(clip.position, 3), partial(self.set_position, clip))
 
-    def show_gap(self):
-        gaps, video = self.project.visuals(), self.project.videos
-        self.gap = max(1, min(self.gap, len(gaps)))
-        self.query_one("#cutrow").display = not video
-        self.query_one("#merge").display = self.gap > 1
-        self.query_one("#timelinehint").update(
-            f"←→ 移动 · + - 缩放 · N 下一{'个空档' if video else '张画面'} · F4 预览"
-            + (" · 1～4 切换 · Delete 取消切换" if len(self.project.lanes) > 1 else ""))
-        self.show_scene()
-        for id in ("picture", "image", "pick"):
-            self.query_one(f"#{id}").display = bool(gaps)
-        if not gaps:
-            text = "画面没有空档"
-        else:
-            a, b, picture = gaps[self.gap - 1]
-            text = f"{'空档' if video else '画面'}{self.gap}  {format_time(a)[:-4]} → {format_time(b)[:-4]}"
-            with self.quiet():
-                self.press("picture", int(picture is not None))
-            self.fill("image", str(picture) if picture else "")
-        self.query_one("#gapname").update(Content(text))
-        self.query_one("#timeline").refresh()
-
-    def show_scene(self):
-        """光标处用的是哪一路视频，从哪里开始、为什么。"""
-        p, time = self.project, self.cursor_time
-        self.query_one("#scenerow").display = len(p.lanes) > 1
-        if len(p.lanes) < 2:
-            return
-        cut = p.cut_at(time)
-        scene = next((s for s in p.scenes() if s.start <= time < s.end), None)
-        self.query_one("#unswitch").display = cut is not None
-        with self.quiet():
-            for i, radio in enumerate(self.query_one("#lane").query(Radio), 1):
-                radio.display, radio.disabled = i in p.lanes, i not in p.lanes
-            if scene:
-                self.press("lane", scene.video - 1)
-        wanted = cut.video if cut else 1
-        text = f"{format_time(cut.start)} 起用视频{wanted}" if cut else ""
-        if scene and scene.video != wanted:
-            text += f"{'，' if text else ''}视频{wanted} 没有画面，自动换"
-        self.query_one("#scene").update(Content(text))
-
-    def switch(self, video):
-        """从光标处改用第 video 路视频。"""
-        p = self.project
-        if len(p.lanes) < 2:
-            self.write("只有一路视频，没有可以切换的画面")
-            return
-        try:
-            if video not in p.lanes:
-                raise BootlegError(f"没有视频{video}")
-            time = p.switch(self.cursor_time, video)
-        except BootlegError as e:
-            self.write(str(e))
-            self.show_scene()
-            self.query_one("#scene").update(Content(str(e)))  # 导出时底部是进度条，看不到消息
-            return
-        moved = time - self.cursor_time
-        self.save()
-        self.write(f"{format_time(time)} 起用视频{video}"
-                   + (f"（挪到最近的关键帧，{'晚' if moved > 0 else '早'}了 {abs(moved):.2f} 秒）" if abs(moved) >= 0.02 else ""))
-        self.move_cursor(time + 1e-6)
-        self.show_gap()
-
-    def action_unswitch(self):
-        p = self.project
-        cut = p.cut_at(self.cursor_time) if len(p.lanes) > 1 else None
-        if cut is None:
-            self.write("光标处没有切换点")
-            return
-        p.unswitch(self.cursor_time)
-        self.save()
-        self.write(f"已取消 {format_time(cut.start)} 的切换")
-        self.show_gap()
-        self.query_one("#timeline").focus()
-
-    def show_level(self):
-        p = self.project
-        if self.track not in p.tracks:
-            self.track = p.tracks[0] if p.tracks else "original"
-            self.track = next((t for t in MICS if t in p.tracks), self.track)
-        with self.quiet():
-            for track, radio in zip(TRACKS, self.query_one("#track").query(Radio)):
-                radio.display, radio.disabled = track in p.tracks, track not in p.tracks
-            self.fold("track", len(p.tracks))
-            self.press("track", TRACKS.index(self.track))
-            self.query_one("#declip").value = p.levels[self.track].declip
-        level = p.levels[self.track]
-        for id in ("gain", "left", "right"):
-            self.fill(id, f"{getattr(level, id) + 0.0:.1f}")
-        if self.track not in p.tracks:
-            info = "视频没有声音"
-        else:
-            peaks, difference, times = levels.summary(p, self.track)
-            info = (f"峰值 {levels.signed(levels.db(float(peaks.max())))} → "
-                    f"{levels.signed(levels.peak_after(p, self.track))} dB")
-            if abs(difference) >= 0.1:
-                info += f" · {'左' if difference > 0 else '右'}声道原本响 {abs(difference):.1f} dB"
-            spots = clip_spots(times)
-            info += f" · 爆音 {len(spots)} 处" if spots else " · 没有爆音"
-            auto = [name for key, name in (("gain", "增益"), ("balance", "平衡")) if key in level.auto]
-            info += f" · {'、'.join(auto)}为自动" if auto else ""
-        self.query_one("#levelinfo").update(Content(info))
-        self.query_one("#waves").refresh()
-
-    def show_export(self):
-        tracks = self.project.tracks
-        available = [*tracks, *(["mix"] if len(tracks) > 1 else [])]
-        with self.quiet():
-            for sound, radio in zip(SOUNDS, self.query_one("#audio").query(Radio)):
-                radio.display, radio.disabled = sound in available, sound not in available
-            self.press("audio", SOUNDS.index(self.project.sound))
-            self.press("kind", int(self.project.format != "wav"))
-            self.press("format", FORMATS.index(self.project.format if self.project.format in FORMATS else self.project.video_format))
-        self.show_sizes()
-        self.show_compression()
-        self.show_presets()
-        self.query_one("#formatrow").display = self.project.format != "wav"
-        self.fold("audio", len(available))
-        self.fold("attaches", len(tracks))
-        self.query_one("#attachrow").display = len(tracks) > 1 and self.project.format != "wav"
-        self.query_one("#picturerow").display = not self.project.videos and self.project.format != "wav"
-        images = [picture.name for *_, picture in self.project.visuals() if picture]
-        self.query_one("#pictures").update(Content(
-            "黑场" if not images else images[0] if len(self.project.pictures) == 1
-            else f"{len(self.project.pictures)} 段，{len(images)} 段是图片"))
-        self.query_one("#fillrow").display = any(t in ORIGINALS for t in tracks) and any(t in MICS for t in tracks)
-        # 换了素材就更新默认文件名；用户自己改过的不动
-        default = str(self.project.default_output)
-        if self.query_one("#output").value in ("", self.default_output):
-            self.fill("output", default)
-        self.default_output = default
-        self.show_choices()
-
-    def show_presets(self):
-        p = self.project
-        presets = p.presets() if p.tracks else {}
-        now = p.preset
-        self.query_one("#presetrow").display = self.query_one("#more").display = bool(presets)
-        with self.quiet():
-            for name, radio in zip(PRESETS, self.query_one("#preset").query(Radio)):
-                radio.display, radio.disabled = name in presets, name not in presets
-            self.press("preset", [*PRESETS].index(now) if now else None)
-        hint = PRESETS.get(now, "自己调的设置")
-        if now == "上传分享" and p.videos and not p.export.video:
-            hint = "mp4，画面本来就适合上传，不重编码；声音 AAC"
-        self.query_one("#presethint").update(hint)
-        self.query_one("#presethint").display = bool(presets)
-        self.query_one("#details").display = self.details or not presets
-        self.query_one("#more").label = "[收起]" if self.details else "[更多设置]"
-
-    def action_more(self):
-        self.details = not self.details
-        self.show_presets()
-
-    def fold(self, id, count):
-        """选项多到一行放不下时排成几行。"""
-        widget = self.query_one(f"#{id}")
-        widget.set_class(count > 5, "many")
-        widget.parent.set_class(count > 5, "-double")
-
-    def show_compression(self):
-        """降编码的两个板块：只列出能降的选项。"""
-        p = self.project
-        for id, chosen, defaults in (("video", p.export.video, Video()), ("sound", p.export.sound, Sound())):
-            if chosen or id not in self.compression:
-                self.compression[id] = {**vars(defaults), **chosen}
-        video, sound = Video(**self.compression["video"]), Sound(**self.compression["sound"])
-        self.query_one("#videosection").display = bool(p.videos and p.tracks) and self.project.format != "wav"
-        self.query_one("#soundsection").display = bool(p.tracks)
-        if not p.tracks:
-            return
-        self.query_one("#vraterow").display = bool(p.export.video)
-        self.query_one("#akbpsrow").display = bool(p.export.sound) and sound.codec == "aac"
-        self.query_one("#adepthrow").display = bool(p.export.sound) and sound.codec == "pcm"
-        self.query_one("#vspeedrow").display = hardware() and bool(p.videos and (p.export.video or p.converted))
-        heights = [0]
-        with self.quiet():
-            self.press("vspeed", int(not p.export.fast))
-            if p.videos:
-                source = render._source(p)
-                full = Video(video.codec).media(source).video
-                heights += [h for h in HEIGHTS if h < min(full["width"], full["height"])]
-                self.press("vcodec", VIDEO_CODECS.index(video.codec) if p.export.video else 0)
-                self.press("vrate", [*RATES, video.rate].index(video.rate))
-                self.fill("mbps", f"{video.mbps(video.media(source).video):g}")
-                for height, radio in zip((0, *HEIGHTS), self.query_one("#vheight").query(Radio)):
-                    radio.display, radio.disabled = height in heights, height not in heights
-                self.press("vheight", (0, *HEIGHTS).index(video.height if video.height in heights else 0))
-            self.press("acodec", SOUND_CODECS.index(sound.codec) if p.export.sound else 0)
-            self.press("akbps", KBPS.index(sound.kbps))
-            self.press("adepth", DEPTHS.index(sound.depth))
-            track = self.project.sound if self.project.sound != "mix" else next((t for t in MICS if t in p.tracks), "original")
-            source = int(p.clips(track)[0].media.audio[0]["sample_rate"])
-            top = Sound(sound.codec).sample_rate(source)
-            self.rates = [top, *(r for r in SAMPLE_RATES if r < top)]
-            for i, radio in enumerate(self.query_one("#arate").query(Radio)):
-                radio.display = i < len(self.rates)
-                radio.disabled = not radio.display
-                if radio.display:
-                    radio.label = f"{self.rates[i] / 1000:g} kHz"
-            self.press("arate", self.rates.index(sound.sample_rate(source)))
-            self.query_one("#pcmrate").update(f"{sound.bits(source) / 1000:g} kbps" if p.export.sound and sound.codec == "pcm" else "")
-        self.query_one("#vheightrow").display = bool(p.export.video) and len(heights) > 1
-        self.query_one("#araterow").display = bool(p.export.sound) and len(self.rates) > 1
-
-    def compress(self, kind, **changes):
-        """改降编码的设置；codec 为空表示不降。"""
-        new = {}
-        if changes.get("codec") != "":
-            new = {**self.compression[kind], **changes}
-            {"video": Video, "sound": Sound}[kind](**new)  # 检查内容
-        setattr(self.project.export, kind, new)
-        self.save()
-        self.rename_output()
-        self.show_export()
-
-    def rename_output(self):
-        """用户自己起的名字只换扩展名；默认的名字由 show_export 更新。"""
-        output = self.query_one("#output").value.strip()
-        if output not in ("", self.default_output):
-            self.fill("output", str(Path(output).with_suffix("." + self.project.extension)))
-
-    def show_sizes(self):
-        """成片尺寸：默认的在最前；素材规格超过三种时只列总时长最长的，但选中的总会列出。"""
-        p = self.project
-        images = any(picture for *_, picture in p.visuals())
-        names = [n for n in p.sizes if n != "photo" or images]
-        self.sizes = names[:3]
-        if p.chosen_size in names[3:]:
-            self.sizes[2] = p.chosen_size
-        self.query_one("#sizerow").display = len(names) > 1 and self.project.format != "wav"
-        self.query_one("#sizehint").display = len(names) > 1 and self.project.format != "wav" and bool(p.videos)
-        with self.quiet():
-            for i, radio in enumerate(self.query_one("#size").query(Radio)):
-                radio.display = i < len(self.sizes)
-                radio.disabled = not radio.display
-                if radio.display:
-                    radio.label = SIZE_NAMES.get(self.sizes[i], self.sizes[i]) if not p.videos else self.sizes[i]
-            self.press("size", self.sizes.index(p.chosen_size) if p.chosen_size in self.sizes else 0)
-        if p.videos:
-            scenes = p.scenes()
-            self.query_one("#sizehint").update(Content("需要转换  " + " · ".join(
-                f"{name} {render.clock(sum(s.end - s.start for s in scenes if look(s.clip) != look(clip)))}"
-                for name, clip, _ in p.formats if name in self.sizes)))
-
-    def show_choices(self):
-        """声音选项之间的联动，以及摘要。"""
-        for track in TRACKS:
-            present = track in self.project.tracks
-            self.query_one(f"#attach-{track}").display = present and track != self.project.sound
-            self.query_one(f"#mixrow-{track}").display = present and self.project.sound == "mix"
-        try:
-            options = self.export_options()
-            rows = pipeline.summary(self.project, **options)
-            self.remember_export()
-            content = Content("\n").join(Content.assemble(
-                (set_cell_size(name, 7), "dim"), text) for name, text in rows)
-        except BootlegError as e:
-            content = Content(str(e))
-        self.query_one("#summary").update(Content.assemble(("摘要\n", "bold"), content))
-
-    def read_export(self):
-        """导出页现在的设置。"""
-        text = {id: self.query_one(f"#{id}").value.strip()
-                for id in ("start", "end", *(f"mix-{t}" for t in TRACKS))}
-        return replace(
-            self.project.export,
-            attach=[t for t in TRACKS if self.query_one(f"#attach-{t}").value],
-            mix={t: number(text[f"mix-{t}"]) for t in TRACKS if text[f"mix-{t}"]},
-            fill=self.query_one("#fill").pressed_index == 1, start=text["start"], end=text["end"])
-
-    def remember_export(self):
-        """导出页的设置有变化就存进工程。只在设置有效时调用。"""
-        new = self.read_export()
-        if new != self.project.export:
-            self.project.export = new
-            self.save()
-
-    def restore_export(self):
-        saved = self.project.export
-        self.details = self.details or self.project.preset is None  # 不是预设的，直接看到细项
-        with self.quiet():
-            for track in TRACKS:
-                self.query_one(f"#attach-{track}").value = track in saved.attach
-                self.fill(f"mix-{track}", f"{saved.mix[track]:g}" if track in saved.mix else "")
-            self.press("fill", int(saved.fill))
-        self.fill("start", saved.start)
-        self.fill("end", saved.end)
-        self.fill("output", "")  # 换了工程，保存位置重新按默认生成
-
-    def export_options(self):
-        output = self.query_one("#output").value.strip()
-        if not output:
-            raise BootlegError("请填写保存位置")
-        p = replace(self.project, export=self.read_export())
-        return dict(output=Path(output).expanduser(), **p.export_options())
-
-    # ---- 光标与缩放 ----
-
-    def move_cursor(self, time, reach=0.0):
-        """移动光标；reach 秒以内有空档、又没有正好落在空档里时，落到那个空档的开头。"""
-        end = self.project.end
-        self.cursor_time = min(max(0.0, time), end)
-        if reach and not self.in_gap():
-            near = [a for a, b, _ in self.project.visuals()
-                    if a < self.cursor_time + reach and b > self.cursor_time - reach]
-            if near:
-                self.cursor_time = min(near, key=lambda a: abs(a - self.cursor_time))
-        a, b = self.view
-        if not a <= self.cursor_time <= b:
-            a = min(max(0.0, self.cursor_time - (b - a) / 2), end - (b - a))
-            self.view = (a, a + b - self.view[0])
-        for number, (a, b, _) in enumerate(self.project.visuals(), 1):
-            if a <= self.cursor_time < b and number != self.gap:
-                self.gap = number
-                self.show_gap()
-        self.show_cursor()
-
-    def zoom(self, factor):
-        end = self.project.end
-        a, b = self.view
-        width = min(end, max(min(MIN_VIEW, end), (b - a) * factor))
-        # 光标在屏幕上的位置不变
-        ratio = (self.cursor_time - a) / (b - a)
-        start = min(max(0.0, self.cursor_time - ratio * width), end - width)
-        self.view = (start, start + width)
-        self.show_cursor()
-
-    def show_cursor(self):
-        self.query_one("#where").update(Content(
-            f"{self.project.path.name} · {format_time(self.project.end)[:-4]}"
-            f" · 光标 {format_time(self.cursor_time)}"))
-        self.show_scene()
-        for canvas in self.query(Canvas):
-            canvas.refresh()
-
-    # ---- 文件 ----
+    def set_position(self, clip, text):
+        if self.busy:
+            raise BootlegError("正在处理")
+        seconds = parse_time(text.removeprefix("-"))
+        self.project.place(clip, -seconds if text.startswith("-") else seconds)
+        self.settle(f"{clip.file.name}  起始 {brief(clip.position, 3)}")
 
     def refuse_while_busy(self):
         if self.busy:
-            self.write("正在处理，完成或取消后再改")
+            self.write("正在处理")
         return self.busy
 
     def on_paste(self, event):
@@ -1397,7 +647,7 @@ class BootlegApp(App):
             return
         p, added = self.project, 0
         if sum(path.suffix.lower() in IMAGES for path in paths) > 1:
-            self.write("一次只能放一张图片，请先选中要换的位置，再逐张拖入")
+            self.write("一次只能放一张图片", "coral")
             return
         for path in paths:
             suffix = path.suffix.lower()
@@ -1405,23 +655,26 @@ class BootlegApp(App):
                 self.open_project(path)
                 return
             if suffix in IMAGES:
-                if self.ready and self.page == TIMELINE and p.visuals():
-                    self.set_picture(path)
-                elif self.ready and self.page == EXPORT and not p.videos and len(p.pictures) == 1:
-                    self.set_picture(path)
-                    self.show_export()
-                else:
-                    self.write("图片用于填充画面空档，或给没有视频的录音配图，请在时间线页选中位置后再拖入")
+                self.attempt(self.add_picture, path)
                 continue
             try:
                 self.clip = p.add(path)
                 added += 1
             except BootlegError as e:
-                self.write(str(e))
+                self.write(str(e), "coral")
         if added:
-            self.ready = self.checked = False
-            self.write(f"添加了 {added} 个文件，按 F5 对齐")
+            self.ready, self.problem = False, ""
+            self.write(f"已添加 {added} 个文件")
             self.go(FILES)
+
+    def add_picture(self, path):
+        p = self.project
+        if self.ready and self.page == EXPORT and not p.videos and len(p.pictures) == 1:
+            self.set_picture(path, 1)
+        elif self.ready and self.page == TIMELINE and self.gap:
+            self.set_picture(path)
+        else:
+            raise BootlegError("图片只能放在时间线的空档" if p.videos else "图片只能放在时间线页")
 
     def open_project(self, path):
         try:
@@ -1429,27 +682,20 @@ class BootlegApp(App):
             for clip in p.files:
                 clip.media  # 现在就发现缺失的文件
         except BootlegError as e:
-            self.write(f"错误：{e}")
+            self.write(str(e), "coral")
             return
-        self.project, self.clip, self.history = p, None, []
+        self.project, self.clip, self.history, self.output = p, None, [], None
         settings.remember(path)
-        self.restore_export()
         self.settle(f"已打开 {path.name}")
 
     def action_remove(self):
         if self.clip is None or self.refuse_while_busy():
             return
         self.project.remove(self.clip)
-        self.write(f"已移除 {self.clip.file.name}（只是移出工程，文件还在）")
+        self.write(f"已移出 {self.clip.file.name}")
         self.clip = None
         self.settle()
-
-    def set_mic(self, index):
-        if self.refuse_while_busy():
-            self.show_clip()
-            return
-        self.project.move(self.clip, index)
-        self.settle()
+        self.home()
 
     # ---- 对齐 ----
 
@@ -1457,9 +703,10 @@ class BootlegApp(App):
     async def action_align(self):
         if self.busy or len(self.screen_stack) > 1:
             return
+        self.end_edit()
         p = copy.deepcopy(self.project)
         if not p.files:
-            self.write("请先添加视频或录音")
+            self.write("未添加素材")
             return
         if p.path is None:
             first = min(p.videos or p.mics, key=lambda c: c.file.name).file.resolve()
@@ -1469,8 +716,7 @@ class BootlegApp(App):
             if p.path is None:
                 return
             if p.path.exists() and not await self.push_screen_wait(Confirm(
-                    f"已经有工程文件 {p.path.name}，重新建立会覆盖它。\n"
-                    "要继续用原来的工程，请取消后把它拖进来。", "覆盖")):
+                    f"工程文件已存在，是否覆盖？\n{short(p.path)}", "覆盖")):
                 return
 
         def job(log, on_progress):
@@ -1491,7 +737,7 @@ class BootlegApp(App):
     @work
     async def choose_place(self):
         if await self.ask_place():
-            self.show_findings()
+            self.show_files()
 
     def new_path(self, first):
         """新工程的路径；文件夹不能用时返回 None。"""
@@ -1501,7 +747,7 @@ class BootlegApp(App):
         try:
             Path(folder).mkdir(parents=True, exist_ok=True)
         except OSError as e:
-            self.write(f"错误：工程文件夹 {folder} 不能用：{e.strerror}。请重新选择")
+            self.write(f"工程目录不可用：{folder}（{e.strerror}）", "coral")
             settings.set_folder(None)
             return None
         # 相机的文件名常常重复：别的演出用掉的名字要避开，同一个素材的工程才问要不要覆盖
@@ -1519,29 +765,43 @@ class BootlegApp(App):
         for name in ("path", "cuts", *VIDEOS, *MICS):
             setattr(mine, name, getattr(p, name))
         self.clip = None
-        self.settle("对齐完成" + ("，请核对“归属”一列" if p.mics else ""))
+        self.reporting = len(p.files) > 1
+        self.settle("对齐完成", "mint")
         if self.project.cut_only:
             self.landing = EXPORT
 
     landing = None  # 测量完成后自动前往的页
 
-    def settle(self, message=None):
+    def report(self):
+        """对齐结果只在对齐之后显示一次。"""
+        if self.reporting:
+            self.reporting = False
+            self.push_screen(Report([(re.sub(r"(\d)", r" \1", name), text, tone)
+                                     for name, text, tone in findings.report(self.project)]))
+
+    def settle(self, message=None, tone="secondary"):
         """素材或位置变了：保存，检查，补上缺的测量，然后开放后三页。"""
         p = self.project
-        self.ready, self.landing, self.checked = False, None, False
+        self.ready, self.landing, self.problem = False, None, ""
         if p.path is None or not p.files:
+            self.page = FILES
+            self.query_one("#pages").current = "page0"
             self.refresh_all()
             return
-        missing = [c.file.name for c in p.files if c.position is None]
+        missing = [c for c in p.files if c.position is None]
         try:
             if missing:
-                raise BootlegError(f"对不上：{'、'.join(missing)}。请选中后填写位置，或移除")
+                self.clip = missing[0]
+                raise BootlegError(f"{len(missing)} 个文件未匹配，需指定起始位置或移出工程")
             p.check()
         except BootlegError as e:
             self.save()
-            self.write(str(e))
-            self.checked = True
+            self.problem = str(e)
+            self.messages.append(self.problem)
+            self.query_one(Status).say("")
             self.go(FILES)
+            if missing:
+                self.report()
             return
         self.refresh_all()
 
@@ -1549,9 +809,9 @@ class BootlegApp(App):
             levels.measure_all(p, log, on_progress)
             p.scenes()  # 顺便在后台查好关键帧，免得界面停顿
 
-        self.start_job("测量", job, lambda _: self.settled(message))
+        self.start_job("测量电平", job, lambda _: self.settled(message, tone))
 
-    def settled(self, message):
+    def settled(self, message, tone):
         p = self.project
         for track in p.tracks:
             if p.levels[track].auto:
@@ -1559,38 +819,39 @@ class BootlegApp(App):
         self.save()
         self.view = (0.0, p.end)
         self.cursor_time = min(self.cursor_time, p.end)
-        self.ready = self.checked = True
-        self.refresh_all()
+        self.ready = True
         if message:
-            todo = sum(f.mark == "!" for f in self.found)
-            self.write(f"{message}；" + (f"有 {todo} 项需要处理，见检查结果" if todo else
-                                        "没有发现问题，可以按 F6 导出" if not self.query_one("#check").display else
-                                        "没有发现问题，F7 听一下对齐，F6 导出"))
+            self.write(message, tone)
+        self.refresh_all()
         if self.landing is not None:
             self.go(self.landing)
+        elif self.focused is None or self.focused.id == "align":
+            self.home()
+        self.report()
 
     def save(self):
         text = self.project.text()
         if text != next(reversed(self.history), None):
-            self.history = [*self.history[-99:], text]
+            merge = self.stepping and self.stepping == self.stepped and len(self.history) > 1
+            self.history = [*(self.history[:-1] if merge else self.history[-99:]), text]
+        self.stepped = self.stepping
         try:
             self.project.save()
         except OSError as e:
-            self.write(f"错误：工程没有保存成功：{e}")
+            self.write(f"工程保存失败：{e}", "coral")
 
     def action_undo(self):
-        """回到上一次保存的样子；文字还没生效时只撤销文字。"""
+        """回到上一次保存的样子；正在编辑时只取消编辑。"""
         if len(self.screen_stack) > 1 or self.refuse_while_busy():
             return
-        field, before = self.focused, self.project
-        if isinstance(field, Field) and field.value != self.shown.get(field.id, ""):
-            self.fill(field.id, self.shown.get(field.id, ""))
+        if self.editing:
+            self.end_edit(discard=True)
             return
-        past = list(self.history)
+        before, past = self.project, list(self.history)
         if past and before.text() == past[-1]:
             past.pop()
         if not past:
-            self.write("没有可以撤销的改动")
+            self.write("没有可撤销的操作")
             return
         try:
             p = project.load(before.path, past.pop())
@@ -1600,204 +861,222 @@ class BootlegApp(App):
                     vars(clip).update({k: v for k, v in vars(same).items() if k not in vars(Clip(clip.file))})
                 clip.media
         except BootlegError as e:
-            self.write(f"错误：不能撤销：{e}")
+            self.write(f"无法撤销：{e}", "coral")
             return
-        output = self.query_one("#output").value.strip()
-        self.project, self.clip, self.history = p, None, past
-        self.restore_export()
-        if output != self.default_output:  # 用户自己起的名字留着
-            self.fill("output", output)
-            self.rename_output()
-        self.write("已撤销上一步改动" + (f"，还可以撤销 {len(past)} 步" if past else ""))
+        self.project, self.clip, self.history, self.stepped = p, None, past, None
+        self.rename_output()
+        self.write(f"已撤销，还可撤销 {len(past)} 步")
         self.settle()
 
-    # ---- 修改设置 ----
+    # ---- 光标与缩放 ----
 
-    def commit_focused(self):
-        """按功能键时输入框还没失去焦点，先让里面的内容生效。"""
-        if isinstance(self.focused, Field) and self.focused.id != "path":
-            self.commit(self.focused)
+    def stamp(self, time):
+        """光标处的时间；放大后多显示一位小数。"""
+        a, b = self.view
+        return brief(time, int(b - a < 100))
 
-    def on_input_submitted(self, event):
-        if event.input.id != "path":
-            self.commit(event.input)
-        elif not event.value.strip():
-            self.browse(MEDIA)
+    def move_cursor(self, time, reach=0.0):
+        """移动光标；reach 秒以内有空档、又没有正好落在空档里时，落到那个空档的开头。"""
+        end = self.project.end
+        self.cursor_time = min(max(0.0, time), end)
+        if reach and not self.gap:
+            near = [a for a, b, _ in self.project.visuals()
+                    if a < self.cursor_time + reach and b > self.cursor_time - reach]
+            if near:
+                self.cursor_time = min(near, key=lambda a: abs(a - self.cursor_time))
+        a, b = self.view
+        if not a <= self.cursor_time <= b:
+            a = min(max(0.0, self.cursor_time - (b - a) / 2), end - (b - a))
+            self.view = (a, a + b - self.view[0])
+        self.show_scene()
+
+    def zoom(self, factor):
+        end = self.project.end
+        a, b = self.view
+        width = min(end, max(min(MIN_VIEW, end), (b - a) * factor))
+        # 光标在屏幕上的位置不变
+        ratio = (self.cursor_time - a) / (b - a)
+        start = min(max(0.0, self.cursor_time - ratio * width), end - width)
+        self.view = (start, start + width)
+        self.show_scene()
+
+    # ---- 时间线 ----
+
+    @property
+    def gap(self):
+        """光标所在的空档（没有视频时是第几张画面），从 1 开始；不在空档里为 0。"""
+        time, end = self.cursor_time, self.project.end
+        return next((i for i, (a, b, _) in enumerate(self.project.visuals(), 1)
+                     if a <= time < b or time >= b >= end), 0)
+
+    def show_scene(self):
+        """光标处的内容，两行。"""
+        p, time = self.project, self.cursor_time
+        gaps, gap = p.visuals(), self.gap
+        if gap:
+            a, b, picture = gaps[gap - 1]
+            rows = [("空档" if p.videos else "画面", f"{gap}/{len(gaps)}", f"{brief(a)}–{brief(b)} · {brief(b - a)}"),
+                    ("填充" if p.videos else "内容", picture.name if picture else "黑场", "")]
         else:
-            paths = parse_paths(event.value)
-            if paths:
-                event.input.clear()
-                self.add_files(paths)
-            else:
-                self.write(f"找不到文件：{event.value.strip()}")
+            scene = next((s for s in p.scenes() if s.start <= time < s.end), None) or p.scenes()[-1]
+            rows = [("片段", scene.clip.file.name, f"{brief(scene.start)}–{brief(scene.end)}")]
+            if len(p.lanes) > 1:
+                cut = p.cut_at(time)
+                wanted = cut.video if cut else 1
+                rows.append(("视频源", f"视频 {scene.video}", " · ".join(
+                    ([f"切换点 {brief(cut.start, 3)}"] if cut else [])
+                    + ([f"视频 {wanted} 无画面"] if scene.video != wanted else []))))
+        self.query_one("#scene").update(Content("\n").join(Content.assemble(
+            ("┃ ", "$line"), ("> " if i else "  ", "bold $orchid"), (f"{name:　<{LABEL // 2}}", "$text" if i else "$secondary"),
+            (value, "$mint" if i else "$text"), (f"  {note}", "$muted")) for i, (name, value, note) in enumerate(rows)))
+        self.query_one("#timeline").refresh(layout=True)
+        self.query_one("#waves").refresh()
+        self.query_one("#track").note = self.stamp(time)
+        self.query_one("#track").refresh()
 
-    def on_input_blurred(self, event):
-        if event.input.id != "path":
-            self.commit(event.input)
+    def action_scene(self):
+        """回车：编辑光标处的空档、画面或视频源。"""
+        p, gap = self.project, self.gap
+        if gap:
+            picture = p.visuals()[gap - 1][2]
+            options = [("black", "黑场", ""), ("image", "图片…", picture.name if picture else "")]
+            if not p.videos:
+                options += [("split", "在光标处分段", "")] + [("merge", "并入上一段", "")] * (gap > 1)
 
-    def commit(self, field):
-        id, text = field.id, field.value.strip()
-        if text == self.shown.get(id, ""):
-            return
-        try:
-            if id == "position":
-                self.set_position(text)
-            elif id in ("gain", "left", "right"):
-                self.adjust(**{id: number(text)})
-            elif id == "image":
-                paths = parse_paths(text)
-                if not paths:
-                    raise BootlegError(f"找不到图片：{text}")
-                self.set_picture(paths[0])
-            elif id == "mbps":
-                self.compress("video", rate=number(text, "Mbps 数，如 8"))
-            else:
-                self.shown[id] = text
-                if id == "output" and Path(text).suffix.lower()[1:] in (*FORMATS, "wav", "m4a"):
-                    self.project.follow_output(text, self.compression["sound"])
-                    self.save()
-                    self.show_export()
-                self.show_choices()
-        except BootlegError as e:
-            self.write(f"错误：{e}")
-            self.fill(id, self.shown.get(id, ""))
+            def apply(chosen):
+                if chosen[0] == "black":
+                    self.set_picture(None)
+                elif chosen[0] == "image":
+                    self.browse(IMAGES)
+                else:
+                    getattr(self, chosen[0])()
 
-    def set_position(self, text):
-        if self.project.path is None:
-            raise BootlegError("请先按 F5 对齐，再手动改位置")
-        if self.busy:
-            raise BootlegError("正在处理，完成或取消后再改")
-        seconds = parse_time(text.removeprefix("-"))
-        self.project.place(self.clip, -seconds if text.startswith("-") else seconds)
-        self.settle(f"已修改 {self.clip.file.name} 的位置，请用预览核对")
+            self.choose(f"{'空档' if p.videos else '画面'} {gap}", options, ["image" if picture else "black"], apply)
+        elif len(p.lanes) > 1:
+            now = next((s.video for s in p.scenes() if s.start <= self.cursor_time < s.end), None)
+            options = [(n, f"视频 {n}", "" if any(c.position <= self.cursor_time < c.end for c in clips) else "无画面")
+                       for n, clips in p.lanes.items()]
+            options += [("unswitch", "删除切换点", "")] * bool(p.cut_at(self.cursor_time))
+            self.choose(f"视频源 · 从 {self.stamp(self.cursor_time)} 起", options, [now],
+                        lambda chosen: self.action_unswitch() if chosen[0] == "unswitch" else
+                        self.switch(chosen[0]) if chosen[0] != now else None)
+        else:
+            self.write("光标处没有可编辑的内容")
 
-    def set_picture(self, path):
+    def switch(self, video):
+        """从光标处改用第 video 路视频。"""
         p = self.project
-        if p.videos:
-            p.set_gap(path, self.gap)
-        else:
-            p.change_picture(p.pictures[self.gap - 1].start, path)
-        self.write(f"{'空档' if p.videos else '画面'}{self.gap} 现在是{'黑场' if path is None else ' ' + path.name}"
-                   "；同一张图片可以用在多处，点图或按 N 选下一处")
+        if video not in p.lanes:
+            raise BootlegError(f"没有视频 {video}")
+        time = p.switch(self.cursor_time, video)
+        moved = time - self.cursor_time
         self.save()
-        self.show_gap()
+        self.write(f"切换点 {brief(time, 3)}  视频 {video}"
+                   + (f"  对齐到关键帧，偏移 {moved:+.2f} 秒" if abs(moved) >= 0.02 else ""))
+        self.move_cursor(time + 1e-6)
 
-    def action_split(self):
+    def action_unswitch(self):
+        p = self.project
+        cut = p.cut_at(self.cursor_time) if len(p.lanes) > 1 else None
+        if cut is None:
+            self.write("光标处没有切换点")
+            return
+        p.unswitch(self.cursor_time)
+        self.save()
+        self.write(f"已删除切换点 {brief(cut.start, 3)}")
+        self.show_scene()
+
+    def set_picture(self, path, gap=None):
+        p, gap = self.project, gap or self.gap
+        if p.videos:
+            p.set_gap(path, gap)
+        else:
+            p.change_picture(p.pictures[gap - 1].start, path)
+        self.write(f"{'空档' if p.videos else '画面'} {gap}  {path.name if path else '黑场'}")
+        self.save()
+        self.refresh_all()
+
+    def split(self):
         """没有视频时，从光标处开始换一张画面，先放黑场。"""
         p = self.project
         if any(abs(x.start - self.cursor_time) < 0.05 for x in p.pictures) or self.cursor_time > p.end - 0.05:
-            self.write("请先把光标移到要换画面的时间")
-            return
+            raise BootlegError("光标处已经是分段的边界")
         p.change_picture(self.cursor_time, None)
-        self.gap = next(i for i, x in enumerate(p.pictures, 1) if x.start == self.cursor_time)
         self.save()
-        self.show_gap()
-        self.write("已从光标处分开，把图片拖进来，或保持黑场")
+        self.show_scene()
 
-    def action_merge(self):
+    def merge(self):
         del self.project.pictures[self.gap - 1]
-        self.gap -= 1
         self.save()
-        self.show_gap()
-        self.query_one("#timeline").focus()
+        self.show_scene()
 
-    def action_visual(self):
-        self.go(TIMELINE)
+    # ---- 电平 ----
 
-    def adjust(self, **changes):
-        if self.track in self.project.tracks:
-            levels.adjust(self.project, self.track, **changes)
-            self.save()
-        self.show_level()
-
-    def on_data_table_row_selected(self, event):
-        if event.data_table.id == "files":
-            if self.clip:
-                self.query_one("#mic").focus()
-        elif self.found[event.cursor_row].action:
-            self.handle(self.found[event.cursor_row].action)
-
-    def on_data_table_row_highlighted(self, event):
-        if event.data_table.id != "files":
-            return
+    def show_level(self):
         p = self.project
-        clips = p.files
-        if 0 <= event.cursor_row < len(clips):
-            self.clip = clips[event.cursor_row]
-            self.show_clip()
+        if self.track not in p.tracks:
+            self.track = next((t for t in (*MICS, *ORIGINALS) if t in p.tracks), "original")
+        self.query_one("#track").show([(t, NAMES[t]) for t in p.tracks], self.track, self.stamp(self.cursor_time))
+        self.query_one("#waves").refresh()
+        if not p.tracks:
+            self.query_one("#level").show([Row("none", "音频", "无")])
+            return
+        level = p.levels[self.track]
+        source, _, times = levels.summary(p, self.track)
+        spots, peak = clip_spots(times), levels.peak_after(p, self.track)
+        auto = lambda key: "自动" if key in level.auto else ""
+        self.query_one("#level").show([
+            Row("gain", "增益", decibels(level.gain), auto("gain"),
+                change=lambda step: self.adjust(gain=round(level.gain + step * STEP, 1)),
+                enter=lambda: self.edit("level", f"{level.gain + 0.0:.1f}", lambda text: self.adjust(gain=number(text)))),
+            Row("balance", "声道平衡", f"L {decibels(level.left)} / R {decibels(level.right)}", auto("balance"),
+                change=self.lean, enter=lambda: self.edit(
+                    "level", f"{level.left + 0.0:.1f} / {level.right + 0.0:.1f}", self.set_balance)),
+            self.choice("declip", "削波修复", [(False, "关"), (True, "开")], level.declip, self.set_declip,
+                        f"{len(spots)} 处削波" if spots else "无削波", level.declip, "coral" if spots else "muted"),
+            Row("peak", "输出峰值", full_scale(peak),
+                f"源 {full_scale(levels.db(float(source.max())))}", "amber" if peak > 0.05 else "mint"),
+        ])
 
-    def on_radio_set_changed(self, event):
-        id, index = event.radio_set.id, event.index
-        if id == "mic":
-            self.set_mic(index)
-        elif id == "lane":
-            self.switch(index + 1)
-        elif id == "picture":
-            if index == 0:
-                self.set_picture(None)
-            else:
-                self.query_one("#image").focus()
-        elif id == "track":
-            self.track = TRACKS[index]
-            self.show_level()
-        elif id == "size":
-            if self.ready:
-                self.project.size = self.sizes[index] if index else "auto"
-                self.save()
-                self.show_export()
-        elif id in ("kind", "format"):
-            if not self.ready:
-                return
-            self.project.export.format = (
-                FORMATS[index] if id == "format" else self.project.video_format if index else "wav")
-            self.save()
-            self.rename_output()
-            self.show_export()
-        elif id == "preset":
-            if self.ready:
-                name = [*PRESETS][index]
-                vars(self.project.export).update(self.project.presets()[name])
-                self.save()
-                self.rename_output()
-                self.show_export()
-        elif id == "vspeed":
-            if self.ready:
-                self.project.export.fast = index == 0
-                self.save()
-                self.show_choices()
-        elif id in ("vcodec", "vrate", "vheight", "acodec", "akbps", "adepth", "arate"):
-            if not self.ready:
-                return
-            if id == "vcodec":
-                self.compress("video", codec=VIDEO_CODECS[index])
-            elif id == "vrate" and index == len(RATES):
-                self.query_one("#mbps").focus()
-            elif id == "vrate":
-                self.compress("video", rate=[*RATES][index])
-            elif id == "vheight":
-                self.compress("video", height=(0, *HEIGHTS)[index])
-            elif id == "acodec":
-                self.compress("sound", codec=SOUND_CODECS[index])
-            elif id == "akbps":
-                self.compress("sound", kbps=KBPS[index])
-            elif id == "adepth":
-                self.compress("sound", depth=DEPTHS[index])
-            else:
-                self.compress("sound", rate=self.rates[index] if index else 0)
-        elif self.ready:
-            if id == "audio":
-                self.project.export.audio = SOUNDS[index]
-                self.save()
-            self.show_choices()
-
-    def on_checkbox_changed(self, event):
-        if event.checkbox.id != "declip":
-            self.show_choices()
-        elif not event.value:
-            self.adjust(declip=False)
-        elif self.refuse_while_busy():
+    def switched(self, segment, value):
+        """顶部的一排选项换了一项。"""
+        self.stepped = None
+        if segment.id == "track":
+            self.track = value
             self.show_level()
         else:
+            self.use_method(value)
+
+    def adjust(self, **changes):
+        levels.adjust(self.project, self.track, **changes)
+        self.save()
+        self.show_level()
+
+    def lean(self, step):
+        """←→ 调平衡：往一侧偏，就降低另一侧。"""
+        level = self.project.levels[self.track]
+        top, difference = max(level.left, level.right), round(level.right - level.left + step * STEP, 1)
+        self.adjust(left=top + min(0.0, -difference), right=top + min(0.0, difference))
+
+    def set_balance(self, text):
+        values = [number(x) for x in re.split(r"[/\s,，]+", text) if x]
+        if len(values) != 2:
+            raise BootlegError(f"无效数值 {text!r}，格式为 L / R，如 0 / -1.5")
+        self.adjust(left=values[0], right=values[1])
+
+    def action_auto(self):
+        """a：文件页添加文件，电平页把当前项设为自动。"""
+        if self.page == FILES:
+            self.action_add()
+        elif self.page == LEVELS and self.project.tracks:
+            row = self.query_one("#level").current
+            if row and row.id in ("gain", "balance"):
+                self.adjust(**{row.id: "auto"})
+
+    def set_declip(self, on):
+        if not on:
+            self.adjust(declip=False)
+        elif not self.refuse_while_busy():
             self.repair()
 
     def repair(self):
@@ -1812,28 +1091,349 @@ class BootlegApp(App):
             levels.adjust(p, track, declip=True)
             self.save()
             self.show_level()
-            self.write("爆音已修复，请用预览对比效果")
+            self.write(f"{NAMES[track]}  削波修复完成", "mint")
 
-        self.start_job("修复爆音", job, done)
+        self.start_job("削波修复", job, done)
 
-    # ---- 预览与导出 ----
+    # ---- 导出 ----
+
+    def show_export(self):
+        p = self.project
+        method, e = p.method, p.export
+        if e.video:
+            self.compression["video"] = {**vars(Video()), **e.video}
+        if e.sound and method == "encode":
+            self.compression["sound"] = {**vars(Sound()), **e.sound}
+        if method != "sound":
+            self.containers[method] = p.format
+        self.query_one("#method").show([(m, METHODS[m]) for m in p.methods], method)
+        self.query_one("#options").show([
+            *(self.video_rows() if method != "sound" else ()), *(self.sound_rows() if p.tracks else ()),
+            Row(label="输出"),
+            Row("format", "容器", p.extension.upper()) if method == "sound" else
+            self.choice("format", "容器", [(f, f.upper()) for f in FORMATS], p.format, self.set_format),
+            Row("range", "范围", f"{brief(parse_time(e.start or '0'))}–{brief(parse_time(e.end) if e.end else p.end)}",
+                "" if e.start or e.end else "全长",
+                enter=lambda: self.edit("options", f"{e.start or '0:00'} - {e.end or brief(p.end)}", self.set_range)),
+            Row("output", "路径", short(self.target), enter=lambda: self.edit(
+                "options", str(self.target), self.set_output)),
+        ])
+        self.show_estimate()
+
+    def video_rows(self):
+        p, e = self.project, self.project.export
+        yield Row(label="视频")
+        if not p.videos:
+            pictures = [picture for *_, picture in p.visuals()]
+            names = {picture.name for picture in pictures if picture}
+            yield Row("pictures", "画面", "黑场" if not names else names.pop() if len(pictures) == 1
+                      else f"{len(pictures)} 段，图片 {len(names)} 张", enter=partial(self.go, TIMELINE))
+            yield Row("vcodec", "编码", "H.264", "25p")
+            sizes = [(s, "照片原尺寸" if s == "photo" else s.replace("x", "×")) for s in p.sizes if s != "photo" or names or any(pictures)]
+            size = p.chosen_size if p.chosen_size in dict(sizes) else sizes[0][0]
+            yield self.choice("size", "分辨率", sizes, size, self.set_size)
+            return
+        source = " · ".join(video_format(p.reference))
+        if p.method == "copy":
+            yield Row("vcodec", "编码", "复制", source)
+        else:
+            yield self.choice(
+                "vcodec", "编码", [("", "复制"), ("h265", "H.265"), ("h264", "H.264")], e.video.get("codec", ""),
+                lambda codec: self.compress("video", codec=codec),
+                source if not e.video else "硬件编码" if hardware() else "软件编码")
+        if len(p.sizes) > 1:
+            yield self.choice("size", "规格", [(s, readable(s)) for s in p.sizes], p.chosen_size, self.set_size)
+        if e.video:
+            media, video = render._source(p), Video(**e.video)
+            target = video.media(media).video
+            now = video.mbps(target)
+
+            def change(step):
+                rest = [m for m in MBPS if (m - now) * step > 0]
+                if rest:
+                    self.compress("video", rate=min(rest, key=lambda m: abs(m - now)))
+
+            yield Row("vrate", "码率", f"{now:g} Mbps", f"源 {bitrate(p.reference):.3g} Mbps", change=change,
+                      ends=(now > MBPS[0], now < MBPS[-1]),
+                      enter=lambda: self.edit("options", f"{now:g}", lambda text: self.compress(
+                          "video", rate=number(text, "Mbps"))))
+            full = Video(video.codec).media(media).video
+            heights = [0, *(h for h in HEIGHTS if h < min(full["width"], full["height"]))]
+            shape = lambda h: "{width}×{height}".format_map(replace(video, height=h).media(media).video)
+            now_height = video.height if video.height in heights else 0
+            yield self.choice("vheight", "分辨率", [(h, shape(h)) for h in heights], now_height,
+                              lambda h: self.compress("video", height=h), "" if now_height else "同源")
+        else:
+            used = {id(s.clip): 0.0 for s in p.scenes()}
+            for s in p.scenes():
+                used[id(s.clip)] += s.end - s.start
+            converted = [c for c in p.converted if id(c) in used]
+            for i, clip in enumerate(converted[:3]):
+                yield Row(f"convert{i}", "" if i else "转码", clip.file.name,
+                          f"{readable(render.difference(clip, p.reference))} · {brief(used[id(clip)])}", "amber")
+            if len(converted) > 3:
+                yield Row("convert3", "", f"另 {len(converted) - 3} 个文件", "", "amber")
+        if hardware() and (e.video or p.converted):
+            yield self.choice("fast", "编码速度", [(True, "快速"), (False, "标准")], e.fast, partial(self.set_export, "fast"))
+
+    def sound_rows(self):
+        p, e, method = self.project, self.project.export, self.project.method
+        tracks, chosen = p.tracks, p.sound
+        yield Row(label="音频", tone="glacier")
+        yield self.choice("audio", "音轨", [(t, NAMES[t]) for t in (*tracks, *["mix"] * (len(tracks) > 1))], chosen,
+                          partial(self.set_export, "audio"))
+        for track in tracks if chosen == "mix" else ():
+            gain = e.mix.get(track)
+            yield Row(f"mix-{track}", f"  {NAMES[track]}", "不加入" if gain is None else decibels(gain), check=gain is not None,
+                      change=lambda step, t=track, g=gain: self.set_mix(t, 0.0 if g is None else g + step * STEP),
+                      enter=lambda t=track, g=gain: self.edit(
+                          "options", "" if g is None else f"{g:.1f}",
+                          lambda text: self.set_mix(t, number(text) if text else None)))
+        main = chosen if chosen != "mix" else next((t for t in MICS if t in tracks), tracks[0])
+        source = p.clips(main)[0].media.audio[0]
+        rate = int(source["sample_rate"])
+        lossless = "FLAC" if p.format == "mkv" else "ALAC"
+        sound = Sound(**e.sound) if e.sound else Sound("pcm") if method == "sound" else None
+        if p.cut_only:
+            yield Row("acodec", "编码", "复制", " · ".join(sound_format(source)))
+        elif not sound:
+            sixteen = chosen != "mix" and render._is_sixteen_bit(p, chosen, rate, e.fill)
+            note = f"{16 if sixteen else 24}-bit · {kilohertz(rate)}"
+            deep = source["sample_fmt"].startswith(("flt", "dbl")) and source["codec_name"].startswith("pcm_")
+            note = f"{note} · 源 {sound_format(source)[0]}" if deep else f"无损 · {note}"
+            if method == "copy":
+                yield Row("acodec", "编码", lossless, note)
+        if method != "copy":
+            options = [("pcm", "PCM"), ("aac", "AAC")]
+            yield self.choice("acodec", "编码", options if method == "sound" else [("", lossless), *options[::-1]],
+                              sound.codec if sound else "", lambda codec: self.compress("sound", codec=codec),
+                              "" if sound else note)
+        if sound:
+            if sound.codec == "aac":
+                yield self.choice("akbps", "码率", [(k, f"{k} kbps") for k in KBPS[::-1]], sound.kbps,
+                                  lambda kbps: self.compress("sound", kbps=kbps))
+            else:
+                yield self.choice("adepth", "位深", [(d, f"{d}-bit{' float' if d == 32 else ''}") for d in DEPTHS],
+                                  sound.depth, lambda depth: self.compress("sound", depth=depth),
+                                  "源 " + " · ".join(sound_format(source)[:-1]))
+                yield Row("abits", "码率", f"{sound.bits(rate) / 1000:g} kbps")
+            top = Sound(sound.codec).sample_rate(rate)
+            rates = [*(r for r in SAMPLE_RATES[::-1] if r < top), top]
+            now = sound.sample_rate(rate)
+            yield self.choice("arate", "采样率", [(r, kilohertz(r)) for r in rates], now,
+                              lambda r: self.compress("sound", rate=0 if r == top else r),
+                              "同源" if now == rate else f"源 {kilohertz(rate)}")
+        others = [t for t in tracks if t != chosen]
+        if method != "sound" and others:
+            attach = [t for t in others if t in e.attach]
+            copied = [t for t in attach if render._copied(p, t, self.target, sound)]
+            cycle = [[], *([t] for t in others), *[others] * (len(others) > 1)]
+
+            def change(step):
+                at = cycle.index(attach) + step if attach in cycle else 0
+                if 0 <= at < len(cycle):
+                    self.set_export("attach", cycle[at])
+
+            at = cycle.index(attach) if attach in cycle else 1
+            yield Row("attach", "附带音轨", "、".join(NAMES[t] for t in attach) or "无", check=bool(attach),
+                      ends=(at > 0, at < len(cycle) - 1),
+                      note=" · ".join(["复制", *sound_format(p.clips(copied[0])[0].media.audio[0])]) if len(copied) == len(attach) == 1 else "",
+                      change=change, enter=lambda: self.choose(
+                          "附带音轨", [(t, NAMES[t], "") for t in others], attach, partial(self.set_export, "attach"), True))
+        mix = [t for t in tracks if t in e.mix] if chosen == "mix" else [chosen]
+        silent = sum(b - a for t in mix if t in MICS for a, b, _, clip in render._pieces(p, t, 0.0, p.end, False) if clip is None)
+        if silent >= 0.5 and any(t in ORIGINALS for t in tracks):
+            yield self.choice("fill", "无录音段", [(False, "静音"), (True, "原声")], e.fill, partial(self.set_export, "fill"),
+                              f"共 {brief(silent)}")
+        if chosen == "mix":
+            peak = render._mix_peak(p, {t: e.mix[t] for t in mix}, lambda text: None) if mix else -math.inf
+            peak = min(peak, levels.TARGET_PEAK) if peak > 0 else peak  # 混音超过 0 dB 时会自动压低
+        else:
+            peak = levels.peak_after(p, chosen)
+        clipping = peak > 0.05 and not (sound and sound.float)
+        yield Row("peak", "输出峰值", full_scale(peak), "削波" if clipping else "", "amber" if clipping else "mint", "amber")
+
+    def show_estimate(self):
+        p = self.project
+        try:
+            options = self.export_options()
+            pipeline.summary(p, **options)  # 检查设置
+            size, extra = pipeline.needs(p, **options)
+        except BootlegError as e:
+            self.query_one("#estimate").update(Content.assemble((str(e), "$coral")))
+            return
+        parts = [f"约 {render.show_size(size)}"]
+        if p.export.video and p.method == "encode" and hardware():
+            start, stop = options["start"] or 0.0, min(options["end"] or p.end, p.end)
+            target = Video(**p.export.video).media(render._source(p)).video
+            seconds = render.encode_time(p, start, stop, target, p.export.fast)
+            parts.append(f"约 {round(seconds / 60)} 分钟" if seconds >= 90 else f"约 {max(1, round(seconds))} 秒")
+        if extra >= 1e8:
+            parts.append(f"临时文件 {render.show_size(extra)}")
+        text, tone = " · ".join(parts), "secondary"
+        if options["output"].parent.is_dir():
+            free = render.free_space(options["output"])
+            text += f" · 可用 {render.show_size(free)}"
+            tone = "amber" if free < size + extra else tone
+        self.query_one("#estimate").update(Content.assemble((text, f"${tone}")))
+
+    @property
+    def target(self):
+        return self.output or self.project.default_output
+
+    def export_options(self):
+        return dict(output=self.target, **self.project.export_options())
+
+    def changed(self):
+        """导出设置改完：保存，更新文件名和显示。"""
+        self.save()
+        self.rename_output()
+        self.show_export()
+
+    def rename_output(self):
+        """用户自己起的名字只换扩展名；默认的名字随设置变。"""
+        if self.output:
+            self.output = self.output.with_suffix("." + self.project.extension)
+
+    def set_export(self, name, value):
+        setattr(self.project.export, name, value)
+        self.changed()
+
+    def use_method(self, method):
+        e = self.project.export
+        if method == "copy":
+            e.format, e.video, e.sound = self.containers.get("copy", self.project.video_format), {}, {}
+        elif method == "encode":
+            e.format = self.containers["encode"]
+            e.video = dict(self.compression["video"]) if self.project.videos else {}
+            e.sound = dict(self.compression["sound"]) if self.project.tracks else {}
+        else:
+            e.format, e.video, e.sound = "wav", {}, {}
+        self.changed()
+
+    def compress(self, kind, **changes):
+        """改编码参数；codec 为空表示复制或无损。"""
+        p, new = self.project, {}
+        if changes.get("codec") != "":
+            base = vars(Sound("pcm")) if kind == "sound" and p.method == "sound" else self.compression[kind]
+            new = {**base, **getattr(p.export, kind), **changes}
+            {"video": Video, "sound": Sound}[kind](**new)  # 检查内容
+        setattr(p.export, kind, new)
+        self.changed()
+
+    def set_size(self, size):
+        self.project.size = "auto" if size == self.project.sizes[0] else size
+        self.changed()
+
+    def set_format(self, name):
+        self.project.export.format = name
+        self.changed()
+
+    def set_mix(self, track, gain):
+        self.project.export.mix = {t: g for t in TRACKS if (
+            g := gain if t == track else self.project.export.mix.get(t)) is not None}
+        self.changed()
+
+    def set_range(self, text):
+        """开始和结束，中间用 - 或空格隔开；空着表示从头、到尾。"""
+        p = self.project
+        parts = re.split(r"\s*[-–—~]\s*|\s+", text) if text else ["", ""]
+        if len(parts) != 2:
+            raise BootlegError(f"无效范围 {text!r}，格式如 3:10 - 1:45:00")
+        start, end = (parse_time(x) if x else None for x in parts)
+        if (start or 0) >= min(p.end if end is None else end, p.end):
+            raise BootlegError(f"无效范围：开始须早于结束，且在总长 {brief(p.end)} 以内")
+        p.export.start = parts[0] if start else ""
+        p.export.end = "" if end is None or end >= round(p.end) or parts[1] == brief(p.end) else parts[1]
+        self.changed()
+
+    def set_output(self, text):
+        path = Path(text or self.project.default_output).expanduser()
+        if "\\" in text and (folder := Path(text.replace("\\", ""))).is_dir():  # 从访达拖入的文件夹
+            path = folder
+        path = path.absolute()
+        if path.is_dir():
+            path /= self.project.default_output.name
+        suffix = path.suffix.lower()[1:]
+        if suffix not in (*FORMATS, "wav", "m4a"):
+            raise BootlegError(f"不支持的扩展名 {path.suffix or '（空）'}，可用 mkv、mp4、mov、wav、m4a")
+        self.project.follow_output(path, self.compression["sound"])
+        if self.project.format == "wav":
+            self.project.export.video = {}
+        self.output = None if path == self.project.default_output else path
+        self.changed()
+
+    @work
+    async def action_export(self):
+        if len(self.screen_stack) > 1 or self.refuse_while_busy():
+            return
+        if self.page != EXPORT:  # 先看参数
+            self.go(EXPORT)
+            return
+        self.end_edit()
+        p = copy.deepcopy(self.project)
+        try:
+            options = self.export_options()
+            output = options["output"]
+            if p.cut_only and options["start"] is None and options["end"] is None:
+                raise BootlegError("未设定范围，输出与源文件相同")
+            pipeline.summary(p, **options)  # 先发现设置错误，免得白问一次覆盖
+        except BootlegError as e:
+            self.write(str(e), "coral")
+            return
+        if output.exists() and not await self.push_screen_wait(
+                Confirm(f"文件已存在，是否覆盖？\n{short(output)}", "覆盖")):
+            return
+        lack = pipeline.shortage(p, **options)
+        if lack and not await self.push_screen_wait(Confirm(lack, "仍然导出")):
+            return
+        if not self.busy:
+            self.start_job("导出", lambda log, on_progress: pipeline.export(
+                p, overwrite=True, log=log, run=self.runner(on_progress), force=True, **options), self.exported)
+
+    def exported(self, output):
+        self.outputs.append(output)
+        self.write(f"导出完成  {output.name}", "mint")
+        desktop.notify(f"导出完成：{output.name}")
+        self.show_estimate()
+        if desktop.MAC:
+            self.query_one("#reveal").display = True
+            if self.page == EXPORT and len(self.screen_stack) == 1 and not self.editing:
+                self.call_after_refresh(self.query_one("#reveal").focus)
+
+    def action_reveal(self):
+        desktop.reveal(self.outputs[-1])
+
+    # ---- 预览 ----
+
+    def action_listen(self):
+        """空格：文件页试听选中录音的对齐，其他情况从光标处预览。"""
+        if self.page == FILES and not self.project.files:
+            return
+        p = self.project
+        if self.page == FILES and self.ready and self.clip and not self.clip.media.video and any(
+                t in ORIGINALS for t in p.tracks):
+            self.action_check()
+        else:
+            self.action_preview()
 
     def action_preview(self):
         if len(self.screen_stack) > 1 or self.refuse_while_busy():
             return
-        self.commit_focused()
+        self.end_edit()
         if not self.ready:
-            self.write("请先对齐（F5）")
+            self.write("未对齐")
             return
         p = copy.deepcopy(self.project)
         try:
             if not p.tracks:
-                raise BootlegError("没有声音的视频无法预览")
-            options = {k: v for k, v in self.export_options().items() if k in ("audio", "mix", "fill")}
+                raise BootlegError("没有音频，无法预览")
+            options = {k: v for k, v in p.export_options().items() if k in ("audio", "mix", "fill")}
         except BootlegError as e:
-            self.write(f"错误：{e}")
+            self.write(str(e), "coral")
             return
-        at = max(0.0, min(self.cursor_time, p.end - 1))
+        at = self.clip.position if self.page == FILES and self.clip else self.cursor_time
+        at = max(0.0, min(at, p.end - 1))
         folder = self.player_folder()
         self.start_job("预览", lambda log, on_progress: render.render_preview(
             p, folder, at, log=log, run=self.runner(on_progress), **options), self.play)
@@ -1842,13 +1442,13 @@ class BootlegApp(App):
         """文件页听选中的文件，其他页听要导出的机位；电平页听选中的机位。"""
         if len(self.screen_stack) > 1 or self.refuse_while_busy():
             return
-        self.commit_focused()
+        self.end_edit()
         if not self.ready:
-            self.write("请先对齐（F5）")
+            self.write("未对齐")
             return
         p, folder = self.project, self.player_folder()
         only, track = self.clip if self.page == FILES else None, self.track if self.page == LEVELS else None
-        self.start_job("准备检查", lambda log, on_progress: render.render_check(p, folder, track, only, log=log), self.play)
+        self.start_job("试听对齐", lambda log, on_progress: render.render_check(p, folder, track, only, log=log), self.play)
 
     def player_folder(self):
         """关掉正在放的，返回放预览文件的文件夹。"""
@@ -1869,50 +1469,13 @@ class BootlegApp(App):
     def runner(self, on_progress):
         return partial(ffmpeg.run_quiet, on_progress=on_progress, cancel=self.cancel)
 
-    @work
-    async def action_export(self):
-        if len(self.screen_stack) > 1 or self.refuse_while_busy():
-            return
-        if self.page != EXPORT:  # 先看摘要
-            self.go(EXPORT)
-            return
-        self.commit_focused()
-        p = copy.deepcopy(self.project)
-        try:
-            options = self.export_options()
-            output = options["output"]
-            pipeline.summary(p, **options)  # 先发现设置错误，免得白问一次覆盖
-        except BootlegError as e:
-            self.write(f"错误：{e}")
-            return
-        if output.exists() and not await self.push_screen_wait(
-                Confirm(f"文件已存在，要覆盖吗？\n{output}", "覆盖")):
-            return
-        short = pipeline.shortage(p, **options)
-        if short and not await self.push_screen_wait(Confirm(f"{short}。\n这是估算，仍然要导出吗？", "仍然导出")):
-            return
-        if not self.busy:
-            self.start_job("导出", lambda log, on_progress: pipeline.export(
-                p, overwrite=True, log=log, run=self.runner(on_progress), force=True, **options), self.exported)
-
-    def exported(self, output):
-        self.outputs.append(output)
-        self.write(f"导出完成：{output.name}")
-        desktop.notify(f"导出完成：{output.name}")
-        if desktop.MAC:
-            self.query_one("#reveal").display = True
-            if self.page == EXPORT and len(self.screen_stack) == 1:
-                self.call_after_refresh(self.query_one("#reveal").focus)
-
-    def action_reveal(self):
-        desktop.reveal(self.outputs[-1])
-
     # ---- 后台任务 ----
 
     def start_job(self, label, job, done):
         self.cancel.clear()
         self.busy = True
-        self.query_one(Status).show(label, 0.0)
+        self.query_one(Status).progress(label, 0.0)
+        self.show_keys()
         self.run_job(label, job, done)
 
     @work(thread=True)
@@ -1920,38 +1483,42 @@ class BootlegApp(App):
         def on_progress(fraction, step=""):
             if self.cancel.is_set():
                 raise ffmpeg.Cancelled("已取消")
-            text = f"{label}：{step}" if step else label
+            text = f"{label}  {step}" if step else label
             if fraction >= 0.9995:  # 画面和声音都写完了，ffmpeg 还在整理文件
                 text += "（收尾）"
-            self.call_from_thread(self.query_one(Status).show, text, fraction)
+            self.call_from_thread(self.query_one(Status).progress, text, fraction)
 
         result = error = None
+        tone = "coral"
         try:
             result = job(log=lambda text: self.call_from_thread(self.write, text),
                          on_progress=on_progress)
         except ffmpeg.Cancelled as e:
-            error = str(e)
+            error, tone = str(e), "secondary"
         except BootlegError as e:
-            error = f"错误：{e}"
+            error = str(e)
         except Exception as e:  # 界面不能因为后台异常而崩溃
             error = f"意外错误：{type(e).__name__}: {e}"
-        self.call_from_thread(self.finish_job, done, result, error)
+        self.call_from_thread(self.finish_job, done, result, error, tone)
 
-    def finish_job(self, done, result, error):
+    def finish_job(self, done, result, error, tone):
         self.busy = False
         self.query_one(Status).clear()
         if self.quitting:
             self.exit()
         elif error:
-            self.write(error)
+            self.write(error, tone)
             if done == self.exported and not self.cancel.is_set():
-                desktop.notify("导出没有完成，请回到 bootleg 查看")
+                desktop.notify("导出没有完成")
             self.refresh_all()  # 没做成的设置要恢复原样
         else:
             done(result)
+            self.show_keys()
 
     def action_cancel(self):
-        if self.busy:
+        if self.editing:
+            self.end_edit(discard=True)
+        elif self.busy:
             self.cancel.set()
         else:
             self.home()
@@ -1970,18 +1537,11 @@ class BootlegApp(App):
         id = event.button.id
         if id.startswith("tab"):
             self.go(int(id[3:]))
-        elif id in ("previous", "next"):
-            self.action_step(1 if id == "next" else -1)
-        elif id == "autogain":
-            self.adjust(gain="auto")
-        elif id == "autobalance":
-            self.adjust(balance="auto")
-        elif id == "browse":
-            self.browse(MEDIA)
-        elif id == "pick":
-            self.browse(IMAGES)
         else:
             getattr(self, f"action_{id}")()
+
+    def action_add(self):
+        self.browse(MEDIA)
 
     @work
     async def browse(self, extensions):
@@ -1992,15 +1552,15 @@ class BootlegApp(App):
 
     def action_help(self):
         if len(self.screen_stack) == 1:
-            self.push_screen(LogView([KEYS], "按键", end=False))
+            self.push_screen(LogView([*map(key_line, KEYS.splitlines())], "按键", end=False))
 
     def action_log(self):
         if len(self.screen_stack) == 1:
             self.push_screen(LogView(self.messages))
 
-    def write(self, text):
+    def write(self, text, tone="secondary"):
         self.messages.append(text)
-        self.query_one(Status).say(text)
+        self.query_one(Status).say(text, tone)
 
 
 def main():

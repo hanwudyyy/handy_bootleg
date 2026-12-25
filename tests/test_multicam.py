@@ -12,7 +12,7 @@ from bootleg import cli, ffmpeg, findings, levels, project, render, tui
 from bootleg.ffmpeg import BootlegError
 from test_bootleg import SR
 from test_project import ORIGIN, SEGMENTS, X264, error_ms, folder, source, stereo  # noqa: F401
-from test_tui import SIZE, aligned, assert_no_color, finish, screen_text
+from test_tui import SIZE, aligned, assert_palette, change, file_menu, finish, pick, reach, row, screen_text
 
 PHONE = (20, 65)
 # 有 B 帧，关键帧间隔 2 秒。H.265 与索尼相机一样，关键帧之后还有属于前一组的画面
@@ -406,23 +406,24 @@ async def test_switching_in_the_ui(show, source, size):
     async with app.run_test(size=size) as pilot:
         await aligned(app, pilot, show, "P.mp4", "C.mp4", "A.mp4", "B.mp4", "mic.wav")
         text = screen_text(app)
-        assert "视频1 自动" in text and "视频2 自动" in text and "机位1 自动" in text
-        await pilot.press("f3")
+        assert "视频 1" in text and "视频 2" in text and "机位 1" in text
+        app.go(tui.TIMELINE)
         await pilot.pause()
         text = screen_text(app)
-        assert "视频1" in text and "视频2" in text and "├P.mp4" in text and "成片" in text and "0:00:00" in text
-        assert_no_color(app)
+        assert "视频 1" in text and "视频 2" in text and " P " in text and "输出" in text and "0:00:00" in text
+        assert_palette(app)
         app.move_cursor(35)
         await pilot.pause()
-        assert "视频1 没有画面，自动换" in screen_text(app)
+        assert "视频 1 无画面" in screen_text(app)
 
         app.move_cursor(52.3)
         await pilot.press("2")
         await pilot.pause()
         assert plan(app.project)[2:4] == [("B", 45, 52), ("P", 52, 85)] and abs(app.cursor_time - 52) < 0.01
-        assert "早了 0.30 秒" in app.messages[-1] and "00:00:52.000 起用视频2" in screen_text(app)
+        assert "偏移 -0.30 秒" in app.messages[-1] and "切换点 0:52.000" in screen_text(app)
         app.move_cursor(60.8)
-        await pilot.click("#lane Radio")  # 鼠标点“视频1”
+        await pilot.press("enter")
+        await pick(app, pilot, "视频 1")
         await pilot.pause()
         assert plan(app.project)[3:5] == [("P", 52, 61), ("B", 61, 75)]
         assert [c.video for c in project.load(app.project.path).cuts] == [2, 1]
@@ -430,7 +431,6 @@ async def test_switching_in_the_ui(show, source, size):
         await finish(app, pilot)
         assert_follows_plan(app.outputs[0], app.project)
         assert_sound(app.outputs[0], source)
-        assert "来源" in screen_text(app)
 
         app.go(tui.TIMELINE)
         app.move_cursor(65)
@@ -440,8 +440,8 @@ async def test_switching_in_the_ui(show, source, size):
         await pilot.press("delete", "2")
         assert app.messages[-2:] == ["光标处没有切换点", "视频2 在这里没有画面"]
         await pilot.press("3")
-        assert app.messages[-1] == "没有视频3"
-        assert_no_color(app)
+        assert app.messages[-1] == "没有视频 3"
+        assert_palette(app)
 
 
 async def test_change_which_camera_is_main(show):
@@ -450,12 +450,10 @@ async def test_change_which_camera_is_main(show):
         await aligned(app, pilot, show, "P.mp4", "B.mp4", "mic.wav")
         assert [c.file.stem for c in app.project.video] == ["P"]  # 更长的是视频1
         for name, lane in (("P.mp4", 2), ("B.mp4", 0)):
-            app.clip = next(c for c in app.project.videos if c.file.name == name)
-            app.show_files()
-            app.press("mic", lane)
+            await file_menu(app, pilot, name, f"视频 {lane + 1}")
             await finish(app, pilot)
         assert {n: [c.file.stem for c in lane] for n, lane in app.project.lanes.items()} == {1: ["B"], 3: ["P"]}
-        assert "视频3 手动" in screen_text(app)
+        assert "视频 3" in screen_text(app)
         assert app.project.default_output.name == "B_synced.mkv"
         await pilot.press("f5")  # 重新对齐时，手动指定的不动
         await finish(app, pilot)
@@ -466,9 +464,10 @@ async def test_single_camera_cannot_switch(show):
     app = tui.BootlegApp()
     async with app.run_test(size=SIZE) as pilot:
         await aligned(app, pilot, show, "A.mp4", "mic.wav")
-        await pilot.press("f3", "2")
-        assert "只有一路视频" in app.messages[-1]
-        assert not app.query_one("#scenerow").display and "成片" not in screen_text(app).split("L 日志")[0]
+        app.go(tui.TIMELINE)
+        await pilot.press("2")
+        assert "没有视频 2" in app.messages[-1]
+        assert "视频源" not in screen_text(app) and "输出" not in screen_text(app)
 
 
 @pytest.mark.parametrize("size", [SIZE, (80, 24)])
@@ -483,18 +482,27 @@ async def test_everything_at_once(show, tmp_path, size):
         await aligned(app, pilot, show, "A.mp4", "P.mp4", "Q.mp4", "R.mp4",
                       "mic.wav", "mic2.wav", "mic3.wav", "mic4.wav")
         assert len(app.project.lanes) == 4 and len(app.project.tracks) == 8
-        await pilot.press("f3")
+        app.go(tui.TIMELINE)
         await pilot.pause()
         text = screen_text(app)
-        assert all(x in text for x in ("视频4", "成片", "机位4", "0:00:00"))
-        for page, id in ((tui.LEVELS, "track"), (tui.EXPORT, "audio")):
+        assert all(x in text for x in ("视频 4", "输出", "机位 4", "0:00:00", "视频源"))
+        assert_palette(app)
+        for page, id in ((tui.LEVELS, "track"), (tui.EXPORT, "method")):
             app.go(page)
             await pilot.pause()
-            radios = [r for r in app.query_one(f"#{id}").query(tui.Radio) if r.display]
-            assert len(radios) == 8 + (id == "audio")
-            box = app.query_one("#pages").region
-            assert all(r.region.width >= 8 and box.contains_region(r.region) for r in radios), page
-        assert_no_color(app)
+            line = screen_text(app).splitlines()[app.query_one(f"#{id}").region.y]
+            assert all(name in line for _, name in app.query_one(f"#{id}").options), page
+        await reach(app, pilot, "audio")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert all(name in screen_text(app) for name in tui.NAMES.values())
+        await pilot.press("escape")
+        await reach(app, pilot, "attach")
+        await pilot.press("enter", "space", "down", "space", "down", "space", "enter")
+        await pilot.pause()
+        assert len(app.project.export.attach) == 3
+        await change(app, pilot, "audio", "混音")
+        assert row(app, "mix-mic4").value == "0.0 dB" and row(app, "mix-original4").value == "不加入"
 
 
 def test_switching_back_at_a_switch_point(cameras, tmp_path):
@@ -507,35 +515,22 @@ def test_switching_back_at_a_switch_point(cameras, tmp_path):
     assert [(c.start, c.video) for c in p.cuts] == [(start, 2)]
 
 
-@pytest.mark.parametrize("size", [SIZE, (80, 24)])
-async def test_only_one_camera_is_selected(show, size):
-    """点了没有画面的那一路：切不过去，选项回到原来的，之后照常能切换。"""
+async def test_camera_without_picture_cannot_be_chosen(show):
+    """选了没有画面的那一路：切不过去，原因写在底部，之后照常能切换。"""
     app = tui.BootlegApp()
-    async with app.run_test(size=size) as pilot:
+    async with app.run_test(size=(80, 24)) as pilot:
         await aligned(app, pilot, show, "P.mp4", "A.mp4", "B.mp4", "mic.wav")
         app.go(tui.TIMELINE)
-        await pilot.pause()
-        radios = list(app.query_one("#lane").query(tui.Radio))[:2]
-
-        async def click(video):
-            await pilot.click(radios[video - 1])
-            await pilot.pause()
-            return [r.value for r in radios]
-
-        main = next(n for n, lane in app.project.lanes.items() if lane[0].file.stem == "A")
-        other = 3 - main
+        other = next(n for n, lane in app.project.lanes.items() if lane[0].file.stem == "P")
         app.move_cursor(5)  # 只有 A 有画面
-        await pilot.pause()
         for _ in range(2):
-            assert (await click(other))[main - 1:main] == [True] and sum(r.value for r in radios) == 1
-            app.query_one(tui.Status).show("导出", 0.2)  # 导出时也看得到原因
-            await pilot.pause()
-            assert "在这里没有画面" in screen_text(app)
-            app.query_one(tui.Status).clear()
+            await pilot.press("enter")
+            await pick(app, pilot, f"视频 {other}")
+            assert "在这里没有画面" in screen_text(app) and not app.project.cuts
         app.move_cursor(25)
-        await pilot.pause()
-        now = [r.value for r in radios].index(True) + 1
-        assert (await click(3 - now))[now - 1] is False and sum(r.value for r in radios) == 1
+        now = next(s.video for s in app.project.scenes() if s.start <= 25 < s.end)
+        await pilot.press("enter")
+        await pick(app, pilot, f"视频 {3 - now}")
         assert app.project.cuts
 
 
@@ -565,26 +560,3 @@ def test_bad_cut_in_the_project_file(cameras, tmp_path):
     p.path.write_text(p.path.read_text() + "\n[[cut]]\nstart = 3\nvideo = 7\n")
     with pytest.raises(BootlegError, match="1 到 4"):
         project.load(p.path)
-
-
-@pytest.mark.parametrize("size", [(110, 32), (100, 30), (80, 24)])
-async def test_every_sound_option_is_visible(show, size):
-    """4 路视频加 4 个机位时，声音和附带的每个选项都完整显示，不被裁掉。"""
-    for n in ("Q.mp4", "R.mp4"):
-        shutil.copy(show / "P.mp4", show / n)
-    for n in ("m2.wav", "m3.wav", "m4.wav"):
-        shutil.copy(show / "mic.wav", show / n)
-    app = tui.BootlegApp()
-    async with app.run_test(size=size) as pilot:
-        await aligned(app, pilot, show, "A.mp4", "B.mp4", "C.mp4", "P.mp4", "Q.mp4", "R.mp4",
-                      "mic.wav", "m2.wav", "m3.wav", "m4.wav")
-        app.details = True
-        app.go(tui.EXPORT)
-        await pilot.pause()
-        for row, count in (("#audiorow", 9), ("#attachrow", 7)):
-            row = app.query_one(row)
-            options = [w for w in row.query("Radio, Check") if w.display]
-            assert len(options) == count
-            for w in options:
-                assert row.region.contains_region(w.region), str(w.label)
-                assert w.region.width >= w.get_content_width(row.size, app.size), str(w.label)

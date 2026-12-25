@@ -16,4 +16,5 @@ def desktop_calls(monkeypatch):
     calls = []
     monkeypatch.setattr(desktop, "_open", calls.append)
     monkeypatch.setattr(desktop, "MAC", True)
+    monkeypatch.setattr(desktop, "dark", lambda: True)
     return calls

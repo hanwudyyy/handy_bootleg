@@ -1,4 +1,4 @@
-"""检查对齐：左耳原声，右耳录音。"""
+"""试听对齐：左声道原声，右声道录音。"""
 
 import subprocess
 
@@ -9,7 +9,7 @@ from scipy.io import wavfile
 from bootleg import cli, project, render, tui
 from bootleg.ffmpeg import BootlegError
 from test_multicam import cameras, show, source  # noqa: F401
-from test_tui import SIZE, aligned, assert_no_color, finish, screen_text
+from test_tui import SIZE, aligned, finish, screen_text
 
 
 def lag(path, begin, end):
@@ -30,7 +30,7 @@ def p(show):
 def test_three_places_and_both_ears(p, tmp_path):
     said = []
     command = render.render_check(p, tmp_path, log=said.append)
-    assert command[0] == "ffplay" and command[-1] == str(tmp_path / "check.wav") and "左耳原声" in said[0]
+    assert command[0] == "ffplay" and command[-1] == str(tmp_path / "check.wav") and "L 原声" in said[0]
     rate, sound = wavfile.read(command[-1])
     assert len(sound) == round(15.8 * rate) and np.abs(sound).max() <= 0.91
     loud = np.sqrt((sound[: 5 * rate] ** 2).mean(0))
@@ -69,7 +69,7 @@ def test_command_line(p, monkeypatch, capsys):
     played = []
     monkeypatch.setattr(render.subprocess, "run", lambda c, **o: played.append(c) if c[0] == "ffplay" else real(c, **o))
     assert cli.main(["preview", str(p.path), "--check"]) == 0
-    assert played[0][-1].endswith("check.wav") and "右耳" in capsys.readouterr().out
+    assert played[0][-1].endswith("check.wav") and "R 机位1" in capsys.readouterr().out
     assert not (p.path.parent / ".bootleg-tmp").exists()
 
 
@@ -92,15 +92,15 @@ async def test_in_the_interface(show, monkeypatch, size):
     app = tui.BootlegApp()
     async with app.run_test(size=size) as pilot:
         await pilot.press("f7")
-        assert not played and "对齐" in app.messages[-1] and "检查对齐" not in screen_text(app)
+        assert not played and "对齐" in app.messages[-1] and "未对齐" in app.messages[-1]
         await aligned(app, pilot, show, "A.mp4", "B.mp4", "mic.wav")
-        assert "[检查对齐 F7]" in screen_text(app) and "F7" in app.messages[-1]
-        assert_no_color(app)
+        assert "试听" in screen_text(app)
+        app.clip = app.project.mic1[0]
         for page in range(4):
             app.go(page)
             await pilot.press("f7")
             await finish(app, pilot)
-            assert len(played) == page + 1 and "左耳原声" in screen_text(app)
+            assert len(played) == page + 1 and "L 原声" in screen_text(app)
     assert not (show / ".bootleg-tmp").exists()
 
 
@@ -108,7 +108,6 @@ async def test_nothing_to_compare(show):
     app = tui.BootlegApp()
     async with app.run_test(size=SIZE) as pilot:
         await aligned(app, pilot, show, "mic.wav")
-        assert "[检查对齐 F7]" not in screen_text(app)
         await pilot.press("f7")
         await finish(app, pilot)
-        assert "无法用听的方式检查" in app.messages[-1]
+        assert "无法试听对齐" in app.messages[-1]

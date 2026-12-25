@@ -1,10 +1,8 @@
 """检查结果：把分散在各处的情况汇总成一张清单，需要处理的排在前面。"""
 
 from dataclasses import dataclass
-from datetime import datetime
-from pathlib import Path
 
-from . import levels, render, settings, temp
+from . import levels, render
 from .ffmpeg import BootlegError
 from .project import MANUAL, MICS, NAMED, ORIGINALS, STAMPED, TRACK_NAMES
 
@@ -15,25 +13,27 @@ ORDER = "!·✓"  # 需要处理、供参考、没问题
 class Finding:
     mark: str
     text: str
-    hint: str = ""  # 界面里按回车会做什么
-    action: tuple = ()  # ("clip", 文件) ("gain", 音轨) ("gap", 编号) ("time", 秒) ("level", 音轨, 秒) ("open", 工程) ("place",) ("clean",)
 
 
-def start():
-    """还没有素材时：最近的工程，以及新工程放在哪里。"""
-    found = [Finding("·", f"{path.stem}   {datetime.fromtimestamp(path.stat().st_mtime):%m-%d %H:%M}   {_short(path.parent)}",
-                     "继续", ("open", path)) for path in settings.recent()]
-    if left := temp.leftovers():
-        found.insert(0, Finding("!", f"上次中断留下的中间文件，共 {render.show_size(temp.size(left))}", "删除", ("clean",)))
-    folder = settings.folder()
-    if folder is not None:
-        found.append(Finding("·", f"新工程放在{' ' + _short(folder) if folder else '素材旁边'}", "更改", ("place",)))
-    return found
-
-
-def _short(folder):
-    folder, home = Path(folder), Path.home()
-    return f"~/{folder.relative_to(home)}" if folder.is_relative_to(home) else str(folder)
+def report(p):
+    """对齐结果：[(项目, 内容, 颜色)]，颜色见 widgets.GLYPHS。只列事实。"""
+    clips = p.files
+    missing = [c.file.name for c in clips if c.position is None]
+    named = [c.file.name for c in clips if c.match == NAMED]
+    rows = [("文件", f"{len(clips) - len(missing) - len(named)}/{len(clips)} 已对齐", "glacier" if missing or named else "mint")]
+    rows += [("未匹配", name, "coral") for name in missing]
+    rows += [("无法比对", f"{name}，按文件名排列", "amber") for name in named]
+    if missing:
+        return rows
+    mics = [t for t in p.tracks if t not in ORIGINALS]
+    for track in mics or p.tracks:
+        if (peak := levels.peak_after(p, track)) > 0.05:
+            rows.append((TRACK_NAMES[track], f"峰值 {peak:+.1f} dBFS，削波", "amber"))
+    if gaps := p.gap_list():
+        rows.append(("视频", f"空档 {len(gaps)} 处，" + (
+            f"{render.clock(gaps[0][0])}–{render.clock(gaps[0][1])}" if len(gaps) == 1 else
+            f"共 {render.clock(sum(b - a for a, b in gaps))}"), "glacier"))
+    return rows
 
 
 def collect(p):
@@ -41,7 +41,7 @@ def collect(p):
     clips = p.files
     missing = [c for c in clips if c.position is None]
     if missing:
-        return [Finding("!", f"{c.file.name} 对不上", "填写位置", ("clip", c)) for c in missing]
+        return [Finding("!", f"{c.file.name} 对不上") for c in missing]
     try:
         p.check()
     except BootlegError as e:
@@ -53,8 +53,7 @@ def collect(p):
 def _files(p, clips):
     named = [c for c in clips if c.match == NAMED]
     if named:
-        yield Finding("!", f"{len(named)} 个录音无法比对，按文件名首尾相接，请核对",
-                      "去核对", ("time", named[0].position))
+        yield Finding("!", f"{len(named)} 个录音无法比对，按文件名首尾相接，请核对")
     elif len(clips) > 1:
         yield Finding("✓", f"{len(clips)} 个文件全部有位置")
     stamped = [c.file.name for c in clips if c.match == STAMPED]
@@ -62,7 +61,7 @@ def _files(p, clips):
         yield Finding("✓", f"按录音机时间戳定位：{'、'.join(stamped)}")
     for clip in clips:
         if clip.match == MANUAL:
-            yield Finding("·", f"{clip.file.name} 的位置是手动填写的", "去查看", ("clip", clip))
+            yield Finding("·", f"{clip.file.name} 的位置是手动填写的")
     for track in MICS:
         for a, b in zip(p.clips(track), p.clips(track)[1:]):
             if abs(a.to_timeline(a.media.duration) - b.position) < 1e-4:
@@ -71,7 +70,7 @@ def _files(p, clips):
 
 def _picture(p):
     if not p.videos:
-        yield Finding("·", "没有视频：可以只导出声音，或配上黑场、图片", "去配图", ("gap", 1))
+        yield Finding("·", "没有视频：可以只导出声音，或配上黑场、图片")
         return
     scenes = p.scenes()
     filled = {}  # 没有切换点要求、自动换上另一路的
@@ -81,13 +80,12 @@ def _picture(p):
             filled.setdefault(scene.video, []).append(scene)
     for video, parts in filled.items():
         yield Finding("·", f"{len(parts)} 处共 {render.clock(sum(s.end - s.start for s in parts))} "
-                      f"没有主画面，自动用视频{video}", "去查看", ("time", parts[0].start))
+                      f"没有主画面，自动用视频{video}")
     for clip in [c for c in p.converted if any(s.clip is c for s in scenes)]:
         yield Finding("·", f"{clip.file.name} 规格不同，导出视频时只转换这一段："
-                      f"{render.difference(clip, p.reference)}", "去查看", ("time", clip.position))
+                      f"{render.difference(clip, p.reference)}")
     for i, (a, b, picture) in enumerate(p.visuals(), 1):
-        yield Finding("·", f"画面空档 {i}（{render.clock(b - a)}）：{picture.name if picture else '黑场'}",
-                      "去设置", ("gap", i))
+        yield Finding("·", f"画面空档 {i}（{render.clock(b - a)}）：{picture.name if picture else '黑场'}")
     if not p.gap_list():
         yield Finding("✓", "画面没有空档")
 
@@ -102,21 +100,18 @@ def _sound(p):
         if peak > 0.05 and (track in mics or not mics or track in used):
             clean = False
             if p.export.sound.get("depth") == 32 and p.export.sound["codec"] == "pcm":
-                yield Finding("·", f"{name}峰值 {levels.signed(peak)} dB，float 会保留，但直接播放会爆", "增益设为自动",
-                              ("gain", track))
+                yield Finding("·", f"{name}峰值 {levels.signed(peak)} dB，float 会保留，但直接播放会爆")
                 continue
-            yield Finding("!", f"{name}导出会削顶（峰值 {levels.signed(peak)} dB）", "增益设为自动",
-                          ("gain", track))
+            yield Finding("!", f"{name}导出会削顶（峰值 {levels.signed(peak)} dB）")
         if track in ORIGINALS and mics:
             continue
         spots = levels.clip_spots(levels.summary(p, track)[2])
         if spots and not p.levels[track].declip:
-            yield Finding("·", f"{name}录音本身有 {len(spots)} 处爆音", "去查看", ("level", track, spots[0]))
+            yield Finding("·", f"{name}录音本身有 {len(spots)} 处爆音")
         gaps = [(a, b) for a, b, _, clip in render._pieces(p, track, 0.0, p.end, False)
                 if clip is None and b - a >= 0.5]
         if gaps and track not in ORIGINALS:
-            yield Finding("·", f"{name}有 {len(gaps)} 处共 {render.clock(sum(b - a for a, b in gaps))} 没有录音",
-                          "去查看", ("time", gaps[0][0]))
+            yield Finding("·", f"{name}有 {len(gaps)} 处共 {render.clock(sum(b - a for a, b in gaps))} 没有录音")
         if any(c.mixed_phase for c in p.clips(track)):
             yield Finding("·", f"{name}与原声只有部分频段反相，不适合混在一起")
     if p.tracks and clean:

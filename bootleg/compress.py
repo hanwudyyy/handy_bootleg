@@ -1,4 +1,4 @@
-"""降编码的设置：成片的画面和声音各自压到多小、用什么编码器。"""
+"""重编码的设置：成片的画面和声音各自压到多小、用什么编码器。"""
 
 import math
 import subprocess
@@ -26,7 +26,7 @@ class Video:
 
     def __post_init__(self):
         if self.codec not in NAMES or self.height not in (0, *HEIGHTS):
-            raise BootlegError("视频降编码的设置无效")
+            raise BootlegError("视频重编码的设置无效")
         if self.rate not in RATES and not (isinstance(self.rate, (int, float)) and 0.1 <= self.rate <= 500):
             raise BootlegError("视频码率应在 0.1 到 500 Mbps 之间")
 
@@ -39,7 +39,7 @@ class Video:
         return float(round(rate)) if rate >= 10 else max(0.1, round(rate, 1))
 
     def media(self, source):
-        """成片的画面规格：以原片为准，摆正方向，换成降编码后的编码和尺寸。"""
+        """成片的画面规格：以原片为准，摆正方向，换成重编码后的编码和尺寸。"""
         s = source.video
         num, den = map(int, s.get("sample_aspect_ratio", "1:1").replace("N/A", "1:1").split(":"))
         width, height = s["width"] * (num / den if num and den else 1), s["height"]
@@ -82,7 +82,7 @@ class Sound:
     def __post_init__(self):
         if (self.codec not in ("aac", "pcm") or self.kbps not in KBPS or self.depth not in DEPTHS
                 or self.rate not in (0, *SAMPLE_RATES)):
-            raise BootlegError("音频降编码的设置无效")
+            raise BootlegError("音频重编码的设置无效")
 
     def sample_rate(self, source):
         rate = min(self.rate or source, source)

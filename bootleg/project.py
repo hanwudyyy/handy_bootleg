@@ -43,11 +43,7 @@ STAMPED = "时间戳"  # 按录音机写入的时间定位
 NAMED = "按文件名"  # 没有任何依据，按文件名顺序首尾相接
 ALONE = "单独"  # 只有这一个录音，就是时间线本身
 MANUAL = "手动"  # match 为此值的文件，重新对齐时保留位置
-PRESETS = {  # 导出页的预设和说明
-    "原样存档": "画面不重编码，声音无损",
-    "上传分享": "mp4，H.264 + AAC，网站和手机都能放",
-    "只要声音": "wav，24 bit 无损",
-}
+METHODS = {"copy": "无重编码", "encode": "重编码", "sound": "仅音频"}  # 导出方式
 NEGLIGIBLE_DRIFT = 0.001  # 秒；文件全长累计漂移小于此值就不重采样
 
 
@@ -184,8 +180,8 @@ class Export:
     end: str = ""
     format: str = ""  # 空表示没有特意选过；wav 表示只要声音
     fast: bool = True  # 画面需要编码时速度优先
-    video: dict = field(default_factory=dict)  # 降编码，compress.Video 的各项；空表示原样复制
-    sound: dict = field(default_factory=dict)  # 降编码，compress.Sound 的各项；空表示无损
+    video: dict = field(default_factory=dict)  # 重编码，compress.Video 的各项；空表示原样复制
+    sound: dict = field(default_factory=dict)  # 重编码，compress.Sound 的各项；空表示无损
 
 
 @dataclass
@@ -438,29 +434,16 @@ class Project:
         """导出格式；wav 表示只要声音。"""
         return self.export.format or ("mkv" if self.videos else "wav")
 
-    def presets(self):
-        """{预设: 要改的导出设置}，只列出适用的。"""
-        keep = self.export.format if self.export.format in ("mkv", "mp4", "mov") else self.video_format
-        found = {"原样存档": dict(format=keep, video={}, sound={})} if self.videos else {}
-        share = {"codec": "h264"}
-        if not self.videos or all(self._light(c, Video(**share)) for c in self.videos):
-            share = {}  # 画面是生成的，或者本来就不大，再压一遍没有好处
-        found["上传分享"] = dict(format="mp4", video=share, sound={"codec": "aac"})
-        found["只要声音"] = dict(format="wav", video=self.export.video, sound={})
-        return found
-
-    def _light(self, clip, video):
-        """已经是 H.264，码率也不比降编码后的高。"""
-        s = clip.media.video
-        return (clip not in self.converted and s["codec_name"] == "h264" and s.get("pix_fmt") in ("yuv420p", "yuvj420p")
-                and clip.file.stat().st_size * 8 / clip.media.duration <= video.mbps(s) * 1.1e6)
+    @property
+    def methods(self):
+        """可选的导出方式：画面是生成的就谈不上无重编码，没有声音就不能只导出音频。"""
+        return [m for m in METHODS if (m != "copy" or self.videos) and (m != "sound" or self.tracks)]
 
     @property
-    def preset(self):
-        """现在的设置是哪个预设；都不是就返回 None。"""
-        full = lambda video, sound: (video and Video(**video), sound and Sound(**sound))
-        return next((name for name, want in self.presets().items() if self.format == want["format"]
-                     and full(self.export.video, self.export.sound) == full(want["video"], want["sound"])), None)
+    def method(self):
+        if self.format == "wav":
+            return "sound"
+        return "encode" if not self.videos or self.export.video or self.export.sound else "copy"
 
     def follow_output(self, output, aac=None):
         """按输出文件的扩展名改格式；aac 是换成 .m4a 时用的设置。"""
@@ -576,7 +559,7 @@ class Project:
     def text(self):
         """工程文件的内容。"""
         lines = [
-            "# bootleg 工程文件，可以手动修改；用 bootleg 命令调整后会重写，自己加的注释不会保留",
+            "# handy_bootleg 工程文件，可以手动修改；用 bootleg 命令调整后会重写，自己加的注释不会保留",
             "# position：在时间线上的位置（秒）。视频指第一帧画面，录音指文件开头",
         ]
         if self.size != "auto":

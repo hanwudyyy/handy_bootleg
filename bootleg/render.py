@@ -39,8 +39,8 @@ def export(project, output, audio="mic1", attach=(), mix=None, fill=False, start
     """audio 为音轨名（original、mic1 等，见 project.TRACKS）或 mix；mix 是 {音轨: dB}；fill 用原声补录音空档。
 
     输出 .wav、.m4a 时只要声音；没有视频时画面用工程里设置的黑场或图片。
-    video、sound 是降编码的设置（compress.Video、compress.Sound 的各项），不给就原样复制画面、无损保存声音。
-    fast 是硬件编码以速度优先，降编码和转换规格时都用。
+    video、sound 是重编码的设置（compress.Video、compress.Sound 的各项），不给就原样复制画面、无损保存声音。
+    fast 是硬件编码以速度优先，重编码和转换规格时都用。
     """
     project.check()
     output = Path(output)
@@ -159,7 +159,7 @@ def render_preview(project, folder, at=0.0, duration=30.0, audio="mic1", mix=Non
                   log=lambda text: None if text.startswith("输出") else log(text))
     names = " → ".join(TRACK_NAMES.get(t, "混音") for t in [audio, *others])
     log(f"预览    按 a 切换音轨（{names}），左右方向键快进快退，q 关闭")
-    return ["ffplay", "-v", "error", "-nostats", "-autoexit", "-window_title", "bootleg 预览",
+    return ["ffplay", "-v", "error", "-nostats", "-autoexit", "-window_title", "handy_bootleg 预览",
             str(path)]
 
 
@@ -184,7 +184,7 @@ def render_check(project, folder, track=None, only=None, seconds=5.0, log=print)
         for a, b, _, clip in _pieces(project, track, 0.0, project.end, False)
         if clip and min(b, y) - max(a, x) >= 1 and (only is None or only is clip or only is camera)]
     if not spots:
-        raise BootlegError(f"{only.file.name if only else '录音'}没有与原声重叠的部分，无法用听的方式检查")
+        raise BootlegError(f"{only.file.name if only else '录音'}没有与原声重叠的部分，无法试听对齐")
     spots.sort()
     total, windows = sum(b - a for a, b, _ in spots), []
     for share in (0.03, 0.5, 0.97):
@@ -215,10 +215,9 @@ def render_check(project, folder, track=None, only=None, seconds=5.0, log=print)
         parts += [part * np.minimum(0.1 / loud, 0.9 / peak), np.zeros((19200, 2), np.float32)]  # 两耳一样响
     path = Path(folder, "check.wav")
     wavfile.write(path, 48000, np.concatenate(parts[:-1]).astype(np.float32))
-    log(f"检查    左耳原声，右耳{TRACK_NAMES[track]}：{'、'.join(clock(a) for a, *_ in windows)}。"
-        "没有回声就是对上了，q 关闭")
+    log(f"试听    L 原声，R {TRACK_NAMES[track]}：{'、'.join(clock(a) for a, *_ in windows)}")
     return ["ffplay", "-v", "error", "-nostats", "-autoexit", "-showmode", "waves",
-            "-window_title", "bootleg 检查对齐：左耳原声，右耳录音", str(path)]
+            "-window_title", "handy_bootleg 对齐试听：L 原声，R 录音", str(path)]
 
 
 def check(project, track=None):
@@ -243,7 +242,7 @@ def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, sta
     size, before, extra = sizes(project, output, audio, attach, mix, fill, start, stop, video, sound)
     video, sound = _compression(project, Path(output), attach, video, sound)
     stream = (video.media(_source(project)) if video else _source(project)).video
-    count, converted, lanes, work = 0, [], {}, 0.0
+    count, converted, lanes = 0, [], {}
     for scene in () if sound_only else project.scenes():
         clip, used = scene.clip, min(stop, scene.end) - max(start, scene.start)
         if used > 0:
@@ -251,9 +250,6 @@ def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, sta
             lanes[scene.video] = lanes.get(scene.video, 0.0) + used
             if clip in project.converted:
                 converted.append(used)
-            # 实测用时：读原片约占三分之一，编码成片约占三分之二
-            work += sum(n * s["width"] * s["height"] * frame_rate(s) / 3
-                        for n, s in ((1, clip.media.video), (2, stream))) * used
     gaps = [(min(b, stop) - max(a, start), p) for a, b, p in project.visuals() if a < stop and b > start]
     pictures = {"图片" if p else "黑场" for _, p in gaps}
     shape = f"{stream['codec_name']} {stream['width']}x{stream['height']}"
@@ -275,7 +271,7 @@ def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, sta
         if len(project.lanes) > 1:
             scene.insert(1, ("来源", "，".join(f"视频{n} {clock(t)}" for n, t in sorted(lanes.items()))))
         if video and hardware():
-            scene.insert(1, ("用时", f"大约 {clock(work / SPEED[fast])}，视电脑而定"))
+            scene.insert(1, ("用时", f"大约 {clock(encode_time(project, start, stop, stream, fast))}，视电脑而定"))
     sources = lambda track: list(mix) if track == "mix" else [track]
     peaks, rates, names = [], [], []
     for n, track in enumerate((audio, *attach)):
@@ -301,11 +297,22 @@ def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, sta
         ("无录音", ("，".join(silent) + ("，用原声补上" if fill and audio not in ORIGINALS else "，静音"))
          if silent else "无"),
         ("大小", f"约 {show_size(size)}"
-         + (f"（不降编码约 {show_size(before)}{'，不会变小' if size >= before else ''}）" if video or sound else "")
+         + (f"（不重编码约 {show_size(before)}{'，不会变小' if size >= before else ''}）" if video or sound else "")
          + (f"，中间文件约 {show_size(extra)}" if extra else "")
          + (f"，磁盘剩余 {show_size(free)}" if free is not None else "")
          + ("（空间不够）" if free is not None and free < size + extra else "")),
     ]
+
+
+def encode_time(project, start, stop, stream, fast):
+    """画面全部重新编码大约要多少秒；stream 是成片的画面规格。"""
+    work = 0.0
+    for scene in project.scenes():
+        used = max(0.0, min(stop, scene.end) - max(start, scene.start))
+        # 实测用时：读原片约占三分之一，编码成片约占三分之二
+        work += sum(n * s["width"] * s["height"] * frame_rate(s) / 3
+                    for n, s in ((1, scene.clip.media.video), (2, stream))) * used
+    return work / SPEED[fast]
 
 
 def free_space(output):
@@ -315,7 +322,7 @@ def free_space(output):
 
 def sizes(project, output, audio="mic1", attach=(), mix=None, fill=False, start=None, end=None,
           video=None, sound=None, fast=True):
-    """估算 (成片, 不降编码时的成片, 导出过程中的中间文件) 的字节数。"""
+    """估算 (成片, 不重编码时的成片, 导出过程中的中间文件) 的字节数。"""
     start, stop = start or 0.0, min(end or project.end, project.end)
     video, sound = _compression(project, output, attach, video, sound)
     size = extra = 0.0
@@ -374,7 +381,7 @@ def _check_audio(project, audio, attach, mix):
 
 
 def _compression(project, output, attach, video, sound):
-    """检查降编码的设置与输出格式是否相配，返回 (Video 或 None, Sound 或 None)。"""
+    """检查重编码的设置与输出格式是否相配，返回 (Video 或 None, Sound 或 None)。"""
     ext = output.suffix.lower()
     video, sound = Video(**video) if video else None, Sound(**sound) if sound else None
     if ext in SOUND_ONLY:
@@ -386,7 +393,7 @@ def _compression(project, output, attach, video, sound):
             raise BootlegError("只要声音时，AAC 请保存为 .m4a，PCM 请保存为 .wav")
         return None, sound
     if video and not project.videos:
-        raise BootlegError("没有视频时，画面是生成的，本来就很小，不需要降编码")
+        raise BootlegError("没有视频时，画面是生成的，本来就很小，不需要重编码")
     return video, sound
 
 
@@ -394,12 +401,12 @@ def _compression(project, output, attach, video, sound):
 
 
 def _compress(project, video, target, start, stop, tmp, dry_run, log, run, fast):
-    """降编码：把 [start, stop) 的每一段画面、空档都编码成 target 的规格，返回 entries。"""
+    """重编码：把 [start, stop) 的每一段画面、空档都编码成 target 的规格，返回 entries。"""
     parts = [(max(s.start, start), min(s.end, stop), s.clip, None) for s in project.scenes()]
     parts += [(max(a, start), min(b, stop), None, picture) for a, b, picture in project.visuals()]
     parts = sorted((p for p in parts if p[1] - p[0] > 0.001), key=lambda p: p[0])
     encoder, fps, entries = video.encoder(target.video, fast), frame_rate(target.video), []
-    log(f"降编码  画面 {target.video['codec_name']} {target.video['width']}x{target.video['height']}，"
+    log(f"重编码  画面 {target.video['codec_name']} {target.video['width']}x{target.video['height']}，"
         f"约 {video.mbps(target.video):g} Mbps")
     for n, (a, b, clip, picture) in enumerate(parts, 1):
         step, path = f"压缩 {n}/{len(parts)}", tmp / f"part{n}.mp4"

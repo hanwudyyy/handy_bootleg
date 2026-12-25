@@ -1,4 +1,4 @@
-"""降编码：画面压小后每一帧仍是原来那一帧，声音的格式按要求变，时间都不变。"""
+"""重编码：画面压小后每一帧仍是原来那一帧，声音的格式按要求变，时间都不变。"""
 
 import subprocess
 
@@ -10,7 +10,9 @@ from bootleg.compress import Sound, Video
 from bootleg.ffmpeg import BootlegError
 from test_multicam import cameras, multicam, show, shown  # noqa: F401
 from test_project import error_ms, source, stereo  # noqa: F401
-from test_tui import SIZE, aligned, assert_no_color, drop, finish, screen_text, type_in  # noqa: F401
+from test_tui import (  # noqa: F401
+    SIZE, aligned, assert_palette, change, drop, finish, method, row, screen_text, type_in,
+)
 
 SHAPE = (60, 80)
 
@@ -221,31 +223,25 @@ async def test_export_page(show, source, size):
     app = tui.BootlegApp()
     async with app.run_test(size=size) as pilot:
         await aligned(app, pilot, show, "A.mp4", "B.mp4", "mic.wav")
-        app.details = True
         app.go(tui.EXPORT)
         await pilot.pause()
-        assert "video" not in app.export_options() and not app.query_one("#vraterow").display
-        app.press("vcodec", 1)
-        await pilot.pause()
-        assert app.query_one("#vraterow").display and not app.query_one("#vheightrow").display  # 原片比 720p 小
-        await type_in(app, pilot, "mbps", "2.5")
-        assert app.query_one("#vrate").pressed_index == 3
-        await type_in(app, pilot, "mbps", "abc")  # 无效输入恢复原值
-        assert app.query_one("#mbps").value == "2.5" and "Mbps" in app.messages[-1]
-        await type_in(app, pilot, "mbps", "0")
-        assert app.query_one("#mbps").value == "2.5"
-        app.press("acodec", 1)
-        app.press("format", 1)
-        await pilot.pause()
-        app.press("akbps", 2)
-        app.press("arate", 1)
-        await pilot.pause()
+        assert "video" not in app.export_options()
+        await method(app, pilot, "重编码")
+        await change(app, pilot, "vcodec", "H.265")
+        assert not row(app, "vheight").usable  # 原片比 720p 小
+        await type_in(app, pilot, "vrate", "2.5")
+        for bad in ("abc", "0"):  # 无效的不生效
+            await type_in(app, pilot, "vrate", bad)
+            assert app.focused.id == "edit" and "Mbps" in app.messages[-1]
+            await pilot.press("escape")
+            assert row(app, "vrate").value == "2.5 Mbps"
+        await change(app, pilot, "akbps", "192 kbps")
+        await change(app, pilot, "arate", "44.1 kHz")
         options = app.export_options()
         assert options["video"] == {"codec": "h265", "rate": 2.5, "height": 0}
         assert options["sound"] == {"codec": "aac", "kbps": 192, "depth": 24, "rate": 44100}
-        summary = str(app.query_one("#summary").render())
-        assert "2.5 Mbps" in summary and "AAC 192 kbps，44.1 kHz" in summary and "不降编码约" in summary
-        assert_no_color(app)
+        assert row(app, "arate").note == "源 48 kHz"
+        assert_palette(app)
         await pilot.press("f6")
         await finish(app, pilot)
         out = show / "A_synced.mp4"
@@ -253,36 +249,24 @@ async def test_export_page(show, source, size):
         assert_same_frames(out, app.project)
         assert abs(error_ms(stereo(out), source, 50, 50)) <= 1
 
-        app.press("kind", 0)  # 只要声音时换成 m4a，视频板块收起
-        await pilot.pause()
-        assert app.query_one("#output").value.endswith("A_synced.m4a")
-        assert not app.query_one("#videosection").display and "video" not in app.export_options()
-        app.press("acodec", 2)
-        await pilot.pause()
-        assert app.query_one("#output").value.endswith("A_synced.wav") and app.query_one("#adepthrow").display
-        app.press("arate", 0)
-        await pilot.pause()
-        assert str(app.query_one("#pcmrate").render()) == "2304 kbps" and app.query_one("#pcmrate").region.right <= size[0]
-        app.press("adepth", 2)
-        await pilot.pause()
-        assert app.export_options()["sound"]["depth"] == 32 and "3072 kbps" in str(app.query_one("#summary").render())
-        for radio in app.query_one("#adepth").query(tui.Radio):
-            assert radio.region.width >= radio.get_content_width(app.size, app.size)
+        await method(app, pilot, "仅音频")
+        assert "video" not in app.export_options() and "sound" not in app.export_options()
+        await change(app, pilot, "adepth", "32-bit float")
+        assert app.export_options()["sound"]["depth"] == 32 and row(app, "abits").value == "3072 kbps"
         await type_in(app, pilot, "output", str(show / "mine.m4a"))
         assert app.project.export.sound["codec"] == "aac" and app.project.format == "wav"
-        app.press("acodec", 0)
-        await pilot.pause()
-        assert app.query_one("#output").value.endswith("mine.wav") and "sound" not in app.export_options()
+        await change(app, pilot, "acodec", "PCM")
+        assert app.target == show / "mine.wav"
+        await method(app, pilot, "重编码")
 
     app = tui.BootlegApp()
     async with app.run_test(size=size) as pilot:
         await drop(app, pilot, show / "A.toml")
         await finish(app, pilot)
         app.go(tui.EXPORT)
-        app.press("kind", 1)
         await pilot.pause()
-        assert app.export_options()["video"]["rate"] == 2.5 and app.query_one("#mbps").value == "2.5"
-        assert_no_color(app)
+        assert app.export_options()["video"]["rate"] == 2.5 and row(app, "vrate").value == "2.5 Mbps"
+        assert_palette(app)
 
 
 async def test_single_video_without_recording(show):
@@ -292,9 +276,7 @@ async def test_single_video_without_recording(show):
         await aligned(app, pilot, show, "A.mp4")
         app.go(tui.EXPORT)
         assert app.project.cut_only
-        app.press("vcodec", 2)
-        app.press("acodec", 1)
-        await pilot.pause()
+        await method(app, pilot, "重编码")
         assert not app.project.cut_only
         await pilot.press("f6")
         await finish(app, pilot)
@@ -330,14 +312,10 @@ async def test_speed_in_the_interface(show, size):
         await aligned(app, pilot, show, "A.mp4", "mic.wav")
         app.go(tui.EXPORT)
         await pilot.pause()
-        row = app.query_one("#vspeedrow")
-        assert not row.display  # 原样复制时用不到
-        app.press("vcodec", 1)
-        await pilot.pause()
-        assert row.display and app.query_one("#vspeed").pressed_index == 0 and app.export_options()["fast"]
-        app.press("vspeed", 1)
-        await pilot.pause()
+        assert row(app, "fast") is None  # 无重编码时用不到
+        await method(app, pilot, "重编码")
+        assert row(app, "fast").value == "快速" and app.export_options()["fast"] and "秒 ·" in screen_text(app)
+        await change(app, pilot, "fast", "标准")
         assert not app.export_options()["fast"] and not project.load(app.project.path).export.fast
-        app.query_one("#start").value = "0:01"
-        await pilot.pause()
+        await type_in(app, pilot, "range", "0:01 -")
         assert not app.export_options()["fast"]

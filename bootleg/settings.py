@@ -1,4 +1,4 @@
-"""用户设置，存在 ~/.config/handy-bootleg/settings.json：新工程放在哪里、最近打开过哪些工程。"""
+"""用户设置，存在 ~/.config/handy-bootleg/settings.json：新工程放在哪里、最近打开过哪些工程、界面外观。"""
 
 import json
 import os
@@ -46,6 +46,16 @@ def suggested(footage=None):
 
 def set_folder(text):
     _save(folder=text)
+
+
+def appearance():
+    """auto 跟随系统，或 dark、light。"""
+    saved = _load().get("appearance")
+    return saved if saved in ("dark", "light") else "auto"
+
+
+def set_appearance(name):
+    _save(appearance=name)
 
 
 def places():

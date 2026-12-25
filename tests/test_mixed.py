@@ -8,7 +8,9 @@ import pytest
 
 from bootleg import cli, ffmpeg, pipeline, project, render, tui
 from test_project import HEVC, SEGMENTS, X264, assert_synced, folder, source  # noqa: F401
-from test_tui import SIZE, aligned, assert_no_color, drop, files, finish, screen_text  # noqa: F401
+from test_tui import (  # noqa: F401
+    SIZE, aligned, assert_palette, change, drop, files, finish, method, row, screen_text,
+)
 
 SMALL = [*X264, "-vf", "scale=80:60,fps=15"]
 PRORES = ["-c:v", "prores_ks"]
@@ -144,14 +146,14 @@ async def test_mixed_clips_reach_the_timeline(files):
     app = tui.BootlegApp()
     async with app.run_test(size=(130, 32)) as pilot:
         await aligned(app, pilot, files, "A2.mp4", "B.mp4", "C.mp4", "2.wav")
-        assert app.ready and "80x60 → 160x120" in screen_text(app)
+        assert app.ready
         app.go(tui.TIMELINE)
         await pilot.pause()
-        assert "├A2.mp4" in screen_text(app)
+        assert " A2 " in screen_text(app)
         app.go(tui.EXPORT)
         await pilot.pause()
-        assert "1 段规格不同需转换（0:00:30）" in str(app.query_one("#summary").render())
-        assert_no_color(app)
+        assert row(app, "convert0").value == "A2.mp4" and row(app, "convert0").note == "80×60 → 160×120 · 0:30"
+        assert_palette(app)
 
 
 def test_chosen_size(folder, source, tmp_path, capsys):
@@ -189,22 +191,17 @@ async def test_choose_size_in_ui(files):
     app = tui.BootlegApp()
     async with app.run_test(size=(80, 24)) as pilot:
         await aligned(app, pilot, files, "A2.mp4", "B.mp4", "C.mp4", "2.wav")
-        app.details = True
         app.go(tui.EXPORT)
         await pilot.pause()
-        text = screen_text(app)
-        assert "160x120 0:00:30" in text and "80x60 0:00:50" in text
-        app.press("size", 1)
-        await pilot.pause()
-        assert app.project.size == "80x60" and "2 段规格不同" in str(app.query_one("#summary").render())
+        assert row(app, "size").value == "160×120" and row(app, "convert1") is None
+        await change(app, pilot, "size", "80×60")
+        assert app.project.size == "80x60" and [row(app, f"convert{i}").value for i in (0, 1)] == ["B.mp4", "C.mp4"]
         assert project.load(app.project.path).size == "80x60"
-        app.press("size", 0)
-        await pilot.pause()
+        await change(app, pilot, "size", "160×120")
         assert app.project.size == "auto"
-        app.press("kind", 0)
-        await pilot.pause()
-        assert not app.query_one("#sizerow").display
-        assert_no_color(app)
+        await method(app, pilot, "仅音频")
+        assert row(app, "size") is None
+        assert_palette(app)
 
 
 def test_source_is_never_overwritten(folder, tmp_path):
@@ -224,7 +221,7 @@ async def test_every_step_is_shown_and_cancellable(files, monkeypatch):
     subprocess.run(["ffmpeg", "-v", "error", "-i", str(files / "A.mp4"), *SMALL, "-c:a", "copy",
                     str(files / "A2.mp4")], check=True)
     shown = []
-    show = tui.Status.show
+    show = tui.Status.progress
 
     def record(self, label, fraction):
         show(self, label, fraction)
@@ -233,12 +230,13 @@ async def test_every_step_is_shown_and_cancellable(files, monkeypatch):
         if stop_at and stop_at in label:
             app.cancel.set()
 
-    monkeypatch.setattr(tui.Status, "show", record)
+    monkeypatch.setattr(tui.Status, "progress", record)
     stop_at = None
     app = tui.BootlegApp()
     async with app.run_test(size=SIZE) as pilot:
         await aligned(app, pilot, files, "A2.mp4", "B.mp4", "C.mp4", "2.wav")
         app.go(tui.TIMELINE)
+        await pilot.press("n")
         await drop(app, pilot, files / "poster.png")
         for stop_at in ("转换 A2.mp4", "空档 1 的画面", "合成", None):
             shown.clear()
@@ -266,3 +264,9 @@ def test_large_photo_is_decoded_once(folder, tmp_path):
     render._encode_fill(media, photo, 250, out, ffmpeg.run, "")
     assert time.time() - begin < 5
     assert len(frames(out)) == 250 and abs(ffmpeg.probe(out).duration - 10) < 0.01
+
+
+def test_readable_formats():
+    assert tui.readable("h264 1920x1080 yuv420p → hevc 3840x2160 yuv420p10le") == (
+        "H.264 1920×1080 4:2:0 8-bit → H.265 3840×2160 4:2:0 10-bit")
+    assert tui.readable("1080x1920 竖拍 旋转 90° prores yuv422p10le") == "1080×1920 竖拍 旋转 90° ProRes 4:2:2 10-bit"

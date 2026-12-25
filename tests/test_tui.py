@@ -9,9 +9,8 @@ import numpy as np
 import pytest
 from scipy.io import wavfile
 from textual import events
-from textual.widgets import DataTable
 
-from bootleg import cli, ffmpeg, levels, project, tui
+from bootleg import cli, ffmpeg, levels, project, settings, tui
 from test_bootleg import SR, music, packets
 from test_project import ORIGIN, assert_synced, center_and_corner, folder, source, stereo  # noqa: F401
 
@@ -48,12 +47,89 @@ async def aligned(app, pilot, folder, *names):
     await drop(app, pilot, *(folder / n for n in names))
     await pilot.press("f5")
     await finish(app, pilot)
+    if isinstance(app.screen, tui.Report):
+        await pilot.press("enter")
+        await pilot.pause()
+
+
+def listing(app):
+    """这一页的参数列表。"""
+    return app.query_one({tui.FILES: "#files", tui.LEVELS: "#level", tui.EXPORT: "#options"}[app.page])
+
+
+def row(app, id):
+    """参数列表里的一行；没有这一项则为 None。"""
+    return next((r for r in listing(app).items if r.id == id), None)
+
+
+async def reach(app, pilot, id):
+    """用 ↑↓ 走到某一行。"""
+    rows = listing(app)
+    rows.focus()
+    await pilot.press("home")
+    for _ in range(60):
+        if app.focused is rows and rows.current.id == id:
+            return
+        await pilot.press("down")
+    raise AssertionError(f"走不到 {id}")
+
+
+async def change(app, pilot, id, value):
+    """用 ←→ 把一行改成要的值。"""
+    await reach(app, pilot, id)
+    for key in ("left", "right"):
+        for _ in range(12):
+            if row(app, id).value == value:
+                await pilot.pause()
+                return
+            await pilot.press(key)
+    raise AssertionError(f"{id} 没有 {value}，现在是 {row(app, id).value}")
+
+
+async def write(pilot, app, text):
+    """在输入框里改成 text，按回车。"""
+    await pilot.pause()
+    assert app.focused.id == "edit"
+    await pilot.press("end", *["backspace"] * len(app.focused.value), *text, "enter")
+    await pilot.pause()
 
 
 async def type_in(app, pilot, id, text):
-    app.query_one(f"#{id}").focus()
-    app.query_one(f"#{id}").value = text
+    await reach(app, pilot, id)
     await pilot.press("enter")
+    await write(pilot, app, text)
+
+
+async def pick(app, pilot, name):
+    """在弹出的菜单里选一项。"""
+    await pilot.pause()
+    assert isinstance(app.screen, tui.Menu)
+    menu = app.screen.query_one(tui.Rows)
+    await pilot.press("home")
+    while menu.current.label != name:
+        at = menu.at
+        await pilot.press("down")
+        assert menu.at != at, f"菜单里没有 {name}"
+    await pilot.press("enter")
+    await pilot.pause()
+
+
+async def file_menu(app, pilot, file, name):
+    """文件页：在某个文件上按回车，选一项。"""
+    app.go(tui.FILES)
+    await reach(app, pilot, next(str(c.file) for c in app.project.files if c.file.name == file))
+    await pilot.press("enter")
+    await pick(app, pilot, name)
+
+
+async def method(app, pilot, name):
+    """导出页：用 ←→ 选导出方式。"""
+    app.query_one("#method").focus()
+    await pilot.press("left", "left")
+    while tui.METHODS[app.project.method] != name:
+        before = app.project.method
+        await pilot.press("right")
+        assert app.project.method != before, f"没有 {name}"
     await pilot.pause()
 
 
@@ -62,63 +138,75 @@ def screen_text(app):
                      for strip in app.screen._compositor.render_strips())
 
 
-def assert_no_color(app):
+def assert_palette(app):
+    """只用配色表里的颜色。"""
+    allowed = {color.lower() for color in tui.PALETTES[app.theme].values()}
     for strip in app.screen._compositor.render_strips():
         for segment in strip:
             style = segment.style
             for color in (style and style.color, style and style.bgcolor):
-                assert color is None or color.is_default, (segment.text, color)
+                assert color is None or color.name.lower() in allowed, (segment.text, color)
 
 
 @pytest.mark.parametrize("size", [SIZE, (80, 24)])
 async def test_whole_flow(files, source, size):
     app = tui.BootlegApp()
     async with app.run_test(size=size) as pilot:
-        assert_no_color(app)
-        await pilot.press("f3")  # 还没有素材，不能换页
-        assert app.page == tui.FILES
+        assert_palette(app)
+        await pilot.press("tab")  # 还没有素材，不能换页
+        assert app.page == tui.FILES and "未添加素材" in app.messages[-1]
         await aligned(app, pilot, files, "C.mp4", "2.wav", "1b.wav", "A.mp4", "1a.wav", "B.mp4")
-        assert app.ready and app.page == tui.FILES
+        assert app.ready and app.page == tui.FILES and app.focused.id == "files"
         mics = {frozenset(c.file.name for c in m) for m in (app.project.mic1, app.project.mic2)}
         assert mics == {frozenset(["1a.wav", "1b.wav"]), frozenset(["2.wav"])}
-        assert "机位1 自动" in screen_text(app) and "00:00:45.000" in screen_text(app)
-        assert_no_color(app)
-
-        await pilot.press("f3")
-        await pilot.pause()
-        text = screen_text(app)
-        assert "├A.mp4" in text and "空档1" in text and "机位2" in text
-        assert_no_color(app)
-        await pilot.press("n")
-        assert abs(app.cursor_time - 30) < 0.01
-        await drop(app, pilot, files / "poster.png")
-        assert app.project.gap_picture(1).name == "poster.png"
-
-        await pilot.press("f3")
-        await pilot.pause()
-        assert "-6" in screen_text(app) and "0 dB" in screen_text(app)
-        assert_no_color(app)
         rec1 = "mic1" if len(app.project.mic1) == 2 else "mic2"
-        app.press("track", tui.TRACKS.index(rec1))
+        await reach(app, pilot, str(files / "B.mp4"))
+        text = screen_text(app)
+        assert "机位 1" in text and "机位 2" in text and "起始 0:45.000" in text and "H.264 · 160×120 · 25p" in text
+        assert_palette(app)
+
+        await pilot.press("tab")
         await pilot.pause()
-        app.query_one("#waves").focus()
+        assert app.page == tui.LEVELS and "输出峰值" in screen_text(app)
+        assert_palette(app)
+        app.query_one("#track").focus()
+        for _ in range(3):
+            await pilot.press("left")
+        while app.track != rec1:
+            await pilot.press("right")
+        await pilot.press("down")
+        assert app.focused.id == "waves"
         await pilot.press("n")
-        assert 59.99 < app.cursor_time < 95  # 爆音都在 1b.wav
-        await pilot.click("#autobalance")
-        await pilot.click("#autogain")
+        assert 59.99 < app.cursor_time < 95  # 削波都在 1b.wav
+        for id in ("balance", "gain"):
+            await reach(app, pilot, id)
+            await pilot.press("a")
         await pilot.pause()
         level = app.project.levels[rec1]
         assert abs(level.left + 6) < 0.1 and level.right == 0
-        assert abs(levels.peak_after(app.project, rec1) + 1) < 0.01
+        assert abs(levels.peak_after(app.project, rec1) + 1) < 0.01 and row(app, "gain").note == "自动"
 
-        await pilot.press("f3")
+        await pilot.press("tab")
         await pilot.pause()
-        app.press("audio", tui.TRACKS.index(rec1))
-        app.query_one("#attach-original").value = True
+        text = screen_text(app)
+        assert app.page == tui.TIMELINE and " A " in text and "机位 2" in text and "╌" in text
+        assert_palette(app)
+        app.move_cursor(0)
+        await pilot.press("n")
         await pilot.pause()
-        summary = str(app.query_one("#summary").render())
-        assert "0:01:35" in summary and "3 段" in summary and "图片" in summary and "-1.0 dB" in summary
-        assert_no_color(app)
+        assert abs(app.cursor_time - 30) < 0.01 and app.gap == 1 and "0:30–0:45 · 0:15" in screen_text(app)
+        await drop(app, pilot, files / "poster.png")
+        assert app.project.gap_picture(1).name == "poster.png" and "poster.png" in screen_text(app)
+        assert_palette(app)
+
+        await pilot.press("tab")
+        await pilot.pause()
+        assert app.page == tui.EXPORT and app.focused.id == "method" and app.project.method == "copy"
+        assert "160×120" in row(app, "vcodec").note and row(app, "vcodec").value == "复制"
+        await change(app, pilot, "audio", tui.NAMES[rec1])
+        await change(app, pilot, "attach", "原声")
+        assert row(app, "peak").value == "-1.0 dBFS" and row(app, "acodec").value == "FLAC"
+        assert_palette(app)
         await pilot.press("f6")
         await finish(app, pilot)
     out = files / "A_synced.mkv"
@@ -131,19 +219,59 @@ async def test_whole_flow(files, source, size):
     assert abs(abs(stereo(out)).max() - 10 ** (-1 / 20)) < 0.01
 
 
+async def test_result_is_shown_once(files):
+    """对齐结果只在对齐之后弹一次，只列事实；之后任何一页都不再出现。"""
+    app = tui.BootlegApp()
+    async with app.run_test(size=(80, 24)) as pilot:
+        await drop(app, pilot, *(files / n for n in ("A.mp4", "B.mp4", *MICS)))
+        assert app.focused.id == "align" and "5 个文件未对齐" in screen_text(app)
+        await pilot.press("enter")
+        await finish(app, pilot)
+        assert isinstance(app.screen, tui.Report)
+        text = screen_text(app)
+        assert "5/5 已对齐" in text and "dBFS，削波" in text and "空档 1 处，0:00:30–0:00:45" in text
+        await pilot.press("enter")
+        await pilot.pause()
+        for page in range(4):
+            app.go(page)
+            await pilot.pause()
+            assert "对齐结果" not in screen_text(app)
+        await file_menu(app, pilot, "2.wav", "起始位置")
+        await write(pilot, app, "-0:09")
+        await finish(app, pilot)
+        assert app.ready and len(app.screen_stack) == 1
+        path = app.project.path
+    app = tui.BootlegApp()
+    async with app.run_test(size=SIZE) as pilot:
+        app.open_project(path)
+        await finish(app, pilot)
+        assert app.ready and len(app.screen_stack) == 1
+
+
 async def test_changes_are_saved_and_reopened(files):
     app = tui.BootlegApp()
     async with app.run_test(size=SIZE) as pilot:
         await aligned(app, pilot, files, *VIDEOS, *MICS)
         app.go(tui.LEVELS)
         await type_in(app, pilot, "gain", "-4.5")
-        await type_in(app, pilot, "right", "abc")  # 无效输入恢复原值
-        assert app.query_one("#right").value == "0.0" and "无效数值" in app.messages[-1]
+        assert row(app, "gain").value == "-4.5 dB"
+        await type_in(app, pilot, "balance", "abc")  # 无效的留在输入框里，esc 放弃
+        assert app.focused.id == "edit" and "无效数值" in app.messages[-1]
+        await pilot.press("escape")
+        assert row(app, "balance").value == "L 0.0 dB / R 0.0 dB" and app.focused.id == "level"
+        await type_in(app, pilot, "balance", "0 / -1.5")
+        assert app.project.levels["mic1"].right == -1.5
+        await reach(app, pilot, "balance")
+        await pilot.press("right", "right", "right", "right")  # 右边先回到 0，再降左边
+        assert (app.project.levels["mic1"].left, app.project.levels["mic1"].right) == (-0.5, 0)
+        await reach(app, pilot, "gain")
+        await pilot.press("left")
+        assert app.project.levels["mic1"].gain == -5
     app = tui.BootlegApp()
     async with app.run_test(size=SIZE) as pilot:
         await drop(app, pilot, files / "A.toml")
         await finish(app, pilot)
-        assert app.ready and app.project.levels["mic1"].gain == -4.5
+        assert app.ready and app.project.levels["mic1"].gain == -5
         assert [c.auto_mic for c in app.project.mic1] == [True, True]
 
 
@@ -153,14 +281,17 @@ async def test_export_settings_are_remembered(files, monkeypatch):
         await aligned(app, pilot, files, *VIDEOS, *MICS)
         app.go(tui.EXPORT)
         assert "[export]" not in (files / "A.toml").read_text()  # 什么都没改就不写
-        app.press("audio", tui.SOUNDS.index("mix"))
-        app.press("fill", 1)
-        app.press("format", 1)
-        app.query_one("#attach-original").value = True
-        await pilot.pause()
+        await change(app, pilot, "audio", "混音")
+        await change(app, pilot, "format", "MP4")
+        await change(app, pilot, "attach", "原声")
         await type_in(app, pilot, "mix-mic2", "-3.5")
-        await type_in(app, pilot, "start", "0:09.5")
-        await type_in(app, pilot, "end", "abc")  # 无效的不保存
+        await change(app, pilot, "fill", "原声")
+        await type_in(app, pilot, "range", "0:09.5 -")
+        assert row(app, "range").value == "0:10–1:35" and not row(app, "range").note
+        for bad in ("abc", "2:00 - 3:00", "0:20 - 0:10"):
+            await type_in(app, pilot, "range", bad)
+            assert "无效" in app.messages[-1]
+            await pilot.press("escape")
         want = app.project.export
     assert want == project.Export("mix", ["original"], {"mic1": 0, "mic2": -3.5, "mic3": 0, "mic4": 0},
                                   True, "0:09.5", "", "mp4")
@@ -172,9 +303,8 @@ async def test_export_settings_are_remembered(files, monkeypatch):
         await drop(app, pilot, files / "A.toml")
         await finish(app, pilot)
         app.go(tui.EXPORT)
-        options = app.export_options()
-        assert options == dict(output=files / "A_synced.mp4", audio="mix", mix={"mic1": 0, "mic2": -3.5},
-                               attach=["original"], fill=True, fast=True, start=9.5, end=None)
+        assert app.export_options() == dict(output=files / "A_synced.mp4", audio="mix", mix={"mic1": 0, "mic2": -3.5},
+                                            attach=["original"], fill=True, fast=True, start=9.5, end=None)
         # 再打开一个没有这些设置的工程，全部回到默认
         plain = (files / "A.toml").read_text().split("# 界面导出页的设置")[0]
         (files / "plain.toml").write_text(plain)
@@ -183,7 +313,8 @@ async def test_export_settings_are_remembered(files, monkeypatch):
         app.go(tui.EXPORT)
         assert app.export_options() == dict(output=files / "A_synced.mkv", audio="mic1", mix=None,
                                             attach=[], fill=False, fast=True, start=None, end=None)
-        assert_no_color(app)
+        await pilot.pause()
+        assert_palette(app)
 
 
 async def test_adding_recording_later_switches_default_sound(files):
@@ -200,21 +331,16 @@ async def test_change_mic_and_remove(files):
     app = tui.BootlegApp()
     async with app.run_test(size=SIZE) as pilot:
         await aligned(app, pilot, files, *VIDEOS, *MICS)
-        app.query_one(DataTable).move_cursor(row=4)
-        await pilot.pause()
-        assert app.clip.file.name == "1b.wav"
-        app.press("mic", 1)
+        await file_menu(app, pilot, "1b.wav", "机位 2")
         await finish(app, pilot)
         assert {c.file.name for c in app.project.mic2} == {"1b.wav", "2.wav"}
-        assert "机位2 手动" in screen_text(app)
         # 重新对齐也不会改回去：1b 留在机位2，与它重叠的 2.wav 换到机位1，1a 跟 1b 一起
         await pilot.press("f5")
         await finish(app, pilot)
+        await pilot.press("enter")
         assert {c.file.name for c in app.project.mic2} == {"1a.wav", "1b.wav"}
 
-        app.query_one(DataTable).move_cursor(row=2)
-        await pilot.pause()
-        await pilot.click("#remove")
+        await file_menu(app, pilot, "C.mp4", "移出工程")
         await finish(app, pilot)
         assert app.ready and abs(app.project.end - 75) < 0.1 and (files / "C.mp4").exists()
 
@@ -223,16 +349,22 @@ async def test_unmatched_file_gets_manual_position(files):
     wavfile.write(files / "other.wav", SR, (music(40, 99) * 30000).astype(np.int16))
     app = tui.BootlegApp()
     async with app.run_test(size=SIZE) as pilot:
-        await aligned(app, pilot, files, "A.mp4", "1a.wav", "other.wav")
-        assert not app.ready and "other.wav" in app.messages[-1]
-        await pilot.press("f3")
-        assert app.page == tui.FILES
-        app.query_one(DataTable).move_cursor(row=2)
-        await pilot.pause()
-        assert app.clip.file.name == "other.wav"
-        await type_in(app, pilot, "position", "-0:03.5")
+        await drop(app, pilot, *(files / n for n in ("A.mp4", "1a.wav", "other.wav")))
+        await pilot.press("f5")
         await finish(app, pilot)
-        assert app.ready
+        assert isinstance(app.screen, tui.Report) and "2/3 已对齐" in screen_text(app)
+        await pilot.press("enter")
+        await pilot.pause()
+        text = screen_text(app)
+        assert not app.ready and "未匹配" in text and "1 个文件未匹配" in text
+        assert app.focused.id == "files" and app.clip.file.name == "other.wav"
+        assert_palette(app)
+        await pilot.press("tab")
+        assert app.page == tui.FILES and "未对齐" in app.messages[-1]
+        await file_menu(app, pilot, "other.wav", "起始位置")
+        await write(pilot, app, "-0:03.5")
+        await finish(app, pilot)
+        assert app.ready and len(app.screen_stack) == 1
         await pilot.press("f5")  # 重新对齐保留手动位置
         await finish(app, pilot)
         clip = next(c for c in app.project.mic1 + app.project.mic2 if c.file.name == "other.wav")
@@ -244,18 +376,24 @@ async def test_repair_mix_and_format(files):
     async with app.run_test(size=SIZE) as pilot:
         await aligned(app, pilot, files, "A.mp4", "1a.wav", "2.wav")
         app.go(tui.LEVELS)
-        app.query_one("#declip").value = True
+        await reach(app, pilot, "declip")
+        await pilot.press("enter")
         await finish(app, pilot)
-        assert app.project.levels["mic1"].declip
+        assert app.project.levels["mic1"].declip and row(app, "declip").value == "开"
         app.go(tui.EXPORT)
-        app.press("audio", tui.SOUNDS.index("mix"))
-        app.press("format", 2)
-        await pilot.pause()
+        await change(app, pilot, "audio", "混音")
+        await change(app, pilot, "format", "MOV")
         await type_in(app, pilot, "mix-mic2", "-6")
-        await type_in(app, pilot, "start", "9.5")
-        assert app.query_one("#output").value.endswith("A_synced.mov")
+        await type_in(app, pilot, "range", "9.5 -")
+        assert row(app, "output").value.endswith("A_synced.mov") and row(app, "acodec").value == "ALAC"
         assert app.export_options()["mix"] == {"mic1": 0, "mic2": -6}
-        assert_no_color(app)
+        await type_in(app, pilot, "mix-mic2", "")
+        assert row(app, "mix-mic2").value == "不加入" and "至少需要两条" in screen_text(app)
+        await reach(app, pilot, "mix-mic2")
+        await pilot.press("right", *["left"] * 12)
+        assert app.export_options()["mix"] == {"mic1": 0, "mic2": -6}
+        await pilot.pause()
+        assert_palette(app)
         await pilot.press("f6")
         await finish(app, pilot)
     assert app.outputs == [files / "A_synced.mov"]
@@ -282,12 +420,12 @@ async def test_preview_starts_at_cursor(files, monkeypatch):
     app = tui.BootlegApp()
     async with app.run_test(size=SIZE) as pilot:
         await aligned(app, pilot, files, *VIDEOS, "2.wav")
-        await pilot.press("f3")
+        app.go(tui.TIMELINE)
         app.move_cursor(80)
-        await pilot.press("space")
         real = tui.subprocess.Popen
         monkeypatch.setattr(tui.subprocess, "Popen",
                             lambda c, **o: Player(c, **o) if c[0] == "ffplay" else real(c, **o))
+        await pilot.press("space")
         await finish(app, pilot)
         first = app.player
         assert played[0][0] == "ffplay" and 14 < played[0][1] < 21  # 80 秒到结尾，起点退到关键帧
@@ -302,7 +440,7 @@ async def test_zoom_and_cursor(files):
     app = tui.BootlegApp()
     async with app.run_test(size=SIZE) as pilot:
         await aligned(app, pilot, files, *VIDEOS, "2.wav")
-        await pilot.press("f3")
+        app.go(tui.TIMELINE)
         await pilot.press("minus")
         assert abs(app.view[1] - app.project.end) < 1e-6 and app.view[0] == 0
         app.move_cursor(50)
@@ -313,9 +451,10 @@ async def test_zoom_and_cursor(files):
         assert abs(app.view[1] - app.project.end) < 1e-6
         await pilot.press("home", "left")
         assert app.view[0] == 0 and app.cursor_time == 0
-        await pilot.press("f3")  # 两页共用光标
-        assert app.cursor_time == 0
-        assert_no_color(app)
+        await pilot.press("shift+tab")  # 两页共用光标
+        await pilot.pause()
+        assert app.page == tui.LEVELS and app.cursor_time == 0
+        assert_palette(app)
 
 
 async def test_overwrite_asks_first(files):
@@ -328,17 +467,17 @@ async def test_overwrite_asks_first(files):
         await pilot.press("f5")
         await pilot.pause()
         assert isinstance(app.screen, tui.Confirm)
-        assert_no_color(app)
         await pilot.press("escape")
         await finish(app, pilot)
         assert (files / "A.toml").read_text() == "keep" and not app.ready
         await pilot.press("f5")
         await pilot.pause()
-        await pilot.click("#yes")
+        await pilot.press("right", "enter")
         await finish(app, pilot)
+        await pilot.press("enter")
         assert app.ready
 
-        await pilot.press("f6")  # 先到导出页看摘要
+        await pilot.press("f6")  # 先到导出页看参数
         await pilot.pause()
         assert app.page == tui.EXPORT and not app.busy
         await pilot.press("f6")
@@ -359,14 +498,16 @@ async def test_cut_only(files, sound):
     async with app.run_test(size=SIZE) as pilot:
         await aligned(app, pilot, files, f"{name}.mp4")
         assert app.page == tui.EXPORT  # 没有录音，直接到导出页
+        assert app.project.methods == (["copy", "encode", "sound"] if sound else ["copy", "encode"])
+        assert (row(app, "acodec").value == "复制") if sound else row(app, "acodec") is None
         await pilot.press("f6")  # 没填时间段：只提示
         await finish(app, pilot)
-        assert not app.outputs and "时间" in app.messages[-1]
+        assert not app.outputs and "未设定范围" in app.messages[-1]
         for page in (tui.TIMELINE, tui.LEVELS, tui.EXPORT):
             app.go(page)
             await pilot.pause()
-            assert_no_color(app)
-        app.query_one("#end").value = "10"
+            assert_palette(app)
+        await type_in(app, pilot, "range", "- 10")
         await pilot.press("f6")
         await finish(app, pilot)
     assert app.outputs == [files / f"{name}_cut.mkv"]
@@ -386,10 +527,11 @@ async def test_cancel_and_quit_while_busy(files, monkeypatch):
         await drop(app, pilot, files / "A.mp4", files / "2.wav")
         await pilot.press("f5")
         await pilot.pause(0.1)
+        assert "取消任务" in screen_text(app)
         await drop(app, pilot, files / "B.mp4")  # 处理期间不能加文件
         await pilot.press("escape")
         await finish(app, pilot)
-        assert not app.busy and not app.ready and len(app.project.video) == 1
+        assert not app.busy and not app.ready and len(app.project.video) == 1 and "取消任务" not in screen_text(app)
         assert not (files / "A.toml").exists()
         await pilot.press("f5", "ctrl+q")
         await finish(app, pilot)
@@ -400,21 +542,79 @@ async def test_picker_and_log(files):
     app = tui.BootlegApp()
     async with app.run_test(size=SIZE) as pilot:
         await drop(app, pilot, files / "2.wav")
-        await pilot.click("#browse")
+        await pilot.press("a")
         await pilot.pause(0.3)
         assert isinstance(app.screen, tui.Picker)
-        assert_no_color(app)
         await pilot.press("down", "down", "down", "enter")  # 按文件名排序：1a.wav 1b.wav 2.wav A.mp4
         await pilot.pause()
         assert len(app.project.video) + len(app.project.mic1) >= 1
-        app.query_one(DataTable).focus()
+        await pilot.press("a")
+        await pilot.pause(0.3)
+        await pilot.press("slash", *"nowhere", "enter")
+        assert isinstance(app.screen, tui.Picker) and "路径不存在" in app.messages[-1]
+        app.focused.value = str(files / "B.mp4")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert "B.mp4" in [c.file.name for c in app.project.files]
         await pilot.press("l")
         await pilot.pause()
         assert isinstance(app.screen, tui.LogView)
-        assert_no_color(app)
         await pilot.press("escape")
         await pilot.pause()
         assert len(app.screen_stack) == 1
+
+
+async def test_output_path(files, tmp_path):
+    app = tui.BootlegApp()
+    async with app.run_test(size=SIZE) as pilot:
+        await aligned(app, pilot, files, "A.mp4", "1a.wav")
+        app.go(tui.EXPORT)
+        await type_in(app, pilot, "output", str(files / "own.mov"))
+        assert app.project.format == "mov" and app.output == files / "own.mov"
+        await change(app, pilot, "format", "MKV")
+        assert app.output == files / "own.mkv"
+        other = tmp_path / "other place"
+        other.mkdir()
+        await type_in(app, pilot, "output", str(other).replace(" ", "\\ "))  # 从访达拖入文件夹
+        assert app.output == other / "A_synced.mkv"
+        await type_in(app, pilot, "output", str(files / "own.avi"))
+        assert "不支持的扩展名" in app.messages[-1]
+        await pilot.press("escape")
+        await type_in(app, pilot, "output", "")
+        assert app.output is None and app.target == files / "A_synced.mkv"
+
+
+async def test_appearance(files):
+    app = tui.BootlegApp()
+    async with app.run_test(size=SIZE) as pilot:
+        assert app.theme == "dark"
+        await pilot.press("t", "t")
+        await pilot.pause()
+        assert app.theme == "light" == settings.appearance()
+        assert_palette(app)
+        await aligned(app, pilot, files, "A.mp4", "B.mp4", "1a.wav")
+        for page in range(4):
+            app.go(page)
+            await pilot.pause()
+            assert_palette(app)
+        await pilot.press("t")
+        assert settings.appearance() == "auto" and app.theme == "dark"
+
+
+async def test_mouse(files):
+    app = tui.BootlegApp()
+    async with app.run_test(size=SIZE) as pilot:
+        await aligned(app, pilot, files, "A.mp4", "B.mp4", "1a.wav")
+        await pilot.click("#files", offset=(5, 1))
+        assert app.clip.file.name == "A.mp4" and len(app.screen_stack) == 1
+        await pilot.click("#files", offset=(5, 1))  # 再点一下才编辑
+        await pilot.pause()
+        assert isinstance(app.screen, tui.Menu)
+        await pilot.press("escape")
+        await pilot.click("#tab3")
+        await pilot.click("#method", offset=(13, 0))
+        await pilot.pause()
+        assert app.page == tui.EXPORT and app.project.method == "encode"
 
 
 def test_run_quiet_progress_and_cancel(tmp_path):
@@ -430,3 +630,74 @@ def test_run_quiet_progress_and_cancel(tmp_path):
     with pytest.raises(ffmpeg.Cancelled):
         ffmpeg.run_quiet(cmd, out, 3, on_progress=lambda f, step: None, cancel=cancel)
     assert not out.exists()
+
+
+def color_of(app, text):
+    """屏幕上第一处 text 的 (文字颜色, 底色)，用配色表里的名字。"""
+    names = {color.lower(): name for name, color in reversed(tui.PALETTES[app.theme].items())}
+    for strip in app.screen._compositor.render_strips():
+        for segment in strip:
+            if text in segment.text:
+                return names.get(segment.style.color.name), names.get(segment.style.bgcolor.name)
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
+async def test_each_color_has_one_meaning(files, theme):
+    settings.set_appearance(theme)
+    app = tui.BootlegApp()
+    async with app.run_test(size=SIZE) as pilot:
+        await drop(app, pilot, files / "A.mp4", files / "2.wav")
+        assert color_of(app, "• ")[0] == "muted" and color_of(app, "对齐")[1] == "orchid"  # 未对齐；当前按钮
+        await pilot.press("enter")
+        await finish(app, pilot)
+        await pilot.press("enter")
+        await pilot.pause()
+        assert color_of(app, "视频 1")[0] == "lavender" and color_of(app, "机位 1")[0] == "glacier"
+        assert color_of(app, "✓ ")[0] == "mint" and color_of(app, "> ")[0] == "orchid"
+
+        app.go(tui.EXPORT)
+        await pilot.pause()
+        assert color_of(app, "无重编码")[1] == "orchid"
+        await method(app, pilot, "重编码")
+        await reach(app, pilot, "vcodec")
+        await pilot.pause()
+        assert row(app, "vcodec").ends == (True, False)  # 已经是最后一项，右箭头变暗
+        assert color_of(app, "‹")[0] == "orchid" and color_of(app, "›")[0] == "line"
+        assert color_of(app, "H.264")[0] == "mint" and row(app, "attach").check is False
+        await pilot.press("left")
+        assert listing(app).flash == -1
+        await pilot.pause(0.3)
+        assert listing(app).flash == 0 and row(app, "vcodec").value == "H.265"
+        assert_palette(app)
+
+
+async def test_checked_files_are_counted(files, monkeypatch):
+    monkeypatch.chdir(files)
+    app = tui.BootlegApp()
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("a")
+        await pilot.pause(0.4)
+        await pilot.press("down", "space", "space")
+        await pilot.pause()
+        assert "✓ 2" in screen_text(app) and screen_text(app).count("✓") == 3 and color_of(app, "✓ ")[0] == "mint"
+        await pilot.press("up", "space")
+        await pilot.pause()
+        assert "✓ 1" in screen_text(app)
+
+
+async def test_progress_catches_up():
+    app = tui.BootlegApp()
+    async with app.run_test(size=SIZE) as pilot:
+        status = app.query_one(tui.Status)
+        status.progress("导出", 0.0)
+        status.progress("导出", 0.8)
+        assert status.shown == 0 and "80%" in str(status.render())  # 数字不等动画
+        await pilot.pause(1.5)
+        assert abs(status.shown - 0.8) < 0.01
+        status.progress("导出", 0.2)  # 换了一步
+        assert status.shown == 0.2
+        status.clear()
+        assert status.timer is None
+        status.progress("导出", 0.5)  # 下一个任务从头画起
+        assert status.shown == 0.5
+        status.clear()

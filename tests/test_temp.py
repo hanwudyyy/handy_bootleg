@@ -11,7 +11,7 @@ import pytest
 from bootleg import cli, ffmpeg, pipeline, project, render, temp, tui
 from test_multicam import cameras, show, source  # noqa: F401
 from test_settings import wait_dialog
-from test_tui import SIZE, aligned, assert_no_color, finish, screen_text
+from test_tui import SIZE, aligned, assert_palette, reach, row, finish, screen_text
 
 
 @pytest.fixture
@@ -68,12 +68,12 @@ async def test_start_page_offers_to_clean(tmp_path, system, dead):
     (old / "clip.mkv").write_bytes(b"0" * 3_000_000)
     app = tui.BootlegApp()
     async with app.run_test(size=(80, 24)) as pilot:
-        assert "中断留下的中间文件，共 3.0 MB" in screen_text(app) and old.exists()
-        assert_no_color(app)
-        app.query_one("#findings").focus()
+        assert "残留临时文件" in screen_text(app) and "3.0 MB" in screen_text(app) and old.exists()
+        assert_palette(app)
+        await reach(app, pilot, "leftovers")
         await pilot.press("enter")
         await pilot.pause()
-        assert not old.exists() and "中断留下" not in screen_text(app)
+        assert not old.exists() and row(app, "leftovers") is None
 
 
 @pytest.fixture
@@ -83,7 +83,7 @@ def work(show, tmp_path):
 
 
 def test_everything_stays_on_the_output_disk(show, tmp_path, system, work):
-    """对齐、预览、转换规格、降编码都不碰系统的临时文件夹。"""
+    """对齐、预览、转换规格、重编码都不碰系统的临时文件夹。"""
     seen = []
 
     def run(cmd, output, duration, step=""):
@@ -142,8 +142,8 @@ async def test_interface_asks_when_the_disk_is_full(show, monkeypatch, desktop_c
         await pilot.click("#yes")
         await finish(app, pilot)
         assert len(app.outputs) == 1 and "导出完成：A_synced.mkv" in desktop_calls[-1]
-        assert app.focused.id == "reveal" and "在访达里显示" in screen_text(app)
-        assert_no_color(app)
+        assert app.focused.id == "reveal" and "在访达中显示" in screen_text(app)
+        assert_palette(app)
         await pilot.press("enter")
         assert desktop_calls[-1] == ["open", "-R", str(app.outputs[0])]
 

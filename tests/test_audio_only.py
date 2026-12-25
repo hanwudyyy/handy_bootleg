@@ -12,7 +12,9 @@ from bootleg import cli, ffmpeg, findings, levels, project, render, tui
 from bootleg.ffmpeg import BootlegError
 from test_bootleg import SR, music
 from test_project import folder, show, created, source, stereo  # noqa: F401
-from test_tui import SIZE, aligned, assert_no_color, drop, files, finish, screen_text, type_in  # noqa: F401
+from test_tui import (  # noqa: F401
+    SIZE, aligned, assert_palette, change, drop, files, finish, method, pick, reach, row, screen_text, type_in,
+)
 
 
 def pcm(path, start=0.0, duration=None):
@@ -55,7 +57,7 @@ def split(tmp_path):
 
 def marks(p):
     levels.measure_all(p, lambda _: None)
-    return [(f.mark, f.text, f.action[:1]) for f in findings.collect(p)]
+    return [(f.mark, f.text) for f in findings.collect(p)]
 
 
 def test_split_recording_is_joined_by_clock(split, tmp_path):
@@ -65,7 +67,7 @@ def test_split_recording_is_joined_by_clock(split, tmp_path):
     at = {c.file.name: c.position for c in p.mic1}
     assert at["b.wav"] == 0 and abs(at["a.wav"] - (25 + 123 / SR)) < 1e-6
     found = marks(p)
-    assert any(m == "✓" and "无缝衔接" in t for m, t, _ in found) and all(m != "!" for m, *_ in found)
+    assert any(m == "✓" and "无缝衔接" in t for m, t in found) and all(m != "!" for m, _ in found)
     out = render.export(p, tmp_path / "out.wav")
     stream = ffmpeg.probe(out).streams[0]
     assert stream["codec_name"] == "pcm_s24le" and int(stream["sample_rate"]) == SR
@@ -77,7 +79,7 @@ def test_recording_from_another_day_is_not_placed(split, tmp_path):
     other = stamped(tmp_path / "c.wav", 86400 - 5.0, (music(20, 77) * 20000).astype(np.int16), "2026-12-20")
     p = project.create(tmp_path / "p.toml", [], [a, other])
     assert p.mic1[1].position is None
-    assert [f.action[0] for f in findings.collect(p)] == ["clip"]
+    assert [(f.mark, f.text) for f in findings.collect(p)] == [("!", "c.wav 对不上")]
 
 
 def test_names_are_the_last_resort(tmp_path):
@@ -154,30 +156,6 @@ def test_show_lists_findings(show, capsys):
     assert "检查结果" in text and "画面空档 1" in text
 
 
-@pytest.mark.parametrize("size", [SIZE, (80, 24)])
-async def test_findings_lead_to_the_fix(files, size):
-    app = tui.BootlegApp()
-    async with app.run_test(size=size) as pilot:
-        await aligned(app, pilot, files, "A.mp4", "B.mp4", "1a.wav", "1b.wav", "2.wav")
-        table = app.query_one("#findings")
-        assert app.found[0].action == ("gain", "mic2") or app.found[0].action == ("gain", "mic1")
-        assert "削顶" in screen_text(app) and "增益设为自动" in screen_text(app)
-        assert "需要处理" in app.messages[-1]
-        assert app.query_one("#align").region.bottom <= size[1] - 3  # 小窗口里按钮也没被挤掉
-        assert_no_color(app)
-        track = app.found[0].action[1]
-        table.focus()
-        await pilot.press("home", "enter")
-        await pilot.pause()
-        assert abs(levels.peak_after(app.project, track) + 1) < 0.01 and app.page == tui.FILES
-        assert ("gain", track) not in [f.action for f in app.found]
-        gap = next(i for i, f in enumerate(app.found) if f.action[:1] == ("gap",))
-        table.move_cursor(row=gap)
-        await pilot.press("enter")
-        await pilot.pause()
-        assert app.page == tui.TIMELINE and abs(app.cursor_time - 30) < 0.01
-
-
 async def test_audio_only_flow(files):
     app = tui.BootlegApp()
     async with app.run_test(size=SIZE) as pilot:
@@ -185,9 +163,8 @@ async def test_audio_only_flow(files):
         assert app.ready and app.project.path.name == "1a.toml"
         await pilot.press("f6")
         await pilot.pause()
-        assert app.project.format == "wav" and not app.query_one("#formatrow").display
-        assert "只要声音" in str(app.query_one("#summary").render())
-        assert_no_color(app)
+        assert app.project.method == "sound" and row(app, "vcodec") is None and row(app, "format").value == "WAV"
+        assert_palette(app)
         await pilot.press("f6")
         await finish(app, pilot)
         wav = app.outputs[0]
@@ -198,25 +175,25 @@ async def test_audio_only_flow(files):
         assert "黑场" in screen_text(app)
         await drop(app, pilot, files / "poster.png")
         app.move_cursor(20)
-        await pilot.click("#split")
-        await pilot.pause()
+        await pilot.press("enter")
+        await pick(app, pilot, "在光标处分段")
         assert app.gap == 2 and [x.image for x in app.project.pictures] == ["poster.png", "black"]
         await drop(app, pilot, files / "poster.png", files / "poster.png")
         assert "一张" in app.messages[-1]
         app.move_cursor(40)
-        await pilot.click("#split")
-        await pilot.pause()
-        await pilot.click("#merge")
-        await pilot.pause()
+        await pilot.press("enter")
+        await pick(app, pilot, "在光标处分段")
+        assert app.gap == 3
+        await pilot.press("enter")
+        await pick(app, pilot, "并入上一段")
         assert len(app.project.pictures) == 2 and app.gap == 2
-        assert_no_color(app)
+        assert_palette(app)
 
         app.go(tui.EXPORT)
-        app.press("kind", 1)
-        await pilot.pause()
-        assert app.project.format == "mp4" and app.query_one("#output").value.endswith(".mp4")
-        assert app.query_one("#picturerow").display and "1 张图片、黑场" in str(app.query_one("#summary").render())
-        await type_in(app, pilot, "end", "30")
+        await method(app, pilot, "重编码")
+        assert app.project.format == "mp4" and app.target.suffix == ".mp4"
+        assert row(app, "pictures").value == "2 段，图片 1 张"
+        await type_in(app, pilot, "range", "0:00 - 30")
         await pilot.press("f6")
         await finish(app, pilot)
     out = app.outputs[1]
@@ -228,8 +205,7 @@ async def test_wav_from_video_only(files):
     app = tui.BootlegApp()
     async with app.run_test(size=SIZE) as pilot:
         await aligned(app, pilot, files, "A.mp4")
-        app.press("kind", 0)
-        await pilot.pause()
+        await method(app, pilot, "仅音频")
         await pilot.press("f6")  # 不裁剪也可以
         await finish(app, pilot)
         await type_in(app, pilot, "output", str(files / "own.mov"))
@@ -263,20 +239,16 @@ async def test_picture_size_in_ui(files):
     app = tui.BootlegApp()
     async with app.run_test(size=SIZE) as pilot:
         await aligned(app, pilot, files, "2.wav")
-        app.details = True
         app.go(tui.EXPORT)
-        app.press("kind", 1)
-        await pilot.pause()
-        assert "1080p" in screen_text(app) and "照片原尺寸" not in screen_text(app)  # 还没有照片
+        await method(app, pilot, "重编码")
+        assert row(app, "size").value == "1920×1080"
+        await reach(app, pilot, "size")
+        await pilot.press("right", "right")
+        assert row(app, "size").value == "3840×2160"  # 还没有照片，没有“照片原尺寸”
         await drop(app, pilot, files / "poster.png")
-        assert "照片原尺寸" in screen_text(app)
-        app.press("size", 2)
-        await pilot.pause()
-        assert app.project.size == "photo" and "400x400" in str(app.query_one("#summary").render())
-        app.press("size", 1)
-        await pilot.pause()
-        assert "3840x2160" in str(app.query_one("#summary").render())
-        assert_no_color(app)
+        await change(app, pilot, "size", "照片原尺寸")
+        assert app.project.size == "photo" and tui.render._source(app.project).video["width"] == 400
+        assert_palette(app)
 
 
 async def test_one_picture_in_several_narrow_gaps(files):
@@ -296,7 +268,7 @@ async def test_one_picture_in_several_narrow_gaps(files):
         for number, (a, b) in enumerate(gaps, 1):
             if canvas.column(a) in [canvas.column(x) for x, _ in gaps[:number - 1]]:
                 continue  # 与前一个空档在同一格，只能放大或按 N
-            await pilot.click("#timeline", offset=(tui.MARGIN + canvas.column(a), 0))
+            await pilot.click("#timeline", offset=(tui.Canvas.margin + canvas.column(a), 0))
             await pilot.pause()
             assert app.gap == number and a <= app.cursor_time < b
             await drop(app, pilot, files / "poster.png")
@@ -307,4 +279,3 @@ async def test_one_picture_in_several_narrow_gaps(files):
             assert app.gap == number
             await drop(app, pilot, files / "poster.png")
         assert [app.project.gap_picture(i).name for i in range(1, len(gaps) + 1)] == ["poster.png"] * len(gaps)
-        assert "可以用在多处" in app.messages[-1]

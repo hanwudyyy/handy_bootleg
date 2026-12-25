@@ -7,7 +7,7 @@ import pytest
 
 from bootleg import cli, settings, tui
 from test_multicam import cameras, show, source  # noqa: F401
-from test_tui import SIZE, aligned, assert_no_color, drop, finish, screen_text
+from test_tui import SIZE, aligned, assert_palette, drop, finish, reach, row, screen_text, type_in
 
 
 async def wait_dialog(app, pilot):
@@ -25,8 +25,7 @@ async def test_asks_once_and_leaves_the_footage_alone(show, tmp_path, size):
         await drop(app, pilot, show / "A.mp4", show / "mic.wav")
         await pilot.press("f5")
         await wait_dialog(app, pilot)
-        assert "哪个文件夹" in screen_text(app) and app.screen.query_one("#folder").value == settings.suggested(show / "A.mp4")
-        assert_no_color(app)
+        assert "工程目录" in screen_text(app) and app.screen.query_one("#folder").value == settings.suggested(show / "A.mp4")
         await pilot.press("escape")  # 取消就不对齐，下次还会问
         await pilot.pause()
         assert app.project.path is None and not app.busy and settings.folder() is None
@@ -37,10 +36,10 @@ async def test_asks_once_and_leaves_the_footage_alone(show, tmp_path, size):
         await pilot.press("enter")
         await pilot.pause()
         await finish(app, pilot)
+        await pilot.press("enter")
         assert app.project.path == home / "A.toml" and app.ready
         app.go(tui.EXPORT)
-        app.query_one("#end").value = "0:05"
-        await pilot.pause()
+        await type_in(app, pilot, "range", "- 0:05")
         await pilot.press("f6")
         await finish(app, pilot)
         assert app.outputs == [home / "A_synced.mkv"] and app.outputs[0].exists()
@@ -54,11 +53,12 @@ async def test_continue_a_recent_project(show, tmp_path):
     app = tui.BootlegApp()
     async with app.run_test(size=SIZE) as pilot:
         text = screen_text(app)
-        assert "继续上次的" in text and text.index("two") < text.index("one") and "素材旁边" in text
-        assert_no_color(app)
+        assert "最近工程" in text and text.index("two") < text.index("one") and "素材所在目录" in text
+        assert app.query_one("#files").current.label == "two"  # 直接回车就能接着做
+        assert_palette(app)
         await pilot.press("down", "enter")
         await finish(app, pilot)
-        assert app.project.path == tmp_path / "one.toml" and app.ready and "检查结果" in screen_text(app)
+        assert app.project.path == tmp_path / "one.toml" and app.ready
     assert [p.stem for p in settings.recent()] == ["one", "two"]
     (tmp_path / "one.toml").unlink()
     assert [p.stem for p in settings.recent()] == ["two"]  # 已经不在的不列
@@ -67,13 +67,13 @@ async def test_continue_a_recent_project(show, tmp_path):
 async def test_change_the_folder(tmp_path):
     app = tui.BootlegApp()
     async with app.run_test(size=(80, 24)) as pilot:
-        app.query_one("#findings").focus()
+        await reach(app, pilot, "folder")
         await pilot.press("enter")
         await wait_dialog(app, pilot)
         app.screen.query_one("#folder").value = str(tmp_path / "x")
         await pilot.click("#here")
         await pilot.pause()
-        assert settings.folder() == str(tmp_path / "x") and "新工程放在" in screen_text(app)
+        assert settings.folder() == str(tmp_path / "x") and row(app, "folder").value.endswith("/x")
 
 
 async def test_same_names_from_different_shows(show, tmp_path):
@@ -105,7 +105,7 @@ async def test_folder_that_cannot_be_used(show, tmp_path):
         await drop(app, pilot, show / "A.mp4", show / "mic.wav")
         await pilot.press("f5")
         await pilot.pause(0.2)
-        assert "不能用" in app.messages[-1] and app.project.path is None and settings.folder() is None
+        assert "不可用" in app.messages[-1] and app.project.path is None and settings.folder() is None
 
 
 def test_suggests_the_disk_the_footage_is_on(monkeypatch):

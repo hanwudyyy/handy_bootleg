@@ -20,18 +20,23 @@ def export(project, output, overwrite=False, dry_run=False, log=print, run=ffmpe
     return cut(project.videos[0].file, output, options["start"], options["end"], dry_run, overwrite, log, run)
 
 
+def needs(project, output, **options):
+    """估算 (成片, 中间文件) 的字节数。"""
+    project.check()
+    if project.cut_only:
+        media = project.videos[0].media
+        part = min(options["end"] or media.duration, media.duration) - (options["start"] or 0)
+        return media.path.stat().st_size * max(0, part) / media.duration, 0
+    size, _, extra = render.sizes(project, output, **options)
+    return size, extra
+
+
 def shortage(project, output, **options):
     """空间不够时返回说明，否则返回空文字。都是估算。"""
     output = Path(output)
     if not output.parent.is_dir():
         return ""  # 导出时会说明
-    project.check()
-    if project.cut_only:
-        media = project.videos[0].media
-        part = min(options["end"] or media.duration, media.duration) - (options["start"] or 0)
-        size, extra = media.path.stat().st_size * max(0, part) / media.duration, 0
-    else:
-        size, _, extra = render.sizes(project, output, **options)
+    size, extra = needs(project, output, **options)
     free = render.free_space(output)
     return "" if size + extra <= free else (
         f"空间不够：大约需要 {render.show_size(size + extra)}"
