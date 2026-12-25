@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"handy_bootleg/internal/compress"
+	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/media"
 	"handy_bootleg/internal/mp4"
 	"handy_bootleg/internal/number"
@@ -121,7 +122,7 @@ func (o *Options) mix(p *project.Project) ([]project.Gain, error) {
 	}
 	for _, t := range named {
 		if t != project.Mix && !slices.Contains(tracks, t) {
-			return nil, media.Errorf("工程里没有音轨 %s（现有：%s）", t, strings.Join(tracks, "、"))
+			return nil, media.Errorf("工程里没有音轨 %s（现有：%s）", t, strings.Join(tracks, lang.T("、")))
 		}
 	}
 	for i, t := range o.Attach {
@@ -163,7 +164,7 @@ type job struct {
 	stills    map[string]string // 图片路径 → 转成 PNG 的文件
 }
 
-func (j *job) logf(format string, args ...any) { j.Log(fmt.Sprintf(format, args...)) }
+func (j *job) logf(format string, args ...any) { j.Log(lang.F(format, args...)) }
 
 // run 执行一步，写出中间文件；只看命令时不执行。
 func (j *job) run(cmd []string, output string, duration float64, step string) error {
@@ -184,9 +185,9 @@ func (j *job) quick(message string, args ...string) error {
 
 func title(track string) string {
 	if name, ok := project.TrackNames[track]; ok {
-		return name
+		return lang.T(name)
 	}
-	return "混音"
+	return lang.T("混音")
 }
 
 func render(ctx context.Context, p *project.Project, r Request) (err error) {
@@ -201,7 +202,7 @@ func render(ctx context.Context, p *project.Project, r Request) (err error) {
 	if err != nil {
 		return err
 	}
-	source, err := pictureSource(ctx, p)
+	source, err := Source(ctx, p)
 	if err != nil {
 		return err
 	}
@@ -306,14 +307,14 @@ func render(ctx context.Context, p *project.Project, r Request) (err error) {
 	}
 	cmd = append(cmd, "-t", number.Fixed(stop-base, 6))
 	if r.DryRun {
-		j.Log("命令    " + ShellJoin(append(cmd, "-y", r.Output)))
+		j.Log(lang.T("命令    ") + ShellJoin(append(cmd, "-y", r.Output)))
 		if listing != "" {
-			j.Log("拼接列表\n" + strings.TrimRight(listing, "\n"))
+			j.Log(lang.T("拼接列表\n") + strings.TrimRight(listing, "\n"))
 		}
-		j.Log("未生成文件（--dry-run）")
+		j.Log(lang.T("未生成文件（--dry-run）"))
 		return nil
 	}
-	if err := j.run(cmd, r.Output, stop-base, "合成"); err != nil {
+	if err := j.run(cmd, r.Output, stop-base, lang.T("合成")); err != nil {
 		return err
 	}
 	if hevcFill && ext != ".mkv" {
@@ -323,10 +324,10 @@ func render(ctx context.Context, p *project.Project, r Request) (err error) {
 		}
 		if err := mp4.AddDescriptions(r.Output, fills); err != nil {
 			os.Remove(r.Output)
-			return fmt.Errorf("无法写入空档画面的编码说明：%w", err)
+			return fmt.Errorf(lang.T("无法写入空档画面的编码说明：%w"), err)
 		}
 	}
-	j.Log("输出    " + r.Output)
+	j.Log(lang.T("输出    ") + r.Output)
 	return nil
 }
 

@@ -3,7 +3,6 @@ package cli
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"math"
 	"os"
 	"slices"
@@ -13,6 +12,7 @@ import (
 	"golang.org/x/term"
 
 	"handy_bootleg/internal/findings"
+	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/media"
 	"handy_bootleg/internal/project"
 	"handy_bootleg/internal/settings"
@@ -42,7 +42,7 @@ func (a *app) create() *command {
 	}
 	c.toggle("-y --overwrite", "覆盖已有工程", &overwrite)
 	c.run = func(ctx context.Context) error {
-		p, err := project.Create(ctx, *path, sources, overwrite, a.report("对齐"))
+		p, err := project.Create(ctx, *path, sources, overwrite, a.report(lang.T("对齐")))
 		if err != nil {
 			return err
 		}
@@ -70,7 +70,7 @@ func (a *app) addFiles() *command {
 				return err
 			}
 		}
-		if err := p.Realign(ctx, a.report("对齐")); err != nil {
+		if err := p.Realign(ctx, a.report(lang.T("对齐"))); err != nil {
 			return err
 		}
 		return a.keep(ctx, p)
@@ -118,9 +118,9 @@ func (a *app) clip() *command {
 		}
 		if track != nil {
 			if strings.HasPrefix(*track, "video") != x.IsVideo() {
-				kind := "录音"
+				kind := lang.T("录音")
 				if x.IsVideo() {
-					kind = "视频"
+					kind = lang.T("视频")
 				}
 				return media.Errorf("%s 是%s，不能放到 %s", x.Name(), kind, *track)
 			}
@@ -171,7 +171,7 @@ func (a *app) wave() *command {
 			}
 			tracks = []string{*track}
 		}
-		if err := p.MeasureAll(ctx, a.report("测量")); err != nil {
+		if err := p.MeasureAll(ctx, a.report(lang.T("测量"))); err != nil {
 			return err
 		}
 		for _, t := range tracks {
@@ -179,7 +179,7 @@ func (a *app) wave() *command {
 			if err != nil {
 				return err
 			}
-			a.printf("%s %s\n%s", project.TrackNames[t], t, strings.Join(lines, "\n"))
+			a.printf("%s %s\n%s", lang.T(project.TrackNames[t]), t, strings.Join(lines, "\n"))
 		}
 		a.printf("! 爆音   | 文件接缝")
 		return nil
@@ -230,7 +230,7 @@ func (a *app) level() *command {
 		if change.Declip != nil {
 			p.Levels[track].Declip = *change.Declip
 		}
-		if err := p.MeasureAll(ctx, a.report("测量")); err != nil {
+		if err := p.MeasureAll(ctx, a.report(lang.T("测量"))); err != nil {
 			return err
 		}
 		if err := p.Adjust(ctx, track, change); err != nil {
@@ -292,7 +292,7 @@ func (a *app) gap() *command {
 	c.place("N", "第几个空档；省略表示全部", one(&number, func(value string) (int, error) {
 		n, err := integer(value)
 		if err == nil && n < 1 {
-			err = fmt.Errorf("空档从 1 开始编号")
+			err = lang.Error("空档从 1 开始编号")
 		}
 		return n, err
 	})).maybe()
@@ -315,11 +315,11 @@ func (a *app) gap() *command {
 		if err := p.Save(); err != nil {
 			return err
 		}
-		where := "全部空档"
+		where := lang.T("全部空档")
 		if number != 0 {
-			where = fmt.Sprintf("第 %d 个空档", number)
+			where = lang.F("第 %d 个空档", number)
 		}
-		a.printf("已设置%s：%s", where, cmp.Or(image, "黑场"))
+		a.printf("已设置%s：%s", where, cmp.Or(image, lang.T("黑场")))
 		return nil
 	}
 	return c
@@ -372,7 +372,7 @@ func (a *app) printResult(ctx context.Context, p *project.Project) error {
 		}
 	}
 	if len(missing) > 0 {
-		a.printf("对不上  %s\n        填写位置：bootleg clip %s 文件名 --position 1:23.5", strings.Join(missing, "、"), p.Path)
+		a.printf("对不上  %s\n        填写位置：bootleg clip %s 文件名 --position 1:23.5", strings.Join(missing, lang.T("、")), p.Path)
 		return nil
 	}
 	return a.printProject(ctx, p)
@@ -382,14 +382,14 @@ func (a *app) printProject(ctx context.Context, p *project.Project) error {
 	if err := p.Check(); err != nil {
 		return err
 	}
-	if err := p.MeasureAll(ctx, a.report("测量")); err != nil { // 先测量完，免得进度文字夹在表格中间
+	if err := p.MeasureAll(ctx, a.report(lang.T("测量"))); err != nil { // 先测量完，免得进度文字夹在表格中间
 		return err
 	}
 	a.printf("%s    总长 %s", p.Path, clock(p.End()))
 	if p.HasVideo() {
 		a.printf("画面")
 		if len(p.Formats()) > 1 {
-			a.printf("  成片尺寸 %s（可选 %s）", p.ChosenSize(), strings.Join(p.Sizes(), "、"))
+			a.printf("  成片尺寸 %s（可选 %s）", p.ChosenSize(), strings.Join(p.Sizes(), lang.T("、")))
 		}
 	} else {
 		a.printf("画面（没有视频，导出成视频时使用）")
@@ -400,7 +400,7 @@ func (a *app) printProject(ctx context.Context, p *project.Project) error {
 	if lanes := p.Lanes(); len(lanes) > 1 {
 		for _, lane := range lanes {
 			for _, c := range lane.Clips {
-				a.printf("  视频%d  %s → %s  %s  %s", lane.Number, clock(max(0, c.Position)), clock(c.End()), c.Name(), c.Match)
+				a.printf("  视频%d  %s → %s  %s  %s", lane.Number, clock(max(0, c.Position)), clock(c.End()), c.Name(), c.Matching())
 			}
 		}
 		a.printf("成片")
@@ -409,15 +409,15 @@ func (a *app) printProject(ctx context.Context, p *project.Project) error {
 		return err
 	}
 	for _, track := range p.Tracks() {
-		a.printf("%s %s", project.TrackNames[track], track)
+		a.printf("%s %s", lang.T(project.TrackNames[track]), track)
 		if project.IsMic(track) {
 			for _, c := range p.Clips(track) {
 				polarity := ""
 				if c.Inverted {
-					polarity = "  极性与相机相反"
+					polarity = lang.T("  极性与相机相反")
 				}
 				a.printf("  %s → %s  %s  %s  漂移 %+.1f ppm%s", clock(c.ToTimeline(0)), clock(c.ToTimeline(c.Media.Duration)),
-					c.Name(), c.Match, c.Drift*1e6+0, polarity)
+					c.Name(), c.Matching(), c.Drift*1e6+0, polarity)
 			}
 		}
 		if err := a.printLevel(ctx, p, track); err != nil {
@@ -455,9 +455,9 @@ func (a *app) printScenes(ctx context.Context, p *project.Project) error {
 		return err
 	}
 	for _, s := range scenes {
-		text := s.Clip.Name() + "  " + s.Clip.Match
+		text := s.Clip.Name() + "  " + s.Clip.Matching()
 		if len(p.Lanes()) > 1 {
-			text = fmt.Sprintf("视频%d %s", s.Video, s.Clip.Name())
+			text = lang.F("视频%d %s", s.Video, s.Clip.Name())
 		}
 		rows = append(rows, row{s.Start, s.End, text})
 	}
@@ -466,7 +466,7 @@ func (a *app) printScenes(ctx context.Context, p *project.Project) error {
 		return err
 	}
 	for i, g := range gaps {
-		rows = append(rows, row{g.Start, g.End, fmt.Sprintf("空档 %d（%.1f 秒）：%s", i+1, g.End-g.Start, findings.PictureName(g.Picture))})
+		rows = append(rows, row{g.Start, g.End, lang.F("空档 %d（%.1f 秒）：%s", i+1, g.End-g.Start, findings.PictureName(g.Picture))})
 	}
 	slices.SortStableFunc(rows, func(x, y row) int { return cmp.Compare(x.start, y.start) })
 	for _, r := range rows {
@@ -487,14 +487,14 @@ func (a *app) printLevel(ctx context.Context, p *project.Project, track string) 
 	}
 	repaired := ""
 	if level.Declip {
-		repaired = "，已修复爆音"
+		repaired = lang.T("，已修复爆音")
 	}
 	a.printf("  峰值 %s dB → %s dB（增益 %s，左 %s，右 %s%s）", project.Signed(project.DB(max(s.Peaks[0], s.Peaks[1]))),
 		project.Signed(after), project.Signed(level.Gain), project.Signed(level.Left), project.Signed(level.Right), repaired)
 	if math.Abs(s.Difference) >= 0.1 {
-		side := "右"
+		side := lang.T("右")
 		if s.Difference > 0 {
-			side = "左"
+			side = lang.T("左")
 		}
 		a.printf("  %s声道原本响 %.1f dB", side, math.Abs(s.Difference))
 	}
@@ -507,7 +507,7 @@ func (a *app) printLevel(ctx context.Context, p *project.Project, track string) 
 		if len(spots) > 8 {
 			more = " …"
 		}
-		a.printf("  爆音 %d 处：%s%s", len(spots), strings.Join(shown, "、"), more)
+		a.printf("  爆音 %d 处：%s%s", len(spots), strings.Join(shown, lang.T("、")), more)
 	}
 	return nil
 }

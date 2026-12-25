@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"handy_bootleg/internal/lang"
 )
 
 // Error 是给用户看的错误。
@@ -24,7 +26,7 @@ type Error struct{ Text string }
 func (e Error) Error() string { return e.Text }
 
 // Errorf 构造给用户看的错误。
-func Errorf(format string, args ...any) error { return Error{fmt.Sprintf(format, args...)} }
+func Errorf(format string, args ...any) error { return Error{lang.F(format, args...)} }
 
 // Stream 是 ffprobe 给出的一条流；没有的项为空。
 type Stream struct {
@@ -46,6 +48,7 @@ type Stream struct {
 	SampleAspectRatio string         `json:"sample_aspect_ratio"`
 	PixelFormat       string         `json:"pix_fmt"`
 	FrameRateText     string         `json:"avg_frame_rate"`
+	FieldOrder        string         `json:"field_order"`
 	ColorRange        string         `json:"color_range"`
 	ColorSpace        string         `json:"color_space"`
 	ColorPrimaries    string         `json:"color_primaries"`
@@ -154,7 +157,7 @@ func CheckTools() error {
 		}
 	}
 	if len(missing) > 0 {
-		return Errorf("找不到 %s，请先安装 FFmpeg（macOS：brew install ffmpeg）", strings.Join(missing, " 和 "))
+		return Errorf("找不到 %s，请先安装 FFmpeg（macOS：brew install ffmpeg）", strings.Join(missing, lang.T(" 和 ")))
 	}
 	return nil
 }
@@ -164,7 +167,7 @@ func Probe(ctx context.Context, path string) (*Media, error) {
 	if info, err := os.Stat(path); err != nil || info.IsDir() {
 		return nil, Errorf("文件不存在：%s", path)
 	}
-	raw, err := Output(ctx, "无法读取 "+path, "ffprobe", "-v", "error", "-show_format", "-show_streams",
+	raw, err := Output(ctx, lang.F("无法读取 %s", path), "ffprobe", "-v", "error", "-show_format", "-show_streams",
 		"-show_data_hash", "md5", "-of", "json", path)
 	if err != nil {
 		return nil, err
@@ -224,7 +227,7 @@ func (m *Media) ReadMono(r io.Reader, rate int) ([]int16, error) {
 
 // Mono 解码第一条音轨为单声道，第 0 个采样对应文件的 0 秒。
 func (m *Media) Mono(ctx context.Context, rate int) (samples []int16, err error) {
-	err = m.Run(ctx, "无法解码 "+m.Path+" 的音频",
+	err = m.Run(ctx, lang.F("无法解码 %s 的音频", m.Path),
 		[]string{"-map", "0:a:0", "-af", Gather + "," + MonoFilter(rate), "-f", "s16le", "-"},
 		func(r io.Reader) (err error) {
 			samples, err = m.ReadMono(r, rate)

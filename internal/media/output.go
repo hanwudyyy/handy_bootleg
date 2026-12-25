@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/number"
 )
 
@@ -45,7 +46,7 @@ func CheckContainer(output, video string, audio ...string) error {
 	allowed, ok := videoCodecs[ext]
 	if !ok {
 		if ext == "" {
-			ext = "无扩展名的文件"
+			ext = lang.T("无扩展名的文件")
 		}
 		return Errorf("不支持输出 %s，请使用 .mkv、.mp4 或 .mov", ext)
 	}
@@ -101,7 +102,7 @@ func Execute(progress func(fraction float64, step string)) Runner {
 			}
 			err = cmd.Wait()
 		}
-		if err := explain(ctx, err, "ffmpeg 执行失败", problem.String()); err != nil {
+		if err := explain(ctx, err, lang.T("ffmpeg 执行失败"), problem.String()); err != nil {
 			os.Remove(output)
 			return err
 		}

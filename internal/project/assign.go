@@ -2,11 +2,12 @@ package project
 
 import (
 	"cmp"
-	"fmt"
 	"math"
 	"regexp"
 	"slices"
 	"strings"
+
+	"handy_bootleg/internal/lang"
 )
 
 // assign 判断 Auto 的文件属于第几路视频、第几个机位；手动指定过的不动。需要先对齐。
@@ -14,19 +15,19 @@ func (p *Project) assign(r Report) {
 	p.Videos = assignVideos(p.Videos)
 	p.Mics = assign(p.Mics, 2) // 录音即使不重叠，看起来不像同一台设备录的，也分到两个机位
 	for i, group := range [][Lanes][]*Clip{p.Videos, p.Mics} {
-		title := []string{"同一路视频的画面", "同一机位的录音"}[i]
+		title := []string{lang.T("同一路视频的画面"), lang.T("同一机位的录音")}[i]
 		for _, track := range group {
 			var clash []string
 			for k, a := range track {
 				for _, b := range track[k+1:] {
 					if overlaps(a, b) {
-						clash = append(clash, a.Name()+" 与 "+b.Name())
+						clash = append(clash, a.Name()+lang.T(" 与 ")+b.Name())
 					}
 				}
 			}
 			if len(clash) > 0 {
-				r.log(fmt.Sprintf("注意    %s时间重叠：%s。最多支持 %d 路，请移除多余的文件或改归属",
-					title, strings.Join(clash, "、"), Lanes))
+				r.log(lang.F("注意    %s时间重叠：%s。最多支持 %d 路，请移除多余的文件或改归属",
+					title, strings.Join(clash, lang.T("、")), Lanes))
 			}
 		}
 	}

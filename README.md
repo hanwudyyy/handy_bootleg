@@ -1,47 +1,80 @@
-# handy_bootleg
+# handy_bootleg · Go 版
 
-给现场录像换上外部高清录音：自动对齐、无损合并、按关键帧裁剪。视频流原样复制，不重新编码；
-例外只有两种：多段视频规格不同时，要转换少数的那几段；或者你在导出时选择了[重编码](#重编码)。
+中文 · [English](README.en.md)
+
+给现场录像换上外部高清录音：自动对齐、无损合并、按关键帧裁剪。视频流原样复制，不重新编码。
+例外只有两种：多段视频规格不同时，转换少数的那几段；或者导出时选择了[重编码](#重编码)。
 没有画面时，也可以只导出声音，或配上黑场、图片做成视频。
+
+这是 `high-performance` 分支，用 Go 重写。Python 版的说明见 [bootleg/README.md](bootleg/README.md)。
+
+## 与 Python 版的关系
+
+功能、命令、参数和工程文件（`.toml`）相同，两版可以轮流打开同一个工程，用户设置也共用。
+新功能先在 Python 版（`bootleg/`、`tests/`）里实现和验证，通过后再同步到 Go 版，所以 Python 版可能暂时多出一些功能。
+
+| 同一批素材 | Python | Go |
+|---|---|---|
+| `info` 查看一个文件 | 0.54 秒 | 0.03 秒 |
+| `new` 对齐 5 段视频、2 段录音 | 20.0 秒 | 3.5 秒 |
+| `show` 查看这个工程 | 1.0 秒 | 0.2 秒 |
+| `export` 原样导出开头 5 分钟 | 29.9 秒 | 29.3 秒 |
+
+Apple M5、外接硬盘，文件已在系统缓存中，各跑两次取较快的一次。`new` 每次都重新比对。
+**导出没有变快**：时间花在 ffmpeg 和写盘上。
+
+不同的地方：
+
+- 不需要 Python 环境，编译后是一个 12 MB 左右的程序；对齐算法自带，不再依赖 audalign。
+- 比对和测量的结果各存各的。换到另一版第一次打开工程时，要重新测量一次。
+- 界面改用 [Charm](https://github.com/charmbracelet) 的组件：编辑数值和路径时弹出输入框，填错时原因写在输入框下面。对话框只能用键盘操作。
 
 ## 安装
 
-需要 Python ≥ 3.11 和 FFmpeg（macOS：`brew install ffmpeg`）。在项目目录下使用虚拟环境：
+需要 Go ≥ 1.27.5 和 FFmpeg（macOS：`brew install go ffmpeg`；预览用的 `ffplay` 包含在 FFmpeg 里）。在项目目录下：
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install .
+go install ./cmd/bootleg
 ```
 
-如果 pip 镜像下载 `audalign` 时报 403，改用官方源：`pip install --index-url https://pypi.org/simple .`
+程序装在 `~/go/bin/bootleg`。这个文件夹不在 `PATH` 里时，先加上：
 
-修改源码后需重新执行 `pip install .`。不建议用 `pip install -e .`：macOS 可能把 `.venv` 里的
-`.pth` 文件标为隐藏，Python 会跳过它们，导致找不到 `bootleg` 模块。
+```bash
+export PATH="$HOME/go/bin:$PATH"
+```
+
+- 第一次编译要联网下载依赖。
+- 不要在项目目录下写 `go build -o bootleg`：同名的 `bootleg/` 是 Python 版的代码，程序会被放进去。
+- Python 版的虚拟环境激活时，`bootleg` 运行的是 Python 版。
+- 只在 macOS（Apple 芯片）上用过。其他系统没有试过，系统通知和“在访达中显示”不可用，重编码用较慢的软件编码。
+
+## 语言
+
+界面、消息和命令说明有中文和英文。默认跟随系统：系统语言是中文就用中文，否则用英文。
+要改的话，在首页“设置”里选“语言”，命令行和 Python 版也跟着变。只改一次：
+
+```bash
+BOOTLEG_LANG=zh bootleg -h
+```
+
+英文写 `en`。两种语言的工程文件相同，只有注释不同；`match` 的值在文件里总是中文，显示时才翻译。
 
 ## 交互界面
 
-不带参数运行，打开全屏面板：
+在终端里不带参数运行：
 
 ```bash
 bootleg
 ```
 
-分四页，用 Tab / Shift+Tab 切换。全部操作都可以只用键盘完成，底部一行是当前能用的键，按 `?` 查看全部：
+分四页，用 Tab / Shift+Tab 切换。全部操作都可以只用键盘完成，底部一行是当前能用的键，按 `?` 查看全部。
 
-1. **文件**：把所有视频和录音一起拖进终端窗口，或按 A 浏览（空格勾选多个，`/` 输入路径），再按回车对齐。
-   第一次会问工程目录，见[文件放在哪里](#文件放在哪里)。还没有素材时，这一页列出最近工程，选中按回车就能继续。
-   对齐后弹出一次**对齐结果**：对齐了几个文件、哪些音轨超过 0 dBFS、画面有几处空档。
-   选中一个文件会显示它的起始位置、格式和匹配窗口数；按空格试听它的对齐，按回车改归属、起始位置或移出工程。
-   没有匹配上的文件标为“未匹配”，填写起始位置或移出工程后才能继续。
-2. **电平**：左右声道波形，削波处为红色。下面调整增益、声道平衡和削波修复，←→ 每格 0.5 dB，回车输入数值，A 设为自动。
-3. **时间线**：画面和各个机位的起止。有几路视频时在这里切换，见[多路视频](#多路视频)。
-   光标停在空档里时，图片可以直接拖入，或按回车选黑场、图片。同一张图片可以用在多处；空档挤在同一格时按 N 逐个跳转。
-   没有视频时在这里配图：移动光标，按回车选“在光标处分段”，再拖入图片，可以放多张。
-4. **导出**：先用 ←→ 选导出方式，下面列出它的全部参数。灰色的是源参数，或由素材决定、不能改。完成后会发系统通知。
-   - **无重编码**（默认）：画面原样复制，录音存为 FLAC（mkv）或 ALAC（mp4、mov）。各段视频规格不同时，要转码的文件会逐个列出。
-   - **重编码**：视频的编码、码率、分辨率，音频的编码、码率或位深、采样率。两项各自独立，可以只改一项，见[重编码](#重编码)。
-   - **仅音频**：PCM（wav）或 AAC（m4a）。
+1. **文件**：把视频和录音一起拖进终端窗口，或按 A 浏览（空格勾选，`/` 输入路径），再按回车对齐。
+   第一次会问工程目录。对齐后弹出一次对齐结果。选中文件后，按空格试听对齐，按回车改归属、起始位置或移出工程。
+   没有匹配上的文件，填写起始位置或移出工程后才能继续。还没有素材时，这一页列出最近工程和设置。
+2. **电平**：左右声道波形，削波处为红色。下面调整增益、声道平衡和削波修复。
+3. **时间线**：画面和各个机位的起止。空档里可以拖入图片；有几路视频时在这里切换；没有视频时在这里配图。
+4. **导出**：选择无重编码、重编码或仅音频，下面列出它的全部参数。灰色的是源参数，或由素材决定、不能改。
 
 | 按键 | 作用 |
 |---|---|
@@ -49,217 +82,85 @@ bootleg
 | ↑ ↓ | 选择 |
 | ← → | 更改当前项；在时间线和波形上移动光标，加 Shift 每次 10 格 |
 | 回车 | 编辑、确定 |
-| 空格 | 文件页试听对齐：开头、中间、结尾各 5 秒，左声道原声、右声道录音，没有回声就是对上了；其他页从光标处预览 30 秒。播放窗口里 A 切换音轨，Q 关闭 |
-| Esc | 取消编辑；处理中则取消任务并删除半成品 |
-| Ctrl+Z | 撤销，可以连续撤销；连按 ←→ 调整同一项算一步。关掉界面后不能再撤销之前的 |
+| 空格 | 文件页选中录音时试听对齐：开头、中间、结尾各 5 秒，左声道原声、右声道录音，没有回声就是对上了；其他情况预览 30 秒。播放窗口里 A 切换音轨，Q 关闭 |
+| Esc | 关闭对话框；处理中则取消任务并删除半成品 |
+| Ctrl+Z | 撤销，可以连续撤销；关掉界面后不能再撤销之前的 |
 | A | 文件页：添加文件；电平页：当前项设为自动 |
 | N | 时间线页：下一空档（没有视频时是下一张画面）；电平页：下一处削波 |
 | 1～4 | 时间线页：从光标处切换到第几路视频 |
 | Delete | 文件页：移出工程，不删除文件；时间线页：删除光标处生效的切换点 |
-| + - | 时间线、电平页：缩放 |
+| + -、Home、End | 时间线、电平页：缩放、开头、结尾 |
 | T | 外观：跟随系统、深色、浅色 |
 | L | 日志 |
-| Ctrl+Q | 退出 |
+| Ctrl+Q | 退出，并列出这次导出的文件 |
 
 F1 按键、F2 / F3 换页、F4 预览、F5 对齐、F6 导出（先到导出页，再按一次开始）、F7 试听对齐，在任何一页都能用；笔记本上可能需要按住 fn。
 
-- **机位自动判断**：时间重叠的录音一定来自不同机位，最多 4 个；不重叠的看格式和文件名，都不像才分开，可能判断错。
-  视频也一样，重叠的分到不同的路，总时长最长的是视频 1。
-  手动改过的不会再被覆盖。
-- **自动保存**：每次改动都会马上存进工程文件（`.toml`，与第一个视频同名）。下次在首页选它，或把它拖进来，都能继续，命令行也能使用。
-- **导出参数**也随工程保存，路径不记。命令行 `export`、`preview` 也用这些参数。
-- **只有一个视频、没有录音**时，填写范围后导出就是裁剪，画面和声音都原样复制。
-- 覆盖已有文件前会先询问。
+每次改动都会马上存进工程文件，导出参数也一起保存。
 
-### 文件放在哪里
+## 命令行
 
-- **素材只读取**，不会改动。
-- **工程和成片**放在第一次对齐时选的文件夹，之后不再问；要换的话，在刚打开时的文件页选“工程目录”。
-  素材在外接盘上时，会建议放在同一块盘。也可以选“素材所在目录”。不同演出的素材同名时，工程自动叫“名字 2”。
-  已有的工程仍留在原来的地方。
-- **中间文件**写在成片（对齐和预览时是工程）旁边的 `.bootleg-tmp` 里，用完就删，不占系统盘；那里不能写时才用系统的临时文件夹。
-  被强行结束时可能留下一些，下次打开界面会在首页列为“残留临时文件”，按回车删除。
-- **空间不够**时，导出前会先问；命令行直接停下，加 `--force` 才继续。大小是估算的。
-- 选过的文件夹、最近的工程和外观记在 `~/.config/handy-bootleg/settings.json`。
+`bootleg -h` 列出全部命令，`bootleg 命令 -h` 查看一条命令的参数。时间写成 `90`、`01:30` 或 `00:01:30.5`。
+已有的输出文件默认不覆盖，加 `-y` 覆盖。`sync`、`cut`、`export` 加 `--dry-run` 只列出将要执行的 ffmpeg 命令。
 
-## 命令怎么选
-
-- **`sync` / `cut`**：一个视频配一个录音，或只裁剪一个视频，一条命令直接出成片，不留工程文件。
-- **`new` / `show` / `level` / `export` 等**：素材有好几段、有几个机位或几台相机、没有视频，或要调电平、换空档图片、先预览再导出。
-  先建工程，再反复调整。
-- 不想记命令，就用上面的交互界面，两种情况都能处理。两边用的是同一个工程文件，可以随时换着用。
-
-## 单个视频加单个录音
+**一个视频配一个录音**，或只裁剪一个视频，一条命令直接出成片：
 
 ```bash
-# 查看轨道信息
 bootleg info show.mp4 recorder.wav
-
-# 自动对齐并合并，输出 show_synced.mkv
-bootleg sync show.mp4 recorder.wav
-
-# 先看偏移、置信度和将要执行的命令，不生成文件
-bootleg sync show.mp4 recorder.wav --dry-run
-
-# 保留原声为第二音轨
-bootleg sync show.mp4 recorder.wav --keep-original
-
-# 换声音格式；重编码的参数与 export 相同，见下文
-bootleg sync show.mp4 recorder.wav --audio-depth 24
-
-# 对齐的同时只导出一段
-bootleg sync show.mp4 recorder.wav --start 00:03:10 --end 01:45:00 -o final.mkv
-
-# 手动指定偏移（毫秒）
-bootleg sync show.mp4 recorder.wav --offset -1500
-
-# 只裁剪
+bootleg sync show.mp4 recorder.wav                       # 输出 show_synced.mkv
+bootleg sync show.mp4 recorder.wav --keep-original       # 保留原声为第二音轨
+bootleg sync show.mp4 recorder.wav --offset -1500        # 手动指定偏移（毫秒）；负值为录音先开始
 bootleg cut show.mp4 --start 00:03:10 --end 01:45:00
 ```
 
-时间可写成 `90`、`01:30` 或 `00:01:30.5`，一律以原视频为准。已有的输出文件默认不覆盖，加 `-y` 覆盖。
-
-**声音格式**：32 bit float 的录音默认仍输出 32 bit float，超过 0 dB 的部分完整保留；其他录音用 FLAC / ALAC 无损保存。
-想要更小的文件，用 `--audio-codec lossless`（24 bit，超过 0 dB 会削顶，会有提示）或 `--audio-bitrate 256`。
-
-**偏移的正负**：正值 = 录音比视频晚开始（开头补静音）；负值 = 录音先开始（裁掉录音开头）。
-
-## 多段素材
-
-视频断成几段、录音也断成几段，或有几个机位录音时，先建一个工程，再反复调整。对齐只做一次；之后加文件时，只比对新加的，其余沿用上次的结果。
+**素材有好几段、几个机位或几台相机**，先建工程，再反复调整：
 
 ```bash
-# 建工程：把全部视频和录音列上，顺序随意，自动判断是第几路视频、第几个机位，排好并找出空档
-bootleg new show.toml A.mp4 B.mp4 C.mp4 1a.wav 1b.wav 2.wav
-bootleg new show.toml --video A.mp4 B.mp4 --mic1 1a.wav 1b.wav --mic2 2.wav      # 也可以自己指定，最多到 --mic4
-
-# 之后再改：添加文件（会重新对齐）、改归属、改位置、移出工程（不删除文件）
-bootleg add show.toml D.mp4 3.wav
-bootleg clip show.toml 2.wav --track mic1
-bootleg clip show.toml D.mp4 --position 1:23.5
-bootleg clip show.toml D.mp4 --remove
-
-# 时间线、空档、置信度、峰值、左右差、爆音位置
-bootleg show show.toml
-
-# 波形（! 爆音，| 文件接缝）
+bootleg new show.toml A.mp4 B.mp4 1a.wav 1b.wav 2.wav    # 自动判断是第几路视频、第几个机位
+bootleg add show.toml C.mp4 3.wav                        # 添加文件，重新对齐
+bootleg clip show.toml 2.wav --track mic1                # 改归属；--position 改位置，--remove 移出工程
+bootleg show show.toml                                   # 时间线、空档、电平、爆音
 bootleg wave show.toml --track mic1 --start 10:00 --end 12:00
 
-# 电平：一条音轨的所有文件共用同一组数值
-bootleg level show.toml mic1 --gain auto --balance auto
-bootleg level show.toml mic2 --gain -6 --left -1.5
-bootleg level show.toml mic1 --declip          # 修复爆音，--no-declip 取消
+bootleg level show.toml mic1 --gain auto --balance auto  # auto 把最高峰值调到 -1 dB
+bootleg level show.toml mic1 --declip                    # 修复爆音
+bootleg gap show.toml 2 --image encore.jpg               # 第 2 个空档放图片；不写编号为全部，--black 为黑场
+bootleg switch show.toml 12:30 2                         # 从 12:30 起用视频 2
 
-# 画面空档：默认黑场，可换成图片
-bootleg gap show.toml --image poster.jpg       # 所有空档
-bootleg gap show.toml 2 --image encore.jpg     # 只改第 2 个
-bootleg gap show.toml --black
-
-# 弹窗预览 30 秒，按 a 切换音轨，q 关闭
-bootleg preview show.toml --at 12:30
-bootleg preview show.toml --check              # 检查对齐：左耳原声、右耳录音，三处各听 5 秒
-
-# 导出：没写的都用工程里保存的设置（在界面的导出页调整），文件名与界面一样
+bootleg preview show.toml --at 12:30                     # 弹窗预览 30 秒
+bootleg preview show.toml --check                        # 试听对齐
 bootleg export show.toml
-
-# 写了的参数只管这一次，不会改动保存的设置
-bootleg export show.toml -o final.wav --audio mic1        # 只要声音，有没有视频都可以
-bootleg export show.toml -o final.mkv --audio mic1
-bootleg export show.toml -o final.mkv --audio mic1 --attach original mic2        # --attach none 为不附带
+bootleg export show.toml -o final.mkv --audio mic1 --attach original mic2
 bootleg export show.toml -o final.mkv --mix mic1=0 mic2=-3
 ```
 
-- **范围**：从第一段画面开头到最后一段画面结尾（没有视频时是全部录音的范围），可用 `--start` / `--end` 再裁，起点同样会退到关键帧。
-- **录音中断处**默认静音，加 `--fill original` 用视频原声补上（有几路视频时，视频1 没有声音的地方用下一路）。
-- **自动分段的录音**：录音机把一场录成首尾相接的几个文件时，会自动识别并按采样精确相接，接缝没有痕迹。
-- **对不上的文件**会列出来，在 `show.toml` 里手动填写 `position`（秒）即可。
-- **各段视频规格不同**（尺寸、编码、横竖拍等，例如手机和相机混用）也能放在一起。成片默认以视频1 里总时长最长的规格为准，
-  也可以在导出页的“规格”改选素材里的另一种；命令行用 `export --size 1280x720`。
-  规格相同的片段照旧原样复制；只有规格不同的片段会转换，按比例缩放、补黑边。导出页会逐个列出文件、转成什么、多长；命令行的 `show` 和导出摘要也有。
-  转换优先用 Mac 的硬件编码；预览遇到这种片段时改用 720p，几秒就能看到，导出仍是原尺寸。
-  如果只是时间基或 H.265 参数不同，则不需要转换。各段都不是 H.264、H.265、ProRes、MJPEG 时不支持混用。
-- **空档**：H.264、H.265、ProRes、MJPEG 可以插入黑场或图片，其他编码的空档会停在上一帧。
-- **`--gain auto`** 把整条音轨的最高峰值调到 -1 dB，不压缩动态。
-- **爆音**：32-bit float 录音超过 0 dB 的部分，拉低电平即可完整恢复。16/24-bit 录音录制时已削掉的波形只能靠 `--declip` 推算，轻微的有改善，严重的救不回来；处理较慢，两小时录音需要几分钟。
-- **混音**：两个机位离舞台距离不同，相加后声音可能发闷，建议先预览。
-- **极性**：有的录音与相机声音极性相反，直接相加会互相抵消。对齐时会自动识别，混音和用原声补空时自动统一；
-  单独输出一条音轨时保持原样。旧工程需要重新对齐一次才有这项信息。
-  如果只有部分频段反相，翻转也无法解决，对齐时会提示，建议单独使用录音。
-- 工程旁的 `.bootleg-cache` 文件夹存放声音比对和电平测量的结果，只有几 MB，可以随时删除，需要时会重新计算。
+`export` 没写的参数用工程里保存的设置；写了的只管这一次，不改动保存的设置。
 
-## 多路视频
-
-几台相机同时拍摄时，每台相机的画面各占一路，最多 4 路。成片仍是一条画面：
+**没有视频**时，`new` 只列出录音即可：
 
 ```bash
-bootleg new show.toml --video A.mp4 B.mp4 --video2 phone.mov --mic1 1a.wav   # 最多到 --video4
-bootleg switch show.toml 12:30 2           # 从 12:30 起用视频2
-bootleg switch show.toml 14:05 1           # 从 14:05 起换回视频1
-bootleg switch show.toml 14:10 --remove    # 取消 14:10 处生效的切换
+bootleg new live.toml 1a.wav 1b.wav 2.wav
+bootleg export live.toml -o live.wav
+bootleg picture live.toml --at 3:20 --image song2.jpg    # 从 3:20 起显示这张图片
+bootleg export live.toml -o live.mp4
 ```
 
-- **默认用视频1**，它没有画面时自动换上有画面的另一路，都没有才算空档。
-- **画面只能从关键帧接入**：切换点会挪到新画面最近的关键帧，一般相差不到半秒，界面和命令行会显示实际时间。
-  自动补画面时，前一路会提前一点结束，换到另一路的关键帧，中间没有黑场；关键帧相隔很远时最多提前 5 秒，
-  再远就等下一个关键帧，中间按空档处理。
-- **开放 GOP 的关键帧不能用来接入**（播放器会排错前后几帧的顺序），会找更远的；找不到就不切换，并提示。
-- **不重新编码**：规格相同的画面原样复制。规格不同的只转换成片里用到的部分，这时切换点可以在任意位置。
-- **临时空间**：只用到一部分的视频会先取出那一部分，导出时需要相应的临时空间，摘要里会列出。
-- **声音不跟着画面切换**。各路视频的原声分别是 `original`、`original2`……，可以单独选用、附带或混音。
-- **时钟**：每台相机的快慢略有不同，成片以视频1 为准，录音据此修正。其他几路的画面不会变速，每次切换时重新对准。
+### 重编码
 
-## 重编码
-
-原样复制的成片与原片一样大。要上传或分享时，可以在最后导出时压小，画面和声音各自选择，默认都不压
-（工程里保存了重编码、这次想原样导出时，用 `--video-codec copy`、`--audio-codec lossless`）：
+原样复制的成片与原片一样大。要上传或分享时，可以在导出时压小，画面和声音各自选择：
 
 ```bash
 bootleg export show.toml -o small.mp4 --video-bitrate mid --audio-bitrate 256
 bootleg export show.toml -o small.mp4 --video-codec h264 --video-bitrate 12 --video-height 1080
-bootleg export show.toml -o show.wav --audio-depth 16 --audio-rate 44100      # 只要声音，PCM
-bootleg export show.toml -o show.m4a --audio-bitrate 320                      # 只要声音，AAC
+bootleg export show.toml -o show.wav --audio-depth 16 --audio-rate 44100
+bootleg export show.toml -o show.m4a --audio-bitrate 320
 ```
 
-**视频**
-- **编码**：H.264，兼容更多老设备；或体积更小的 H.265。界面默认 H.264，命令行默认 H.265。10 bit 的原片用 H.265 时保持 10 bit；用 H.264 时变成 8 bit，HDR 转成普通画面。
-- **码率**：默认按画面大小和帧率换算，1080p 50 帧用 H.265 时约为 8 Mbps，H.264 再多一半。界面里用 ←→ 逐档调整，或按回车输入 Mbps 数；
-  命令行还可以写 `high`、`mid`、`low`，高、低两档是中档的两倍和一半。
-- **分辨率**：可以缩小到 4K、1080p、720p，只缩小不放大。
-- **编码速度**：默认“快速”，4K 能快三分之一以上，实测画质几乎不变；想用编码器的标准设置，选“标准”或加
-  `--video-speed standard`。转换规格不同的片段时也用这个设置。
-- 用 Mac 的硬件编码，没有硬件编码时用 x265 / x264，会慢很多，也没有编码速度这一项。所有画面都会重新编码，起点因此是准确的，不用退到关键帧。
-  切换画面的位置不变。临时空间与成片差不多大。
+- 视频：H.265 或 H.264，码率写 `high`、`mid`、`low` 或 Mbps 数，分辨率只缩小不放大。命令行默认 H.265，界面默认 H.264。
+- 音频：AAC 或 PCM，采样率只降不升。32 bit float 超过 0 dB 也完整保留，24 bit 和 16 bit 会削平。
+- 工程里保存了重编码、这次想原样导出时，用 `--video-codec copy --audio-codec lossless`。
 
-**音频**（主音轨和附带音轨都用同一种；原样复制的原声除外，见“需要知道的事”）
-- **AAC**：320、256、192、128 kbps，采样率 48 或 44.1 kHz。
-- **PCM**：16 bit、24 bit 或 32 bit float，采样率 96、48、44.1 kHz。降到 16 bit 时会加抖动。
-  码率由位深和采样率决定，界面和摘要会列出，例如 96 kHz 24 bit 是 4608 kbps。
-- **16、24 bit 还是 float**：24 bit 最高只能存到 0 dB，超过的部分会削平；增益调好（峰值不超过 0 dB）时用 24 bit 就够。
-  32 bit float 超过 0 dB 也完整保留，适合还要继续做后期的成片，文件大三分之一。
-- 采样率只降不升，界面只列出比录音低的。
-
-导出前的摘要会列出预计大小、不重编码时的大小和大约用时。
-
-## 没有视频
-
-`new` 只列出录音即可，其余命令相同：
-
-```bash
-bootleg new live.toml 1a.wav 1b.wav 2.wav
-bootleg export live.toml -o live.wav                      # 只要声音
-
-bootleg picture live.toml --image poster.jpg              # 从开头起显示，默认是黑场
-bootleg picture live.toml --at 3:20 --image song2.jpg     # 从 3:20 起换一张
-bootleg picture live.toml --at 3:20 --remove              # 取消这一张，上一张延续
-bootleg export live.toml -o live.mp4                      # 配上画面做成视频
-```
-
-- **对齐**：两个机位互相比对声音。没有重叠、无从比对的录音，按录音机写入的时间戳定位；
-  没有时间戳就按文件名首尾相接，并提醒核对先后。
-- **画面**是 25 帧的 H.264，默认 1920×1080，可以改成 4K 或照片原尺寸（多张时取最大的一张）：在导出页选“分辨率”，
-  或用 `export --size 3840x2160`、`--size photo`。图片按比例缩放、补黑边。这里没有原片可以复制，所以画面需要编码。
-
-## 输出格式
+### 输出格式
 
 | 容器 | 外部录音编码 | 说明 |
 |---|---|---|
@@ -270,32 +171,51 @@ bootleg export live.toml -o live.mp4                      # 配上画面做成�
 | `.m4a` | AAC | 只有声音 |
 
 选了 AAC 或 PCM 时改用所选的；`sync` 遇到 32 bit float 录音时默认用 32 bit float PCM。
-除了原样复制的原声，成片的声音总是双声道：单声道录音放到左右两边，多于两个声道的混成双声道。
+
+## 文件放在哪里
+
+- **素材**只读取，不会改动。
+- **工程和成片**：在界面里建的，放在第一次对齐时选的工程目录；命令行建的，放在命令里写的位置。
+- **中间文件**写在成片（对齐和预览时是工程）旁边的 `.bootleg-tmp` 里，用完就删，不占系统盘；那里不能写时才用系统的临时文件夹。
+  被强行结束时可能留下一些，下次打开界面会在首页列出，按回车删除。
+- **比对和测量的结果**存在工程旁的 `.bootleg-cache` 里，只有几 MB，可以随时删除，需要时会重新计算。
+- **用户设置**在 `~/.config/handy-bootleg/settings.json`。
 
 ## 需要知道的事
 
-- **裁剪起点会退到前一个关键帧**（重编码时不会），可能比指定时间早几秒，日志会显示实际起点。
-- **置信度低时会停止**，不生成文件。可用 `--offset` 手动指定，或加 `--force` 继续。
-- **漂移**总会检测并修正，全程累计不到 1 毫秒时不处理。修正需要重采样录音。`sync --fix-drift` 仍可写，但不再需要。
-- 录音没有覆盖到的视频段落会补静音。
-- **附带的原声**：只有一段视频、没调过原声的电平时，原样复制，不重新编码。选了 AAC 或 16、24 bit PCM 时跟着转换；
-  视频有好几段时需要接在一起，用无损格式保存。
-- `sync` 每次处理一个视频和一个录音；相机自动分段的文件请用 `new` 建工程，或用界面。
+- **裁剪起点会退到前一个关键帧**，可能比指定时间早几秒，日志会显示实际起点。重编码时不会。
+- **切换视频也只能在关键帧**，切换点会挪到新画面最近的关键帧，一般相差不到半秒。声音不跟着画面切换。
+- **`sync` 置信度低时会停止**，不生成文件。可用 `--offset` 手动指定，或加 `--force` 继续。
+- **漂移**总会检测并修正，全程累计不到 1 毫秒时不处理。
+- **录音没有覆盖到的段落**默认静音，`export` 加 `--fill original` 用视频原声补上。
+- **各段视频规格不同**时，以视频 1 里总时长最长的规格为准，其余转换；可以用 `export --size` 改选素材里的另一种。
+- **爆音**：32 bit float 录音超过 0 dB 的部分，拉低电平即可完整恢复。16、24 bit 录音已经削掉的波形只能靠 `--declip` 推算，严重的救不回来。
+- **空间不够**时，界面会先问，命令行直接停下，加 `--force` 才继续。
 
 ## 代码结构
 
-- `bootleg/cli.py`：命令行入口
-- `bootleg/tui.py`：全屏界面，用 [Textual](https://github.com/Textualize/textual) 实现；`bootleg/widgets.py` 是配色、控件和弹窗
-- `bootleg/pipeline.py`：命令行和界面共用的流程：导出、摘要、cut；sync 是一个用完就丢的工程
-- `bootleg/project.py`：多段素材工程，`show.toml` 的读写与全部文件的统一对齐
-- `bootleg/render.py`：工程的导出与预览
-- `bootleg/compress.py`：重编码的设置、码率换算和编码器
-- `bootleg/findings.py`：对齐结果，以及命令行 `show` 的检查清单
-- `bootleg/levels.py`、`bootleg/wave.py`：电平测量与终端波形
-- `bootleg/cache.py`：存取比对和测量的结果
-- `bootleg/settings.py`、`bootleg/temp.py`、`bootleg/desktop.py`：用户设置和最近的工程、中间文件、系统通知和访达
-- `bootleg/mp4.py`：为 MP4/MOV 里的 H.265 空档画面补登编码说明
-- `bootleg/align.py`：用 [audalign](https://github.com/benfmiller/audalign) 计算各窗口的偏移，再汇总出整体偏移、漂移和置信度
-- `bootleg/ffmpeg.py`：ffmpeg / ffprobe 封装
+- `cmd/bootleg`：程序入口
+- `internal/cli`：命令行
+- `internal/tui`：全屏界面，用 [Bubble Tea](https://github.com/charmbracelet/bubbletea)、[Lip Gloss](https://github.com/charmbracelet/lipgloss)、[Bubbles](https://github.com/charmbracelet/bubbles) 和 [huh](https://github.com/charmbracelet/huh)
+- `internal/lang`：语言的选择和英文译文；源码里写中文，译文按中文原文查
+- `internal/project`：工程的数据结构、`.toml` 读写、全部文件的统一对齐、时间线和电平
+- `internal/render`：导出、预览、试听对齐、摘要和空间估算
+- `internal/align`、`internal/fft`：互相关比对；macOS 上用系统的 Accelerate 计算 FFT，其他系统用 Go 实现
+- `internal/levels`、`internal/wave`：电平测量、终端波形
+- `internal/compress`：重编码的设置、码率换算和编码器
+- `internal/findings`：对齐结果，以及 `show` 的检查清单
+- `internal/media`、`internal/mp4`：ffmpeg / ffprobe 封装、MP4/MOV 索引的读取
+- `internal/settings`、`internal/temp`、`internal/desktop`：用户设置、中间文件、系统通知和访达
+- `internal/number`：数字的统一写法
+- `internal/footage`：为测试生成素材
+- `internal/parity`、`internal/baseline`：逐项核对与 Python 版的结果
 
-运行测试：`pip install '.[test]' && pytest`
+## 测试
+
+需要 FFmpeg，素材由测试自己生成：
+
+```bash
+go test ./...
+```
+
+与 Python 版的核对需要先由 Python 版导出用例，用例不在仓库里。没有设置 `BOOTLEG_PARITY`、`BOOTLEG_BASE` 时，这部分自动跳过。

@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"syscall"
 )
 
 func file() string {
@@ -54,6 +56,19 @@ func encode(value any) ([]byte, error) {
 
 const recent = 8 // 最多记住几个工程
 
+func remembered() (paths []string) {
+	json.Unmarshal(load()["recent"], &paths)
+	return paths
+}
+
+// Recent 是最近打开过、现在还在的工程，新的在前。
+func Recent() []string {
+	return slices.DeleteFunc(remembered(), func(path string) bool {
+		info, err := os.Stat(path)
+		return err != nil || info.IsDir()
+	})
+}
+
 // Remember 记下最近打开过的工程，新的在前。
 func Remember(path string) {
 	if full, err := filepath.Abs(path); err == nil {
@@ -62,9 +77,7 @@ func Remember(path string) {
 	if real, err := filepath.EvalSymlinks(path); err == nil {
 		path = real
 	}
-	var known []string
-	json.Unmarshal(load()["recent"], &known)
-	known = append([]string{path}, slices.DeleteFunc(known, func(p string) bool { return p == path })...)
+	known := append([]string{path}, slices.DeleteFunc(remembered(), func(p string) bool { return p == path })...)
 	save("recent", known[:min(recent, len(known))])
 }
 
@@ -81,3 +94,46 @@ func NotePlace(folder string) {
 		save("places", places[:min(50, len(places))])
 	}
 }
+
+// Folder 是新工程的文件夹；nil 表示还没选过，空文字表示放在素材旁边。
+func Folder() (folder *string) {
+	json.Unmarshal(load()["folder"], &folder)
+	return folder
+}
+
+// SetFolder 记下新工程的文件夹；nil 为重新选。
+func SetFolder(folder *string) { save("folder", folder) }
+
+// Suggested 是建议的文件夹：素材在外接盘上就用同一块盘，不占主硬盘。footage 可以为空。
+func Suggested(footage string) string {
+	if parts := strings.Split(footage, "/"); len(parts) > 3 && parts[1] == "Volumes" {
+		if disk := filepath.Join("/Volumes", parts[2]); syscall.Access(disk, 2) == nil {
+			return filepath.Join(disk, "bootleg")
+		}
+	}
+	return "~/Movies/bootleg"
+}
+
+// Appearance 是 auto（跟随系统）、dark 或 light。
+func Appearance() string {
+	var name string
+	json.Unmarshal(load()["appearance"], &name)
+	if name == "dark" || name == "light" {
+		return name
+	}
+	return "auto"
+}
+
+func SetAppearance(name string) { save("appearance", name) }
+
+// Language 是 auto（跟随系统）、zh 或 en。
+func Language() string {
+	var name string
+	json.Unmarshal(load()["language"], &name)
+	if name == "zh" || name == "en" {
+		return name
+	}
+	return "auto"
+}
+
+func SetLanguage(name string) { save("language", name) }

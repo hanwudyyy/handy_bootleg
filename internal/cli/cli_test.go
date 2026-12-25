@@ -91,6 +91,7 @@ func TestWholeWorkflow(t *testing.T) {
 	t.Chdir(filepath.Dir(a))
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("COLUMNS", "80")
+	t.Setenv("BOOTLEG_LANG", "zh")
 	run := func(want int, line string) string {
 		t.Helper()
 		said, err := os.Create(filepath.Join(t.TempDir(), "said"))

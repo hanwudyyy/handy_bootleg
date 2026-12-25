@@ -2,10 +2,11 @@ package mp4
 
 import (
 	"encoding/binary"
-	"errors"
 	"os"
 	"slices"
 	"sort"
+
+	"handy_bootleg/internal/lang"
 )
 
 // Fill 是成片里用另一份编码说明的一段（秒）；Source 是带有这份说明的 MP4。
@@ -101,7 +102,7 @@ func AddDescriptions(path string, fills []Fill) error {
 		return err
 	}
 	if info, err := f.Stat(); err != nil || position+int64(len(raw)) != info.Size() {
-		return errors.New("moov 不在文件末尾")
+		return lang.Error("moov 不在文件末尾")
 	}
 	moov := &node{kind: "moov", children: parse(raw)}
 	track := videoTrack(moov)

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/levels"
 	"handy_bootleg/internal/media"
 	"handy_bootleg/internal/number"
@@ -58,9 +59,9 @@ func (p *Project) Measure(ctx context.Context, c *Clip, declip bool, r Report) (
 	}
 	note := ""
 	if declip {
-		note = "（含爆音修复，较慢）"
+		note = lang.T("（含爆音修复，较慢）")
 	}
-	r.log("测量    " + c.Name() + note)
+	r.log(lang.T("测量    ") + c.Name() + note)
 	m, err := levels.Scan(ctx, c.Media, declip, r.progress)
 	if err != nil {
 		return nil, err

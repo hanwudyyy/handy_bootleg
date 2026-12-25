@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"handy_bootleg/internal/compress"
+	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/media"
 	"handy_bootleg/internal/project"
 	"handy_bootleg/internal/render"
@@ -33,13 +34,13 @@ func (s *sound) readMix(values []string) error {
 	for _, v := range values {
 		track, gain, _ := strings.Cut(v, "=")
 		if !slices.Contains(project.AllTracks, track) {
-			return fmt.Errorf("未知音轨 %s", track)
+			return fmt.Errorf(lang.T("未知音轨 %s"), track)
 		}
 		db := 0.0
 		if gain != "" {
 			var err error
 			if db, err = decimal(gain); err != nil {
-				return fmt.Errorf("无效增益 %s，格式如 mic2=-3", v)
+				return fmt.Errorf(lang.T("无效增益 %s，格式如 mic2=-3"), v)
 			}
 		}
 		if i := slices.IndexFunc(s.mix, func(g project.Gain) bool { return g.Track == track }); i >= 0 {
@@ -62,7 +63,7 @@ func (s *sound) options(p *project.Project) (render.Options, error) {
 	}
 	p.Export.Audio = or(audio, p.Export.Audio)
 	if size := or(s.size, "auto"); size != "auto" && !slices.Contains(p.Sizes(), size) {
-		return render.Options{}, media.Errorf("没有这种尺寸：%s（可选 auto、%s）", size, strings.Join(p.Sizes(), "、"))
+		return render.Options{}, media.Errorf("没有这种尺寸：%s（可选 auto、%s）", size, strings.Join(p.Sizes(), lang.T("、")))
 	}
 	p.Size = or(s.size, p.Size)
 	o, err := render.OptionsOf(p)
@@ -101,7 +102,7 @@ func readBitrate(value string) (bitrate, error) {
 	}
 	mbps, err := strconv.ParseFloat(value, 64)
 	if err != nil {
-		return bitrate{}, fmt.Errorf("无效码率 %s，请用 high、mid、low 或 Mbps 数", value)
+		return bitrate{}, fmt.Errorf(lang.T("无效码率 %s，请用 high、mid、low 或 Mbps 数"), value)
 	}
 	return bitrate{mbps: mbps}, nil
 }

@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"handy_bootleg/internal/compress"
+	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/media"
 	"handy_bootleg/internal/number"
 	"handy_bootleg/internal/project"
@@ -25,7 +26,7 @@ func Summary(ctx context.Context, p *project.Project, output string, o Options) 
 		return nil, err
 	}
 	if p.CutOnly() {
-		return []Row{{"总长", Clock(p.End())}, {"处理", "只裁剪，画面和声音都原样复制"}}, nil
+		return []Row{{lang.T("总长"), Clock(p.End())}, {lang.T("处理"), lang.T("只裁剪，画面和声音都原样复制")}}, nil
 	}
 	mix, err := o.mix(p)
 	if err != nil {
@@ -43,7 +44,7 @@ func Summary(ctx context.Context, p *project.Project, output string, o Options) 
 	if err != nil {
 		return nil, err
 	}
-	rows := []Row{{"总长", Clock(stop - start)}}
+	rows := []Row{{lang.T("总长"), Clock(stop - start)}}
 	picture, err := pictureRows(ctx, p, output, o, video, sound, stop)
 	if err != nil {
 		return nil, err
@@ -53,10 +54,10 @@ func Summary(ctx context.Context, p *project.Project, output string, o Options) 
 	var peaks, names []string
 	rate := 0
 	for n, track := range append([]string{o.Audio}, o.Attach...) {
-		copied := n > 0 && copiedSound(p, track, output, sound) != nil
+		copied := n > 0 && Copied(p, track, output, sound) != nil
 		label, peak := title(track), 0.0
 		if track == project.Mix {
-			if peak, err = mixPeak(&job{ctx: ctx, p: p}, mix); peak > 0 {
+			if peak, err = MixPeak(ctx, p, mix); peak > 0 {
 				peak = min(peak, project.TargetPeak)
 			}
 		} else {
@@ -76,54 +77,54 @@ func Summary(ctx context.Context, p *project.Project, output string, o Options) 
 		switch {
 		case peak <= 0.05 || copied:
 		case sound != nil && sound.Float():
-			note = "（超过 0 dB，float 会保留）"
+			note = lang.T("（超过 0 dB，float 会保留）")
 		default:
-			note = "（会削顶）"
+			note = lang.T("（会削顶）")
 		}
 		peaks = append(peaks, label+" "+project.Signed(peak)+" dB"+note)
 		if n == 0 && len(o.Attach) > 0 {
-			label += "（主）"
+			label += lang.T("（主）")
 		} else if copied {
-			label += "（原样复制）"
+			label += lang.T("（原样复制）")
 		}
 		names = append(names, label)
 	}
-	rows = append(rows, Row{"音轨", strings.Join(names, "、")})
+	rows = append(rows, Row{lang.T("音轨"), strings.Join(names, lang.T("、"))})
 	if sound != nil {
-		rows = append(rows, Row{"编码", sound.Describe(rate)})
+		rows = append(rows, Row{lang.T("编码"), sound.Describe(rate)})
 	}
-	rows = append(rows, Row{"峰值", strings.Join(peaks, "，")}, Row{"无录音", silence(p, o, mix, stop)})
+	rows = append(rows, Row{lang.T("峰值"), strings.Join(peaks, lang.T("，"))}, Row{lang.T("无录音"), silence(p, o, mix, stop)})
 
-	text := "约 " + ShowSize(size.Film)
+	text := lang.T("约 ") + ShowSize(size.Film)
 	if video != nil || sound != nil {
-		text += "（不重编码约 " + ShowSize(size.Lossless)
+		text += lang.T("（不重编码约 ") + ShowSize(size.Lossless)
 		if size.Film >= size.Lossless {
-			text += "，不会变小"
+			text += lang.T("，不会变小")
 		}
-		text += "）"
+		text += lang.T("）")
 	}
 	if size.Temporary > 0 {
-		text += "，中间文件约 " + ShowSize(size.Temporary)
+		text += lang.T("，中间文件约 ") + ShowSize(size.Temporary)
 	}
 	if free, ok := FreeSpace(output); ok {
-		text += "，磁盘剩余 " + ShowSize(free)
+		text += lang.T("，磁盘剩余 ") + ShowSize(free)
 		if free < size.Film+size.Temporary {
-			text += "（空间不够）"
+			text += lang.T("（空间不够）")
 		}
 	}
-	return append(rows, Row{"大小", text}), nil
+	return append(rows, Row{lang.T("大小"), text}), nil
 }
 
 func pictureRows(ctx context.Context, p *project.Project, output string, o Options,
 	video *compress.Video, sound *compress.Sound, stop float64) ([]Row, error) {
 	if isSoundOnly(output) {
-		text := "只要声音，" + media.Ext(output)[1:]
+		text := lang.T("只要声音，") + media.Ext(output)[1:]
 		if sound == nil {
 			text += " 24 bit"
 		}
-		return []Row{{"输出", text}}, nil
+		return []Row{{lang.T("输出"), text}}, nil
 	}
-	source, err := pictureSource(ctx, p)
+	source, err := Source(ctx, p)
 	if err != nil {
 		return nil, err
 	}
@@ -152,12 +153,12 @@ func pictureRows(ctx context.Context, p *project.Project, output string, o Optio
 	if !p.HasVideo() {
 		var parts []string
 		if len(images) > 0 {
-			parts = append(parts, fmt.Sprintf("%d 张图片", len(images)))
+			parts = append(parts, lang.F("%d 张图片", len(images)))
 		}
 		if black {
-			parts = append(parts, "黑场")
+			parts = append(parts, lang.T("黑场"))
 		}
-		return []Row{{"画面", strings.Join(parts, "、") + "，" + shape}}, nil
+		return []Row{{lang.T("画面"), strings.Join(parts, lang.T("、")) + lang.T("，") + shape}}, nil
 	}
 
 	scenes, err := p.Scenes(ctx)
@@ -177,45 +178,45 @@ func pictureRows(ctx context.Context, p *project.Project, output string, o Optio
 			}
 		}
 	}
-	how := "不重编码"
+	how := lang.T("不重编码")
 	if video != nil {
-		how = fmt.Sprintf("约 %s Mbps，全部重新编码", number.Short(video.Bandwidth(s)))
+		how = lang.F("约 %s Mbps，全部重新编码", number.Short(video.Bandwidth(s)))
 	} else if converted > 0 {
-		how = fmt.Sprintf("%d 段规格不同需转换（%s），其余不重编码", converted, Clock(turned))
+		how = lang.F("%d 段规格不同需转换（%s），其余不重编码", converted, Clock(turned))
 	}
-	rows := []Row{{"画面", fmt.Sprintf("%d 段，%s，%s", count, shape, how)}}
+	rows := []Row{{lang.T("画面"), lang.F("%d 段，%s，%s", count, shape, how)}}
 	if video != nil && compress.Hardware() {
 		seconds, err := EncodeTime(ctx, p, o.Start, stop, s, o.Fast)
 		if err != nil {
 			return nil, err
 		}
-		rows = append(rows, Row{"用时", fmt.Sprintf("大约 %s，视电脑而定", Clock(seconds))})
+		rows = append(rows, Row{lang.T("用时"), lang.F("大约 %s，视电脑而定", Clock(seconds))})
 	}
 	if len(p.Lanes()) > 1 {
 		var parts []string
 		for n, used := range lanes {
 			if used > 0 {
-				parts = append(parts, fmt.Sprintf("视频%d %s", n, Clock(used)))
+				parts = append(parts, lang.F("视频%d %s", n, Clock(used)))
 			}
 		}
-		rows = append(rows, Row{"来源", strings.Join(parts, "，")})
+		rows = append(rows, Row{lang.T("来源"), strings.Join(parts, lang.T("，"))})
 	}
 	if gaps == 0 {
-		return append(rows, Row{"空档", "无"}), nil
+		return append(rows, Row{lang.T("空档"), lang.T("无")}), nil
 	}
 	var kinds []string
 	switch {
 	case fillEncoders[s.CodecName] == nil:
-		kinds = []string{"停在上一帧"}
+		kinds = []string{lang.T("停在上一帧")}
 	default:
 		if len(images) > 0 {
-			kinds = append(kinds, "图片")
+			kinds = append(kinds, lang.T("图片"))
 		}
 		if black {
-			kinds = append(kinds, "黑场")
+			kinds = append(kinds, lang.T("黑场"))
 		}
 	}
-	return append(rows, Row{"空档", fmt.Sprintf("%d 个，共 %s，%s", gaps, Clock(missing), strings.Join(kinds, "、"))}), nil
+	return append(rows, Row{lang.T("空档"), lang.F("%d 个，共 %s，%s", gaps, Clock(missing), strings.Join(kinds, lang.T("、")))}), nil
 }
 
 // silence 说明主音轨有多久没有录音。
@@ -241,11 +242,11 @@ func silence(p *project.Project, o Options, mix []project.Gain, stop float64) st
 	}
 	switch {
 	case len(parts) == 0:
-		return "无"
+		return lang.T("无")
 	case o.Fill && !project.IsOriginal(o.Audio):
-		return strings.Join(parts, "，") + "，用原声补上"
+		return strings.Join(parts, lang.T("，")) + lang.T("，用原声补上")
 	}
-	return strings.Join(parts, "，") + "，静音"
+	return strings.Join(parts, lang.T("，")) + lang.T("，静音")
 }
 
 // EncodeTime 是画面全部重新编码大约要多少秒；s 是成片的画面规格。
@@ -338,7 +339,7 @@ func Sizes(ctx context.Context, p *project.Project, output string, o Options) (s
 	}
 	size.Lossless = size.Film
 	if video != nil {
-		source, err := pictureSource(ctx, p)
+		source, err := Source(ctx, p)
 		if err != nil {
 			return size, err
 		}
@@ -346,7 +347,7 @@ func Sizes(ctx context.Context, p *project.Project, output string, o Options) (s
 		size.Temporary = size.Film
 	}
 	for n, track := range append([]string{o.Audio}, o.Attach...) {
-		if c := copiedSound(p, track, output, sound); n > 0 && c != nil {
+		if c := Copied(p, track, output, sound); n > 0 && c != nil {
 			same := math.Trunc(c.Sound().Bits()) / 8 * seconds
 			size.Lossless += same
 			size.Film += same
@@ -381,9 +382,9 @@ func Shortage(ctx context.Context, p *project.Project, output string, o Options)
 	}
 	note := ""
 	if size.Temporary > 0 {
-		note = "（其中中间文件 " + ShowSize(size.Temporary) + "，用完就删）"
+		note = lang.T("（其中中间文件 ") + ShowSize(size.Temporary) + lang.T("，用完就删）")
 	}
-	return "空间不够：大约需要 " + ShowSize(size.Film+size.Temporary) + note + "，磁盘只剩 " + ShowSize(free), nil
+	return lang.T("空间不够：大约需要 ") + ShowSize(size.Film+size.Temporary) + note + lang.T("，磁盘只剩 ") + ShowSize(free), nil
 }
 
 // Clock 是 时:分:秒。

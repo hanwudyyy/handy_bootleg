@@ -15,6 +15,7 @@ import numpy as np
 
 from . import cache, ffmpeg
 from .ffmpeg import BootlegError, Cancelled
+from .lang import T
 
 TARGET_PEAK = -1.0  # dBFS
 BINS_PER_SECOND = 100
@@ -51,7 +52,7 @@ def measure(project, clip, declip=False, log=print, on_progress=lambda fraction:
     saved = cache.path(project, [clip], declip, ".npz")
     if saved.exists():
         return _load(saved)
-    log(f"测量    {clip.file.name}{'（含爆音修复，较慢）' if declip else ''}")
+    log(T("测量    {}{}", clip.file.name, T("（含爆音修复，较慢）") if declip else ""))
     result = _measure(clip.media, declip, on_progress)
     cache.save(saved, lambda temp: np.savez(temp, **vars(result)))
     return result
@@ -75,7 +76,7 @@ def measuring(project, log=print):
 
     def check(fraction):
         if stop.is_set():
-            raise Cancelled("已取消")
+            raise Cancelled(T("已取消"))
 
     # 这时文件可能还没有位置，所以不按时间线，直接逐个文件测
     jobs = [(clip, False) for clip in project.files if clip.media.audio]
@@ -87,7 +88,7 @@ def measuring(project, log=print):
             stop.set()
             raise
     if error := job.exception():
-        log(f"注意    {error}")  # 真正用到时会再测一次，那时再报错
+        log(T("注意    {}", error))  # 真正用到时会再测一次，那时再报错
 
 
 def _measure(media, declip, on_progress):
@@ -115,7 +116,7 @@ def _measure(media, declip, on_progress):
             clipped.append(np.pad(flat, (0, pad)).reshape(-1, size).any(axis=1))
             on_progress(min(1.0, 2000 * len(peaks) / total))
     if process.returncode or not peaks:
-        raise BootlegError(f"无法测量 {media.path} 的音频")
+        raise BootlegError(T("无法测量 {} 的音频", media.path))
     return Measure(ffmpeg.audio_start(media), rate / size, np.concatenate(peaks),
                    np.concatenate(clipped), power)
 
@@ -162,9 +163,9 @@ def peak_after(project, track, log=print):
 def adjust(project, track, gain=None, balance=None, left=None, right=None, declip=None, log=print):
     """修改一条音轨的电平设置。所有文件共用同一组数值，接缝处不会忽大忽小。"""
     if not project.clips(track):
-        raise BootlegError(f"工程里没有音轨 {track}")
+        raise BootlegError(T("工程里没有音轨 {}", track))
     if balance and (left is not None or right is not None):
-        raise BootlegError("--balance 不能与 --left / --right 同时使用")
+        raise BootlegError(T("--balance 不能与 --left / --right 同时使用"))
     level = project.levels[track]
     if declip is not None:
         level.declip = declip

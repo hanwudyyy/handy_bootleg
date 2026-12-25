@@ -3,13 +3,13 @@ package cli
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
 
+	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/project"
 )
 
@@ -67,7 +67,7 @@ func (x *param) label() string {
 func (x *param) apply(values []string) error {
 	for _, v := range values {
 		if x.choices != nil && !slices.Contains(x.choices, v) {
-			return usage("%s 不能是 %s，可选 %s", x.label(), v, strings.Join(x.choices, "、"))
+			return usage("%s 不能是 %s，可选 %s", x.label(), v, strings.Join(x.choices, lang.T("、")))
 		}
 	}
 	if err := x.set(values); err != nil {
@@ -81,9 +81,9 @@ type usageError struct{ text string }
 
 func (e usageError) Error() string { return e.text }
 
-func usage(format string, args ...any) error { return usageError{fmt.Sprintf(format, args...)} }
+func usage(format string, args ...any) error { return usageError{lang.F(format, args...)} }
 
-var errHelp = errors.New("要看说明")
+const errHelp = lang.Error("要看说明")
 
 // isOption 表示 arg 是选项，不是数值；-3 和 -0:05 是数值。
 func isOption(arg string) bool {
@@ -148,7 +148,7 @@ func (c *command) parse(args []string) error {
 		loose = loose[count:]
 	}
 	if len(missing) > 0 {
-		return usage("缺少 %s", strings.Join(missing, "、"))
+		return usage("缺少 %s", strings.Join(missing, lang.T("、")))
 	}
 	if len(loose) > 0 {
 		return usage("多余的参数：%s", strings.Join(loose, " "))
@@ -179,13 +179,13 @@ func (c *command) find(name string) (*param, error) {
 	case 1:
 		return found, nil
 	}
-	return nil, usage("%s 可能是 %s，请写完整", name, strings.Join(names, "、"))
+	return nil, usage("%s 可能是 %s，请写完整", name, strings.Join(names, lang.T("、")))
 }
 
 // usage 是命令的说明。
 func (c *command) usage() string {
 	var out strings.Builder
-	fmt.Fprintf(&out, "用法：bootleg %s", c.name)
+	fmt.Fprintf(&out, lang.T("用法：bootleg %s"), c.name)
 	for _, x := range c.places {
 		text := x.meta
 		if x.many {
@@ -196,9 +196,9 @@ func (c *command) usage() string {
 		}
 		out.WriteString(" " + text)
 	}
-	fmt.Fprintf(&out, " [参数]\n\n%s\n", c.help)
+	fmt.Fprintf(&out, " %s\n\n%s\n", lang.T("[参数]"), lang.T(c.help))
 	if c.note != "" {
-		out.WriteString(c.note + "\n")
+		out.WriteString(lang.T(c.note) + "\n")
 	}
 	const column = 26
 	line := func(left, help string) {
@@ -217,7 +217,7 @@ func (c *command) usage() string {
 			continue
 		}
 		if group := cmp.Or(x.group, "参数"); group != last {
-			fmt.Fprintf(&out, "\n%s\n", group)
+			fmt.Fprintf(&out, "\n%s\n", lang.T(group))
 			last = group
 		}
 		left := strings.Join(x.names, ", ")
@@ -234,9 +234,9 @@ func (c *command) usage() string {
 
 func (x *param) about() string {
 	if x.choices == nil {
-		return x.help
+		return lang.T(x.help)
 	}
-	return x.help + "（" + strings.Join(x.choices, "、") + "）"
+	return lang.F("%s（%s）", lang.T(x.help), strings.Join(x.choices, lang.T("、")))
 }
 
 // one 把一个值存进 target。
@@ -265,7 +265,7 @@ func text(value string) (string, error) { return value, nil }
 func decimal(value string) (float64, error) {
 	x, err := strconv.ParseFloat(value, 64)
 	if err != nil || math.IsInf(x, 0) || math.IsNaN(x) {
-		return 0, fmt.Errorf("%s 不是数字", value)
+		return 0, fmt.Errorf(lang.T("%s 不是数字"), value)
 	}
 	return x, nil
 }
@@ -273,7 +273,7 @@ func decimal(value string) (float64, error) {
 func integer(value string) (int, error) {
 	x, err := strconv.Atoi(value)
 	if err != nil {
-		return 0, fmt.Errorf("%s 不是整数", value)
+		return 0, fmt.Errorf(lang.T("%s 不是整数"), value)
 	}
 	return x, nil
 }

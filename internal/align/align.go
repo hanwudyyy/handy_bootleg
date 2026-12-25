@@ -6,13 +6,13 @@ package align
 
 import (
 	"context"
-	"errors"
 	"math"
 	"math/cmplx"
 	"slices"
 	"sync"
 
 	"handy_bootleg/internal/fft"
+	"handy_bootleg/internal/lang"
 )
 
 const (
@@ -33,8 +33,8 @@ const (
 )
 
 var (
-	ErrShort  = errors.New("视频与录音的重叠部分不足 5 秒，无法自动对齐")
-	ErrSilent = errors.New("找不到匹配的内容，音轨可能是静音")
+	ErrShort  = lang.Error("视频与录音的重叠部分不足 5 秒，无法自动对齐")
+	ErrSilent = lang.Error("找不到匹配的内容，音轨可能是静音")
 )
 
 // Point 是一个窗口的结果：视频时间，该处的偏移。

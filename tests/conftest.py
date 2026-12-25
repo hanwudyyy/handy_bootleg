@@ -1,6 +1,6 @@
 import pytest
 
-from bootleg import desktop, settings
+from bootleg import desktop, lang, settings
 
 
 @pytest.fixture(autouse=True)
@@ -8,6 +8,13 @@ def own_settings(tmp_path_factory, monkeypatch):
     """测试不读写用户自己的设置；默认把工程放在素材旁边。"""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("config")))
     settings.set_folder("")
+
+
+@pytest.fixture(autouse=True)
+def chinese(monkeypatch):
+    """测试核对的是中文；换过语言的测试不影响后面的。"""
+    monkeypatch.setenv("BOOTLEG_LANG", "zh")
+    lang.use("zh")
 
 
 @pytest.fixture(autouse=True)

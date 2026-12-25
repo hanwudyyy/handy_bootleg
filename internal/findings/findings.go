@@ -4,12 +4,12 @@ package findings
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/media"
 	"handy_bootleg/internal/project"
 	"handy_bootleg/internal/render"
@@ -24,7 +24,57 @@ type Finding struct {
 type list []Finding
 
 func (l *list) add(mark, format string, args ...any) {
-	*l = append(*l, Finding{mark, fmt.Sprintf(format, args...)})
+	*l = append(*l, Finding{mark, lang.F(format, args...)})
+}
+
+// Row 是对齐结果里的一行；Tone 是 ok、note、warn 或 bad。
+type Row struct{ Name, Text, Tone string }
+
+// Report 是对齐结果，只列事实。全部文件都有位置时，需要先测量过电平。
+func Report(ctx context.Context, p *project.Project) ([]Row, error) {
+	clips := p.Files()
+	var missing, named []Row
+	for _, c := range clips {
+		if !c.Placed {
+			missing = append(missing, Row{lang.T("未匹配"), c.Name(), "bad"})
+		} else if c.Match == project.Named {
+			named = append(named, Row{lang.T("无法比对"), lang.F("%s，按文件名排列", c.Name()), "warn"})
+		}
+	}
+	tone, problems := "ok", len(missing)+len(named)
+	if problems > 0 {
+		tone = "note"
+	}
+	rows := slices.Concat([]Row{{lang.T("文件"), lang.F("%d/%d 已对齐", len(clips)-problems, len(clips)), tone}}, missing, named)
+	if len(missing) > 0 {
+		return rows, nil
+	}
+	tracks := p.Tracks()
+	if mics := slices.DeleteFunc(slices.Clone(tracks), project.IsOriginal); len(mics) > 0 {
+		tracks = mics
+	}
+	for _, t := range tracks {
+		peak, err := p.PeakAfter(ctx, t)
+		if err != nil {
+			return nil, err
+		}
+		if peak > 0.05 {
+			rows = append(rows, Row{lang.T(project.TrackNames[t]), lang.F("峰值 %+.1f dBFS，削波", peak), "warn"})
+		}
+	}
+	gaps, err := p.GapList(ctx)
+	if len(gaps) == 0 || err != nil {
+		return rows, err
+	}
+	seconds := 0.0
+	for _, g := range gaps {
+		seconds += g.End - g.Start
+	}
+	where := lang.F("共 %s", render.Clock(seconds))
+	if len(gaps) == 1 {
+		where = render.Clock(gaps[0].Start) + "–" + render.Clock(gaps[0].End)
+	}
+	return append(rows, Row{lang.T("视频"), lang.F("空档 %d 处，%s", len(gaps), where), "note"}), nil
 }
 
 // Collect 需要先测量过电平（有文件没有位置时除外）。
@@ -73,7 +123,7 @@ func (l *list) files(p *project.Project) {
 		l.add("✓", "%d 个文件全部有位置", len(clips))
 	}
 	if len(stamped) > 0 {
-		l.add("✓", "按录音机时间戳定位：%s", strings.Join(stamped, "、"))
+		l.add("✓", "按录音机时间戳定位：%s", strings.Join(stamped, lang.T("、")))
 	}
 	for _, c := range clips {
 		if c.Match == project.Manual {
@@ -143,7 +193,7 @@ func (l *list) picture(ctx context.Context, p *project.Project) error {
 // PictureName 是图片的文件名，path 为空表示黑场。
 func PictureName(path string) string {
 	if path == "" {
-		return "黑场"
+		return lang.T("黑场")
 	}
 	return filepath.Base(path)
 }
@@ -158,7 +208,7 @@ func (l *list) sound(ctx context.Context, p *project.Project) error {
 	}
 	mics, clean := slices.ContainsFunc(tracks, project.IsMic), true
 	for _, track := range tracks {
-		name, mic := project.TrackNames[track], project.IsMic(track)
+		name, mic := lang.T(project.TrackNames[track]), project.IsMic(track)
 		peak, err := p.PeakAfter(ctx, track)
 		if err != nil {
 			return err

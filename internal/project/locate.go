@@ -17,6 +17,7 @@ import (
 	"gonum.org/v1/gonum/mat"
 
 	"handy_bootleg/internal/align"
+	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/media"
 )
 
@@ -165,10 +166,10 @@ func (m *matcher) compare(ctx context.Context, pairs []align.Pair) error {
 	}
 	m.advance(len(pairs)-len(todo), len(todo))
 	if len(todo) < len(pairs) {
-		m.r.log(fmt.Sprintf("比对    %d 对文件沿用上次的结果", len(pairs)-len(todo)))
+		m.r.log(lang.F("比对    %d 对文件沿用上次的结果", len(pairs)-len(todo)))
 	}
 	if len(todo) > 0 {
-		m.r.log("分析    正在比对音频…")
+		m.r.log(lang.T("分析    正在比对音频…"))
 		found, err := m.align(ctx, pairs, todo)
 		if err != nil {
 			return err
@@ -189,7 +190,7 @@ func (m *matcher) compare(ctx context.Context, pairs []align.Pair) error {
 			continue
 		}
 		i, j, agreeing := x.Video, x.Audio, len(a.Points)
-		m.r.log(fmt.Sprintf("匹配    %s ↔ %s：%d/%d 个窗口一致", m.clips[i].Name(), m.clips[j].Name(), agreeing, a.Windows))
+		m.r.log(lang.F("匹配    %s ↔ %s：%d/%d 个窗口一致", m.clips[i].Name(), m.clips[j].Name(), agreeing, a.Windows))
 		if j >= m.first {
 			m.signs = append(m.signs, sign{i, j, a.Polarity * agreeing})
 		}
@@ -307,7 +308,7 @@ func (p *Project) locate(ctx context.Context, r Report) error {
 	}
 	for _, c := range clips {
 		if job := m.reading.jobs[c]; job != nil && job.err != nil {
-			r.log("注意    " + job.err.Error()) // 真正用到时会再测一次，那时再报错
+			r.log(lang.T("注意    ") + job.err.Error()) // 真正用到时会再测一次，那时再报错
 		}
 	}
 
@@ -329,7 +330,7 @@ func (p *Project) locate(ctx context.Context, r Report) error {
 	}
 	for _, c := range clips {
 		if !c.Placed {
-			r.log(fmt.Sprintf("注意    %s 对不上，请手动填写位置", c.Name()))
+			r.log(lang.F("注意    %s 对不上，请手动填写位置", c.Name()))
 		}
 	}
 	return nil
@@ -384,7 +385,7 @@ func (m *matcher) place(r Report) {
 	if links := seamlessPairs(clips, n, placed, u, v); len(links) > 0 {
 		u, v = solve(clips, clock, edges, links)
 		for _, l := range links {
-			r.log(fmt.Sprintf("衔接    %s → %s：连续录音，无缝衔接", clips[l[0]].Name(), clips[l[1]].Name()))
+			r.log(lang.F("衔接    %s → %s：连续录音，无缝衔接", clips[l[0]].Name(), clips[l[1]].Name()))
 		}
 	}
 	origin := math.Inf(1) // 时间线 0 秒：第一段画面，没有视频时是最早的录音
@@ -411,17 +412,17 @@ func (m *matcher) place(r Report) {
 		c.Position, c.Placed, c.Drift, c.Match = position, true, 1-1/u[i], m.best[i].text
 		c.Inverted = polarity[i] < 0
 		if c.Inverted {
-			other := "相机"
+			other := lang.T("相机")
 			if n == 0 {
-				other = "其他录音"
+				other = lang.T("其他录音")
 			}
-			r.log(fmt.Sprintf("极性    %s 与%s相反，混音和用原声补空时会自动统一", c.Name(), other))
+			r.log(lang.F("极性    %s 与%s相反，混音和用原声补空时会自动统一", c.Name(), other))
 		}
 		c.MixedPhase = !c.Inverted && slices.ContainsFunc(m.signs, func(s sign) bool {
 			return s.i < n && s.j == i && s.votes == 0
 		})
 		if c.MixedPhase {
-			r.log(fmt.Sprintf("注意    %s 与相机只有部分频段反相，翻转极性也无法统一；与原声混音时有的频段会变薄，建议单独使用", c.Name()))
+			r.log(lang.F("注意    %s 与相机只有部分频段反相，翻转极性也无法统一；与原声混音时有的频段会变薄，建议单独使用", c.Name()))
 		}
 	}
 	for _, c := range clips {
@@ -439,7 +440,7 @@ func (m *matcher) place(r Report) {
 		}
 	}
 	if worst > 0.02 {
-		r.log(fmt.Sprintf("注意    各文件的对齐结果互相矛盾，最大相差 %.0f ms，请用预览仔细核对", worst*1000))
+		r.log(lang.F("注意    各文件的对齐结果互相矛盾，最大相差 %.0f ms，请用预览仔细核对", worst*1000))
 	}
 }
 

@@ -1,6 +1,7 @@
 package render
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"slices"
@@ -45,7 +46,7 @@ func (g *graph) tracks(mix []project.Gain) error {
 		}
 		about := []string{fmt.Sprintf("-metadata:s:a:%d", n), "title=" + title(track),
 			fmt.Sprintf("-disposition:a:%d", n), disposition}
-		if clip := copiedSound(g.p, track, g.Output, g.sound); n > 0 && clip != nil {
+		if clip := Copied(g.p, track, g.Output, g.sound); n > 0 && clip != nil {
 			input, seek := g.next(), clip.ToFile(g.start)
 			if late := clip.Media.AudioStart() - seek; strings.Contains(clip.Media.Format, "mpegts") && late > 0 {
 				g.inputs = append(g.inputs, "-itsoffset", number.Fixed(late, 6)) // 只取声音时，ffmpeg 会把 0 秒改到声音的起点
@@ -66,7 +67,7 @@ func (g *graph) tracks(mix []project.Gain) error {
 		} else {
 			rate = trackRate(g.p, track)
 			g.track(track, g.start, g.stop, rate, g.Fill, label, false)
-			sixteen = g.isSixteenBit(track, rate)
+			sixteen = SixteenBit(g.p, track, rate, g.Fill)
 			if g.sound == nil || !g.sound.Float() {
 				if err := g.warnOverload(track); err != nil {
 					return err
@@ -245,7 +246,7 @@ func (g *graph) mixed(mix []project.Gain, rate int, label string) error {
 		g.filter("[%s]volume=%sdB:precision=double[%sg]", name, number.Float(m.DB), name)
 		names += "[" + name + "g]"
 	}
-	peak, err := mixPeak(g.job, mix)
+	peak, err := MixPeak(g.ctx, g.p, mix)
 	if err != nil {
 		return err
 	}
@@ -258,13 +259,13 @@ func (g *graph) mixed(mix []project.Gain, rate int, label string) error {
 	return nil
 }
 
-// mixPeak 用各音轨逐格峰值之和估计混音峰值（只会偏高），按整个工程计算，预览与导出才一致。
-func mixPeak(j *job, mix []project.Gain) (float64, error) {
-	count := max(1, int(j.p.End()*levels.BinsPerSecond))
+// MixPeak 用各音轨逐格峰值之和估计混音峰值（只会偏高），按整个工程计算，预览与导出才一致。
+func MixPeak(ctx context.Context, p *project.Project, mix []project.Gain) (float64, error) {
+	count := max(1, int(p.End()*levels.BinsPerSecond))
 	total := make([][2]float64, count)
 	top := 0.0
 	for _, m := range mix {
-		peaks, _, err := j.p.Envelope(j.ctx, m.Track, 0, j.p.End(), count)
+		peaks, _, err := p.Envelope(ctx, m.Track, 0, p.End(), count)
 		if err != nil {
 			return 0, err
 		}
@@ -279,8 +280,8 @@ func mixPeak(j *job, mix []project.Gain) (float64, error) {
 	return project.DB(top), nil
 }
 
-// copiedSound 是附带的原声能原样复制时，它的文件：只有一段视频，没调过电平，也没有选 AAC 或 16、24 bit PCM。
-func copiedSound(p *project.Project, track, output string, sound *compress.Sound) *project.Clip {
+// Copied 是附带的原声能原样复制时，它的文件：只有一段视频，没调过电平，也没有选 AAC 或 16、24 bit PCM。
+func Copied(p *project.Project, track, output string, sound *compress.Sound) *project.Clip {
 	if project.IsOriginal(track) && len(p.VideoClips()) == 1 && p.Levels[track].IsDefault() && (sound == nil || sound.Float()) {
 		if c := p.Clips(track)[0]; media.HoldsAudio(media.Ext(output), c.Sound().CodecName) {
 			return c
@@ -289,9 +290,9 @@ func copiedSound(p *project.Project, track, output string, sound *compress.Sound
 	return nil
 }
 
-// isSixteenBit 表示全部来源都是 16 bit 且没有任何处理，输出也用 16 bit。
-func (g *graph) isSixteenBit(track string, rate int) bool {
-	return !g.Fill && g.p.Levels[track].IsDefault() && !slices.ContainsFunc(g.p.Clips(track), func(c *project.Clip) bool {
+// SixteenBit 表示全部来源都是 16 bit 且没有任何处理，输出也用 16 bit。
+func SixteenBit(p *project.Project, track string, rate int, fill bool) bool {
+	return !fill && p.Levels[track].IsDefault() && !slices.ContainsFunc(p.Clips(track), func(c *project.Clip) bool {
 		return !strings.HasPrefix(c.Sound().SampleFormat, "s16") || c.Drift != 0 || c.Sound().Rate() != rate
 	})
 }

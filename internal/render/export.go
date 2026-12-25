@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/media"
 	"handy_bootleg/internal/number"
 	"handy_bootleg/internal/project"
@@ -83,14 +84,14 @@ func Cut(ctx context.Context, m *media.Media, r Request) error {
 		return err
 	}
 	if r.DryRun {
-		j.Log("命令    " + ShellJoin(append(cmd, "-y", r.Output)))
-		j.Log("未生成文件（--dry-run）")
+		j.Log(lang.T("命令    ") + ShellJoin(append(cmd, "-y", r.Output)))
+		j.Log(lang.T("未生成文件（--dry-run）"))
 		return nil
 	}
-	if err := j.run(cmd, r.Output, stop-base, "裁剪"); err != nil {
+	if err := j.run(cmd, r.Output, stop-base, lang.T("裁剪")); err != nil {
 		return err
 	}
-	j.Log("输出    " + r.Output)
+	j.Log(lang.T("输出    ") + r.Output)
 	return nil
 }
 

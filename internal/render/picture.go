@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"handy_bootleg/internal/compress"
+	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/media"
 	"handy_bootleg/internal/mp4"
 	"handy_bootleg/internal/number"
@@ -43,11 +44,11 @@ type entry struct {
 	path string
 }
 
-var errNoPicture = media.Errorf("这个时间范围里没有画面")
+const errNoPicture = lang.Error("这个时间范围里没有画面")
 
 func name(picture string) string {
 	if picture == "" {
-		return "黑场"
+		return lang.T("黑场")
 	}
 	return filepath.Base(picture)
 }
@@ -87,7 +88,7 @@ func (j *job) compressed(video *compress.Video, start, stop float64) (entries []
 	encoder, fps := video.Encoder(s, j.Fast), s.FrameRate()
 	j.logf("重编码  画面 %s %dx%d，约 %s Mbps", s.CodecName, s.Width, s.Height, number.Short(video.Bandwidth(s)))
 	for i, x := range parts {
-		step, path := fmt.Sprintf("压缩 %d/%d", i+1, len(parts)), filepath.Join(j.tmp, fmt.Sprintf("part%d.mp4", i+1))
+		step, path := lang.F("压缩 %d/%d", i+1, len(parts)), filepath.Join(j.tmp, fmt.Sprintf("part%d.mp4", i+1))
 		if x.clip != nil {
 			err := j.convert(x.clip, x.start-x.clip.Zero(), x.end-x.start, path, encoder, step+" "+x.clip.Name())
 			if err != nil {
@@ -105,7 +106,7 @@ func (j *job) compressed(video *compress.Video, start, stop float64) (entries []
 			count := min(size, frames-offset)
 			path := filepath.Join(j.tmp, fmt.Sprintf("part%d-%d.mp4", i+1, count))
 			if !exists(path) {
-				if err := j.fill(x.picture, count, path, step+" 空档", 2, encoder); err != nil {
+				if err := j.fill(x.picture, count, path, lang.F("%s 空档", step), 2, encoder); err != nil {
 					return nil, err
 				}
 			}
@@ -145,7 +146,7 @@ func (j *job) copied(start, stop float64) (entries []entry, fills []mp4.Fill, be
 			gaps++
 			a, b := max(previous, start), min(first, stop)
 			if b > a && math.IsNaN(begin) && !slices.Contains([]string{"h264", "prores", "mjpeg"}, standard.CodecName) {
-				j.Log("注意    起点落在画面空档里，这种编码只能从下一段画面开始")
+				j.Log(lang.T("注意    起点落在画面空档里，这种编码只能从下一段画面开始"))
 			} else if b > a {
 				more, description, err := j.gap(gaps, a, b)
 				if err != nil {
@@ -168,7 +169,7 @@ func (j *job) copied(start, stop float64) (entries []entry, fills []mp4.Fill, be
 		own := filepath.Join(j.tmp, fmt.Sprintf("clip%d%s", n, suffix))
 		if slices.Contains(odd, clip) {
 			j.logf("转换    %s：%s（%s）", clip.Name(), Difference(clip, reference), Clock(b-a))
-			err := j.convert(clip, a-clip.Zero(), b-a, own, convertEncoder(standard, j.Fast), "转换 "+clip.Name())
+			err := j.convert(clip, a-clip.Zero(), b-a, own, convertEncoder(standard, j.Fast), lang.F("转换 %s", clip.Name()))
 			if err != nil {
 				return fail(err)
 			}
@@ -255,7 +256,7 @@ func (j *job) copied(start, stop float64) (entries []entry, fills []mp4.Fill, be
 			if err := j.rewrap(at.path, standard, path, x.end-x.start, true); err != nil {
 				return fail(err)
 			}
-			if err := j.quick("无法读取 "+at.path+" 的编码参数", "-i", at.path, "-map", "0:V:0", "-c", "copy",
+			if err := j.quick(lang.F("无法读取 %s 的编码参数", at.path), "-i", at.path, "-map", "0:V:0", "-c", "copy",
 				"-tag:v", "hvc1", "-frames:v", "1", "-y", description); err != nil {
 				return fail(err)
 			}
@@ -286,9 +287,9 @@ func Difference(clip, reference *project.Clip) string {
 		s, l := c.Media.Video(), c.Look()
 		size := fmt.Sprintf("%dx%d", s.Width, s.Height)
 		if l.Rotation == 90 || l.Rotation == 270 {
-			size = fmt.Sprintf("%dx%d 竖拍", s.Height, s.Width)
+			size = lang.F("%dx%d 竖拍", s.Height, s.Width)
 		}
-		return [5]string{s.CodecName, size, s.PixelFormat, fmt.Sprintf("旋转 %d°", l.Rotation), l.PixelAspect}
+		return [5]string{s.CodecName, size, s.PixelFormat, lang.F("旋转 %d°", l.Rotation), l.PixelAspect}
 	}
 	a, b := parts(clip), parts(reference)
 	var from, to []string
@@ -312,7 +313,7 @@ func (j *job) rewrap(source string, s *media.Stream, output string, duration flo
 			cmd = append(cmd, "-tag:v", "hev1")
 		}
 	}
-	return j.run(append(cmd, timescale(s, output)...), output, duration, "重新封装 "+filepath.Base(source))
+	return j.run(append(cmd, timescale(s, output)...), output, duration, lang.F("重新封装 %s", filepath.Base(source)))
 }
 
 // extract 原样取出 [start, end)（文件内时间，start 是关键帧）的画面，第一帧的时间为 0。
@@ -334,7 +335,7 @@ func (j *job) extract(clip *project.Clip, s *media.Stream, start, end float64, o
 	return j.run(append([]string{"ffmpeg", "-v", "error", "-copyts", "-ss", number.Fixed(lead, 6), "-t", number.Fixed(end-lead+1, 6),
 		"-i", clip.File, "-map", "0:V:0", "-c", "copy",
 		"-bsf:v", fmt.Sprintf("noise=drop='lt(pts*tb\\,%.6f)+gte(pts*tb\\,%.6f)',setts=pts=PTS-%d:dts=DTS-%d", low, high, zero, zero)},
-		timescale(s, output)...), output, end-start, "取出 "+clip.Name())
+		timescale(s, output)...), output, end-start, lang.F("取出 %s", clip.Name()))
 }
 
 // convert 把一段视频的 [start, start + duration)（文件内时间）转换成成片的规格。
@@ -378,8 +379,8 @@ func convertEncoder(s *media.Stream, fast bool) []string {
 	return convertEncoders[s.CodecName]
 }
 
-// pictureSource 是成片的画面规格；没有视频时是自己生成的画面。
-func pictureSource(ctx context.Context, p *project.Project) (*media.Media, error) {
+// Source 是成片的画面规格；没有视频时是自己生成的画面。
+func Source(ctx context.Context, p *project.Project) (*media.Media, error) {
 	if p.HasVideo() {
 		return p.Reference().Media, nil
 	}
@@ -402,7 +403,7 @@ func pictureSource(ctx context.Context, p *project.Project) (*media.Media, error
 			}
 		}
 	}
-	return &media.Media{Path: "画面.mp4", Format: "mp4", Streams: []media.Stream{{
+	return &media.Media{Path: lang.T("画面.mp4"), Format: "mp4", Streams: []media.Stream{{
 		CodecType: "video", CodecName: "h264", Width: width / 2 * 2, Height: height / 2 * 2,
 		FrameRateText: "25/1", PixelFormat: "yuv420p", TimeBase: "1/12800", ColorRange: "tv",
 		ColorSpace: "bt709", ColorPrimaries: "bt709", ColorTransfer: "bt709"}}}, nil
@@ -413,7 +414,7 @@ func still(ctx context.Context, picture, output string) error {
 	if exists(output) {
 		return nil
 	}
-	_, err := media.Output(ctx, "无法读取图片 "+picture, "ffmpeg", "-v", "error", "-i", picture, "-frames:v", "1",
+	_, err := media.Output(ctx, lang.F("无法读取图片 %s", picture), "ffmpeg", "-v", "error", "-i", picture, "-frames:v", "1",
 		"-update", "1", "-compression_level", "1", "-y", output)
 	return err
 }
@@ -477,7 +478,7 @@ func (j *job) pictures(start, stop float64) (entries []entry, err error) {
 			key := content{v.Picture, min(size, last-offset)}
 			if files[key] == "" {
 				files[key] = filepath.Join(j.tmp, fmt.Sprintf("picture%d.mp4", len(files)))
-				err := j.fill(key.picture, key.frames, files[key], fmt.Sprintf("第 %d 段画面", i+1), fillSeconds, nil)
+				err := j.fill(key.picture, key.frames, files[key], lang.F("第 %d 段画面", i+1), fillSeconds, nil)
 				if err != nil {
 					return nil, err
 				}
@@ -508,7 +509,7 @@ func concatList(entries []entry, stop float64, lead string) string {
 
 // concatStart 是拼接列表的起点：ffmpeg 会把输入里最早的时间戳当作 0；AAC 前导采样会让它早于第一帧，需要补偿。
 func concatStart(ctx context.Context, list string) (float64, error) {
-	out, err := media.Output(ctx, "无法读取拼接列表", "ffprobe", "-v", "error", "-f", "concat", "-safe", "0",
+	out, err := media.Output(ctx, lang.T("无法读取拼接列表"), "ffprobe", "-v", "error", "-f", "concat", "-safe", "0",
 		"-show_entries", "format=start_time", "-of", "csv=p=0", list)
 	if err != nil {
 		return 0, err
@@ -524,7 +525,7 @@ func (j *job) gap(n int, start, end float64) (entries []entry, description strin
 	if picture != "" && !isFile(picture) {
 		return nil, "", media.Errorf("找不到空档图片：%s", picture)
 	}
-	label := fmt.Sprintf("第 %d 个空档（%.1f 秒）", n, end-start)
+	label := lang.F("第 %d 个空档（%.1f 秒）", n, end-start)
 	if fillEncoders[s.CodecName] == nil {
 		j.logf("注意    %s 视频不支持插入画面，%s停在上一帧", s.CodecName, label)
 		return nil, "", nil // 没有画面条目时，上一段的 duration 会自然延长到下一段
@@ -547,7 +548,7 @@ func (j *job) gap(n int, start, end float64) (entries []entry, description strin
 			if s.CodecName == "hevc" {
 				description = base + ".desc.mp4"
 			}
-			if err := j.fill(picture, count, description, fmt.Sprintf("空档 %d 的画面", n), 2, nil); err != nil {
+			if err := j.fill(picture, count, description, lang.F("空档 %d 的画面", n), 2, nil); err != nil {
 				return nil, "", err
 			}
 			if description != files[count] { // 再做一份关键帧自带参数的，用来拼接
@@ -556,7 +557,7 @@ func (j *job) gap(n int, start, end float64) (entries []entry, description strin
 					args = append(args, "-tag:v", "hev1")
 				}
 				args = slices.Concat(args, timescale(s, files[count]), []string{"-y", files[count]})
-				if err := j.quick("无法生成空档画面", args...); err != nil {
+				if err := j.quick(lang.T("无法生成空档画面"), args...); err != nil {
 					return nil, "", err
 				}
 			}

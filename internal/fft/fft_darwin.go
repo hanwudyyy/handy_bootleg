@@ -35,6 +35,8 @@ import "C"
 import (
 	"math/bits"
 	"unsafe"
+
+	"handy_bootleg/internal/lang"
 )
 
 // FFT 不能由几个 goroutine 同时使用。
@@ -51,7 +53,7 @@ var setup = C.vDSP_create_fftsetupD(maxLog, C.kFFTRadix2) // 只读，可以共�
 func New(size int) *FFT {
 	log := bits.Len(uint(size)) - 1
 	if size != 1<<log || log < 2 || log > maxLog {
-		panic("fft: 长度必须是 2 的幂，且不超过 2^20")
+		panic(lang.T("fft: 长度必须是 2 的幂，且不超过 2^20"))
 	}
 	return &FFT{setup, C.int(log), make([]float64, size)}
 }

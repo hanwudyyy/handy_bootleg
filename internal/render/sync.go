@@ -3,13 +3,13 @@ package render
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math"
 	"path/filepath"
 	"strings"
 
 	"handy_bootleg/internal/align"
 	"handy_bootleg/internal/compress"
+	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/media"
 	"handy_bootleg/internal/project"
 	"handy_bootleg/internal/temp"
@@ -73,7 +73,7 @@ func Sync(ctx context.Context, s SyncRequest, r Request) error {
 	r.Start, r.End = max(0, r.Start-first), max(0, r.End-first)
 	if s.Offset != nil {
 		audio.Place(*s.Offset/1000 - first)
-		r.Log(fmt.Sprintf("偏移    %+.1f ms（手动指定）", *s.Offset))
+		r.Log(lang.F("偏移    %+.1f ms（手动指定）", *s.Offset))
 	} else if err := alignPair(ctx, p, r); err != nil {
 		return err
 	}
@@ -93,27 +93,27 @@ func alignPair(ctx context.Context, p *project.Project, r Request) error {
 	if !video.HasSound() {
 		return media.Errorf("视频没有原声音轨，无法自动对齐，请手动指定偏移（--offset）")
 	}
-	r.Log("分析    正在比对音频…")
+	r.Log(lang.T("分析    正在比对音频…"))
 	a, err := p.AlignPair(ctx, project.Report{Log: r.Log})
 	if errors.Is(err, align.ErrShort) || errors.Is(err, align.ErrSilent) {
 		return media.Errorf("%v。可以手动指定偏移（--offset）", err)
 	} else if err != nil {
 		return err
 	}
-	r.Log(fmt.Sprintf("置信度  %s（%d/%d 个窗口一致）", a.Confidence(), len(a.Points), a.Windows))
+	r.Log(lang.F("置信度  %s（%d/%d 个窗口一致）", lang.T(a.Confidence()), len(a.Points), a.Windows))
 	if a.Confidence() == "低" && !r.Force {
 		return media.Errorf("置信度过低，已停止（计算出的偏移为 %+.1f ms，很可能不对）。"+
 			"请确认两个文件是同一场演出，或用 --offset 手动指定，或加 --force 强制继续", a.Offset()*1000)
 	}
-	offset, side := audio.Position+video.First, "早"
+	offset, side := audio.Position+video.First, lang.T("早")
 	if offset > 0 {
-		side = "晚"
+		side = lang.T("晚")
 	}
-	r.Log(fmt.Sprintf("偏移    %+.1f ms（录音比视频%s开始 %.3f 秒）", offset*1000, side, math.Abs(offset)))
+	r.Log(lang.F("偏移    %+.1f ms（录音比视频%s开始 %.3f 秒）", offset*1000, side, math.Abs(offset)))
 	if audio.Drift != 0 {
-		r.Log(fmt.Sprintf("漂移    %+.1f ppm，全程累计 %.1f ms，已修正", audio.Drift*1e6, math.Abs(audio.Drift)*(a.End-a.Start)*1000))
+		r.Log(lang.F("漂移    %+.1f ppm，全程累计 %.1f ms，已修正", audio.Drift*1e6, math.Abs(audio.Drift)*(a.End-a.Start)*1000))
 	} else {
-		r.Log("漂移    可以忽略，不需要修正")
+		r.Log(lang.T("漂移    可以忽略，不需要修正"))
 	}
 	return nil
 }
@@ -127,10 +127,10 @@ func reportCoverage(audio *project.Clip, start, end float64, log func(string)) e
 		return media.Errorf("按这个偏移，录音与要导出的视频段落完全没有重叠")
 	}
 	if head > 0.1 {
-		log(fmt.Sprintf("注意    录音没有覆盖视频开头 %.1f 秒，这一段为静音", head))
+		log(lang.F("注意    录音没有覆盖视频开头 %.1f 秒，这一段为静音", head))
 	}
 	if tail > 0.1 {
-		log(fmt.Sprintf("注意    录音没有覆盖视频结尾 %.1f 秒，这一段为静音", tail))
+		log(lang.F("注意    录音没有覆盖视频结尾 %.1f 秒，这一段为静音", tail))
 	}
 	return nil
 }

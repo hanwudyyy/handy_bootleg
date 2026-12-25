@@ -22,14 +22,15 @@ import numpy as np
 from . import align, cache, ffmpeg, temp
 from .compress import Sound, Video
 from .ffmpeg import BootlegError, rotation
+from .lang import T
 from .levels import measuring
 
 VIDEOS = ("video", "video2", "video3", "video4")  # 各路视频在工程里的名字
 MICS = ("mic1", "mic2", "mic3", "mic4")
 ORIGINALS = ("original", "original2", "original3", "original4")  # 各路视频自己的声音
 TRACKS = ("original", *MICS, *ORIGINALS[1:])
-TRACK_NAMES = {"original": "原声", **{m: f"机位{i}" for i, m in enumerate(MICS, 1)},
-               **{o: f"原声{i}" for i, o in enumerate(ORIGINALS[1:], 2)}}
+TRACK_NAMES = {"original": "原声", "mic1": "机位1", "mic2": "机位2", "mic3": "机位3", "mic4": "机位4",
+               "original2": "原声2", "original3": "原声3", "original4": "原声4"}
 GAP = 0.5  # 秒；短于此的画面空档直接停在上一帧，不插入画面
 OVERLAP = 0.05  # 秒；同一路的画面重叠超过此值视为位置有误
 EARLY = 5.0  # 秒；为了从关键帧接入，前一段最多提前这么久结束，再远就等下一个关键帧
@@ -78,6 +79,12 @@ class Clip:
         return tuple(None if t is None else self.to_timeline(t) for t in self._keyframes[key])
 
     @property
+    def matching(self):
+        """定位依据；工程文件里总写中文，显示时才翻译。"""
+        word, _, rest = self.match.partition(" ")
+        return f"{T(word)} {rest}".strip()
+
+    @property
     def end(self):
         """画面结束的时间线位置。"""
         return self.to_timeline(self.frames[1])
@@ -121,7 +128,7 @@ def parse_time(text):
     except ValueError:
         parts = []
     if not 1 <= len(parts) <= 3 or not all(math.isfinite(p) and p >= 0 for p in parts):
-        raise BootlegError(f"无效时间 {text!r}，格式如 90、01:30 或 00:01:30.5")
+        raise BootlegError(T("无效时间 {!r}，格式如 90、01:30 或 00:01:30.5", text))
     seconds = 0.0
     for p in parts:
         seconds = seconds * 60 + p
@@ -304,10 +311,10 @@ class Project:
         """从 time 起改用第 video 路视频，返回实际的切换时间（挪到了关键帧上）。"""
         time = next((c.start for c in self.cuts if abs(c.start - time) <= 0.001), time)  # 显示只到毫秒
         if not any(c.position <= time < c.end for c in self.lanes.get(video, ())):
-            raise BootlegError(f"视频{video} 在这里没有画面")
+            raise BootlegError(T("视频{} 在这里没有画面", video))
         before = self.scenes()
         if any(s.video == video and s.start <= time < s.end for s in before):
-            raise BootlegError(f"这里用的已经是视频{video}")
+            raise BootlegError(T("这里用的已经是视频{}", video))
         old = self.cuts
         self.cuts = [c for c in old if c.start != time] + [Cut(time, video)]
         after = self.scenes()
@@ -316,7 +323,7 @@ class Project:
         joined = scene and any(s.clip is scene.clip and s.start == scene.start for s in before)
         if scene is None or after == before or joined and scene.start > time:
             self.cuts = old
-            raise BootlegError(f"视频{video} 在这附近没有可以接入的关键帧")
+            raise BootlegError(T("视频{} 在这附近没有可以接入的关键帧", video))
         start = self.cuts[-1].start = time if joined else scene.start
         self._tidy_cuts()
         return start
@@ -359,12 +366,12 @@ class Project:
         elif 1 <= number <= (count := len(self.gap_list())):
             self.gaps[str(number)] = value
         else:
-            raise BootlegError(f"没有第 {number} 个空档（共 {count} 个）")
+            raise BootlegError(T("没有第 {} 个空档（共 {} 个）", number, count))
 
     def change_picture(self, at, image):
         """没有视频时，从 at 秒起换成 image（None 为黑场）；同一时间原有的画面被替换。"""
         if at >= self.end:
-            raise BootlegError(f"超出总长 {self.end:.3f} 秒")
+            raise BootlegError(T("超出总长 {:.3f} 秒", self.end))
         new = Picture(at, self._image(image))
         self.pictures = [p for p in self.pictures if abs(p.start - at) >= 0.05] + [new]
         self.visuals()  # 顺便按时间排好
@@ -373,9 +380,9 @@ class Project:
         if path is None:
             return "black"
         if not Path(path).is_file():
-            raise BootlegError(f"找不到图片：{path}")
+            raise BootlegError(T("找不到图片：{}", path))
         if Path(path).suffix.lower() not in IMAGES:
-            raise BootlegError(f"不是图片：{Path(path).name}")
+            raise BootlegError(T("不是图片：{}", Path(path).name))
         return self.relative(path)
 
     # ---- 增减和移动文件，改完要重新 check ----
@@ -384,11 +391,11 @@ class Project:
         """加入一个文件，先放在第一路，对齐后由 assign 判断归属。"""
         clip = Clip(Path(path), auto_mic=True)
         if clip.file.suffix.lower() in IMAGES:
-            raise BootlegError(f"{clip.file.name} 是图片，请在时间线页（命令行用 gap、picture）设置")
+            raise BootlegError(T("{} 是图片，请在时间线页（命令行用 gap、picture）设置", clip.file.name))
         if any(clip.file.resolve() == c.file.resolve() for c in self.files):
-            raise BootlegError(f"已经添加过：{clip.file.name}")
+            raise BootlegError(T("已经添加过：{}", clip.file.name))
         if not clip.media.video and not clip.media.audio:
-            raise BootlegError(f"没有音视频内容：{clip.file.name}")
+            raise BootlegError(T("没有音视频内容：{}", clip.file.name))
         (self.video if clip.media.video else self.mic1).append(clip)
         return clip
 
@@ -407,8 +414,8 @@ class Project:
         found = [c for c in self.files if name in (c.file.name, c.file.stem)
                  or c.file.resolve() == Path(name).resolve()]
         if len(found) != 1:
-            raise BootlegError(f"有几个文件都叫 {name}，请写完整路径" if found else
-                               f"工程里没有 {name}。现有：{'、'.join(c.file.name for c in self.files)}")
+            raise BootlegError(T("有几个文件都叫 {}，请写完整路径", name) if found else
+                               T("工程里没有 {}。现有：{}", name, T("、").join(c.file.name for c in self.files)))
         return found[0]
 
     def place(self, clip, seconds):
@@ -479,7 +486,7 @@ class Project:
         if audio == "mix":
             mix = {t: saved.mix[t] for t in tracks if t in saved.mix}
             if len(mix) < 2:
-                raise BootlegError("混音至少需要两条音轨，请填写它们的 dB 数")
+                raise BootlegError(T("混音至少需要两条音轨，请填写它们的 dB 数"))
         picture = self.videos and self.format != "wav"
         return dict(
             audio=audio, mix=mix, fill=saved.fill, fast=saved.fast,
@@ -492,8 +499,8 @@ class Project:
         """确认工程可以用来渲染，并把时间线 0 秒对到第一段画面。"""
         missing = [c.file.name for c in self.files if c.position is None]
         if missing:
-            raise BootlegError(f"这些文件还没有位置：{'、'.join(missing)}。"
-                               "请先填写位置（命令行用 bootleg clip 工程 文件 --position 时间）")
+            raise BootlegError(T("这些文件还没有位置：{}。请先填写位置（命令行用 bootleg clip 工程 "
+                                 "文件 --position 时间）", T("、").join(missing)))
         shift = min(c.position for c in self.videos or self.mics)
         if shift:
             for clip in self.files:
@@ -504,10 +511,10 @@ class Project:
             for a, b in zip(clips, clips[1:]):
                 overlap = a.end - b.position
                 if overlap > OVERLAP:
-                    raise BootlegError(f"{a.file.name} 与 {b.file.name} 的画面重叠了 {overlap:.3f} 秒，"
-                                       "请检查 position；如果是两台相机同时拍的，请放到不同的视频轨")
+                    raise BootlegError(T("{} 与 {} 的画面重叠了 {:.3f} 秒，请检查 position；如果是两台相机同时拍的，"
+                                         "请放到不同的视频轨", a.file.name, b.file.name, overlap))
         if self.videos and self.converted and self.reference.media.video["codec_name"] not in CONVERTIBLE:
-            raise BootlegError("各段视频规格不同，又都不是能转换的编码（H.264、H.265、ProRes、MJPEG）")
+            raise BootlegError(T("各段视频规格不同，又都不是能转换的编码（H.264、H.265、ProRes、MJPEG）"))
 
     @property
     def formats(self):
@@ -559,16 +566,16 @@ class Project:
     def text(self):
         """工程文件的内容。"""
         lines = [
-            "# handy_bootleg 工程文件，可以手动修改；用 bootleg 命令调整后会重写，自己加的注释不会保留",
-            "# position：在时间线上的位置（秒）。视频指第一帧画面，录音指文件开头",
+            T("# handy_bootleg 工程文件，可以手动修改；用 bootleg 命令调整后会重写，自己加的注释不会保留"),
+            T("# position：在时间线上的位置（秒）。视频指第一帧画面，录音指文件开头"),
         ]
         if self.size != "auto":
-            lines += ["", f"size = {_toml(self.size)}  # 成片尺寸；删掉这行恢复默认"]
+            lines += ["", T("size = {}  # 成片尺寸；删掉这行恢复默认", _toml(self.size))]
         for name in (*VIDEOS, *MICS):
             for clip in getattr(self, name):
                 lines += ["", f"[[{name}]]", f"file = {_toml(self.relative(clip.file))}"]
                 if clip.position is None:
-                    lines.append("# position = 0.0  # 自动对齐失败，请手动填写并去掉开头的 #")
+                    lines.append(T("# position = 0.0  # 自动对齐失败，请手动填写并去掉开头的 #"))
                 else:
                     lines.append(f"position = {clip.position:.6f}")
                 if clip.drift:
@@ -576,27 +583,27 @@ class Project:
                 if clip.match:
                     lines.append(f"match = {_toml(clip.match)}")
                 if clip.inverted:
-                    lines.append("inverted = true  # 声音极性与相机相反")
+                    lines.append(T("inverted = true  # 声音极性与相机相反"))
                 if clip.mixed_phase:
-                    lines.append("mixed_phase = true  # 与相机只有部分频段反相，不适合混音")
+                    lines.append(T("mixed_phase = true  # 与相机只有部分频段反相，不适合混音"))
                 if clip.auto_mic:
                     lines.append("auto_mic = true")
         if self.cuts:
-            lines += ["", "# 画面切换：从 start（秒）起用第几路视频，直到下一个切换点"]
+            lines += ["", T("# 画面切换：从 start（秒）起用第几路视频，直到下一个切换点")]
             for cut in self.cuts:
                 lines += ["[[cut]]", f"start = {cut.start:.6f}", f"video = {cut.video}"]
         for track, level in self.levels.items():
             if level != Level():
                 lines += ["", f"[levels.{track}]"]
                 lines += [f"{k} = {_toml(v)}" for k, v in vars(level).items()]
-        lines += ["", "# 画面空档：black 为黑场，也可以写图片路径；用编号单独指定某个空档", "[gaps]"]
+        lines += ["", T("# 画面空档：black 为黑场，也可以写图片路径；用编号单独指定某个空档"), "[gaps]"]
         lines += [f"{k} = {_toml(v)}" for k, v in self.gaps.items()]
         if self.pictures != [Picture()]:
-            lines += ["", "# 没有视频时的画面：从 start（秒）起显示，直到下一张"]
+            lines += ["", T("# 没有视频时的画面：从 start（秒）起显示，直到下一张")]
             for picture in self.pictures:
                 lines += ["[[picture]]", f"start = {_toml(float(picture.start))}", f"image = {_toml(picture.image)}"]
         if self.export != Export():
-            lines += ["", "# 界面导出页的设置", "[export]"]
+            lines += ["", T("# 界面导出页的设置"), "[export]"]
             lines += [f"{k} = {_toml(v)}" for k, v in vars(self.export).items()]
         return "\n".join(lines) + "\n"
 
@@ -618,7 +625,7 @@ def load(path, text=None):
     """text 是工程文件的内容，不给就从文件读。"""
     path = Path(path)
     if text is None and not path.is_file():
-        raise BootlegError(f"工程文件不存在：{path}")
+        raise BootlegError(T("工程文件不存在：{}", path))
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8") if text is None else text)
         clips = {
@@ -637,17 +644,17 @@ def load(path, text=None):
                 or (set(export.attach) | set(export.mix)) - set(TRACKS)
                 or not isinstance(export.start, str) or not isinstance(export.end, str)
                 or not isinstance(export.fast, bool)):
-            raise ValueError("[export] 的内容无效")
+            raise ValueError(T("[export] 的内容无效"))
         Video(**export.video), Sound(**export.sound)  # 检查内容
         pictures = [Picture(float(x["start"]), str(x.get("image", "black")))
                     for x in data.get("picture", [])] or [Picture()]
         cuts = sorted((Cut(float(x["start"]), x["video"]) for x in data.get("cut", [])), key=lambda c: c.start)
         if any(c.video not in range(1, len(VIDEOS) + 1) for c in cuts):
-            raise ValueError("[[cut]] 的 video 只能是 1 到 4")
+            raise ValueError(T("[[cut]] 的 video 只能是 1 到 4"))
     except (tomllib.TOMLDecodeError, AttributeError, KeyError, TypeError, ValueError) as e:
-        raise BootlegError(f"无法读取工程文件 {path}：{e}") from e
+        raise BootlegError(T("无法读取工程文件 {}：{}", path, e)) from e
     if not any(clips.values()) or set(levels) - set(TRACKS):
-        raise BootlegError(f"工程文件 {path} 没有素材，或 levels 中有未知音轨")
+        raise BootlegError(T("工程文件 {} 没有素材，或 levels 中有未知音轨", path))
     return Project(path, **clips, levels=levels, gaps=gaps, export=export, pictures=pictures,
                    size=str(data.get("size", "auto")), cuts=cuts)
 
@@ -659,24 +666,24 @@ def create(path, video=(), mic1=(), mic2=(), overwrite=False, log=print, files=(
     """files 自动判断归属；其余参数直接指定，more 是 video2、mic3 等。"""
     path = Path(path)
     if path.exists() and not overwrite:
-        raise BootlegError(f"工程文件已存在：{path}（加 -y 覆盖）")
+        raise BootlegError(T("工程文件已存在：{}（加 -y 覆盖）", path))
     if not path.parent.is_dir():
-        raise BootlegError(f"目录不存在：{path.parent}")
+        raise BootlegError(T("目录不存在：{}", path.parent))
     project = Project(path, *([Clip(Path(f)) for f in files] for files in (video, mic1, mic2)),
                       **{name: [Clip(Path(f)) for f in files] for name, files in more.items()})
     for clip in project.videos:
         if not clip.media.video:
-            raise BootlegError(f"{clip.file} 中没有视频轨")
+            raise BootlegError(T("{} 中没有视频轨", clip.file))
     for clip in project.mics:
         if not clip.media.audio:
-            raise BootlegError(f"{clip.file} 中没有音轨")
+            raise BootlegError(T("{} 中没有音轨", clip.file))
     given = [c.file.resolve() for c in project.files]
     if len(set(given)) < len(given):
-        raise BootlegError("同一个文件被指定了多次")
+        raise BootlegError(T("同一个文件被指定了多次"))
     for path in files:
         project.add(path)
     if not project.files:
-        raise BootlegError("请给出视频或录音文件")
+        raise BootlegError(T("请给出视频或录音文件"))
     realign(project, log)
     project.save()
     return project
@@ -713,12 +720,12 @@ def locate(project, log=print, on_progress=lambda fraction: None):
         saved = {(i, j): cache.path(project, [clips[i], clips[j]], f"align{align.VERSION}", ".json") for i, j in pairs}
         todo = [pair for pair in pairs if not saved[pair].exists()]
         if len(todo) < len(pairs):
-            log(f"比对    {len(pairs) - len(todo)} 对文件沿用上次的结果")
+            log(T("比对    {} 对文件沿用上次的结果", len(pairs) - len(todo)))
         done = len(tried) + len(pairs) - len(todo)
         start = 0.7 * min(1.0, done / total)
         tried.update(pairs)
         if need := sorted({i for pair in todo for i in pair} - samples.keys()):
-            log("分析    正在解码音频…")
+            log(T("分析    正在解码音频…"))
             samples.update(zip(need, ffmpeg.parallel(
                 lambda i, _: ffmpeg.decode_mono(clips[i].media, align.RATE), need,
                 lambda fraction: on_progress(start + 0.3 * fraction))))
@@ -735,8 +742,7 @@ def locate(project, log=print, on_progress=lambda fraction: None):
                 result = known and align.Alignment(**known)
             if result is None or result.confidence == "低":
                 continue
-            log(f"匹配    {clips[i].file.name} ↔ {clips[j].file.name}："
-                f"{result.agreeing}/{result.windows} 个窗口一致")
+            log(T("匹配    {} ↔ {}：{}/{} 个窗口一致", clips[i].file.name, clips[j].file.name, result.agreeing, result.windows))
             if j >= n:
                 signs.append((i, j, result.polarity * result.agreeing))
             edges.append((i, j, [(t, t - offset) for t, offset in result.points]))
@@ -782,7 +788,7 @@ def locate(project, log=print, on_progress=lambda fraction: None):
         if links:
             u, v = solve(clips, clock, edges, links)
             for i, j in links:
-                log(f"衔接    {clips[i].file.name} → {clips[j].file.name}：连续录音，无缝衔接")
+                log(T("衔接    {} → {}：连续录音，无缝衔接", clips[i].file.name, clips[j].file.name))
         frame = [v[i] + clips[i].frames[0] for i in range(n) if i in placed] or [v[i] for i in placed]
         polarity = _polarity(n, signs)
         shift = 0.0  # 时间线 0 秒移动了多少，手动定位的文件要跟着移
@@ -798,11 +804,11 @@ def locate(project, log=print, on_progress=lambda fraction: None):
             clip.match = best[i][1]
             clip.inverted = polarity.get(i, 1) < 0
             if clip.inverted:
-                log(f"极性    {clip.file.name} 与{'相机' if videos else '其他录音'}相反，混音和用原声补空时会自动统一")
+                log(T("极性    {} 与{}相反，混音和用原声补空时会自动统一", clip.file.name, T("相机") if videos else T("其他录音")))
             clip.mixed_phase = not clip.inverted and any(k < n and j == i and s == 0 for k, j, s in signs)
             if clip.mixed_phase:
-                log(f"注意    {clip.file.name} 与相机只有部分频段反相，翻转极性也无法统一；"
-                    "与原声混音时有的频段会变薄，建议单独使用")
+                log(T("注意    {} 与相机只有部分频段反相，翻转极性也无法统一；与原声混音时有的频段会变薄，"
+                      "建议单独使用", clip.file.name))
         for clip in clips:
             if clip.match == MANUAL:
                 clip.position += shift
@@ -810,7 +816,7 @@ def locate(project, log=print, on_progress=lambda fraction: None):
             cut.start += shift
         error = max(abs(u[i] * a + v[i] - u[j] * b - v[j]) for i, j, ps in edges for a, b in ps)
         if error > 0.02:
-            log(f"注意    各文件的对齐结果互相矛盾，最大相差 {error * 1000:.0f} ms，请用预览仔细核对")
+            log(T("注意    各文件的对齐结果互相矛盾，最大相差 {:.0f} ms，请用预览仔细核对", error * 1000))
     if len(videos) == 1 and videos[0].position is None:
         videos[0].position = 0.0
     _by_recorder_clock(mics, anchor=not videos)
@@ -821,7 +827,7 @@ def locate(project, log=print, on_progress=lambda fraction: None):
             cursor += clip.media.duration
     for clip in clips:
         if clip.position is None:
-            log(f"注意    {clip.file.name} 对不上，请手动填写位置")
+            log(T("注意    {} 对不上，请手动填写位置", clip.file.name))
 
 
 def _by_recorder_clock(mics, anchor):
@@ -870,15 +876,14 @@ def assign(project, log=print):
     """判断 auto_mic 的文件属于第几路视频、第几个机位；手动指定过的不动。需要先对齐。"""
     lanes = _assign_videos([getattr(project, name) for name in VIDEOS])
     # 录音即使不重叠，看起来不像同一台设备录的，也分到两个机位
-    for names, tracks, title in ((VIDEOS, lanes, "同一路视频的画面"),
-                                 (MICS, _assign([getattr(project, name) for name in MICS], 2), "同一机位的录音")):
+    for names, tracks, title in ((VIDEOS, lanes, T("同一路视频的画面")),
+                                 (MICS, _assign([getattr(project, name) for name in MICS], 2), T("同一机位的录音"))):
         for name, track in zip(names, tracks):
             setattr(project, name, track)
-            clash = [f"{a.file.name} 与 {b.file.name}" for a, b in itertools.combinations(track, 2)
+            clash = [T("{} 与 {}", a.file.name, b.file.name) for a, b in itertools.combinations(track, 2)
                      if _parallel(a, b)]
             if clash:
-                log(f"注意    {title}时间重叠：{'、'.join(clash)}。"
-                    f"最多支持 {len(names)} 路，请移除多余的文件或改归属")
+                log(T("注意    {}时间重叠：{}。最多支持 {} 路，请移除多余的文件或改归属", title, T("、").join(clash), len(names)))
 
 
 def _assign_videos(tracks):

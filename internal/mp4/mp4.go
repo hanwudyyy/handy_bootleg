@@ -3,12 +3,13 @@ package mp4
 
 import (
 	"encoding/binary"
-	"errors"
 	"io"
 	"os"
+
+	"handy_bootleg/internal/lang"
 )
 
-var errIndex = errors.New("无法解析 MP4 索引")
+const errIndex = lang.Error("无法解析 MP4 索引")
 
 // box 在同级的内容里找第一个该类型的 box，返回它的内容；path 逐层深入。
 func box(data []byte, path ...string) []byte {

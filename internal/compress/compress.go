@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/media"
 	"handy_bootleg/internal/number"
 )
@@ -117,7 +118,7 @@ func (v Video) Media(source *media.Media) *media.Media {
 		// H.264 只用 8 bit，HDR 转成普通画面
 		out.ColorSpace, out.ColorPrimaries, out.ColorTransfer = "bt709", "bt709", "bt709"
 	}
-	return &media.Media{Path: "成片.mp4", Format: "mp4", Streams: []media.Stream{out}}
+	return &media.Media{Path: lang.T("成片.mp4"), Format: "mp4", Streams: []media.Stream{out}}
 }
 
 // Encoder 是编码成 s 规格的 ffmpeg 参数。fast 让硬件编码器以速度优先：4K 快三分之一，画质几乎不变。
@@ -185,13 +186,13 @@ func (s Sound) Bits(source int) int {
 func (s Sound) Describe(source int) string {
 	rate := number.Short(float64(s.SampleRate(source)) / 1000)
 	if s.Codec == "aac" {
-		return fmt.Sprintf("AAC %d kbps，%s kHz", s.KBPS, rate)
+		return lang.F("AAC %d kbps，%s kHz", s.KBPS, rate)
 	}
 	float := ""
 	if s.Float() {
 		float = " float"
 	}
-	return fmt.Sprintf("PCM %d bit%s，%s kHz，%s kbps", s.Depth, float, rate, number.Short(float64(s.Bits(source))/1000))
+	return lang.F("PCM %d bit%s，%s kHz，%s kbps", s.Depth, float, rate, number.Short(float64(s.Bits(source))/1000))
 }
 
 // Float 表示保存成浮点，超过 0 dB 的部分也能保留。

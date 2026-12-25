@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/media"
 	"handy_bootleg/internal/number"
 )
@@ -72,6 +73,12 @@ func (c *Clip) Zero() float64 { return c.Position - c.First }
 
 func (c *Clip) ToFile(time float64) float64     { return (time - c.Zero()) * (1 - c.Drift) }
 func (c *Clip) ToTimeline(time float64) float64 { return c.Zero() + time/(1-c.Drift) }
+
+// Matching 是显示出来的 Match；工程文件里总是存中文。
+func (c *Clip) Matching() string {
+	word, rest, _ := strings.Cut(c.Match, " ")
+	return strings.TrimSpace(lang.T(word) + " " + rest)
+}
 
 // Place 手动指定位置。
 func (c *Clip) Place(seconds float64) { c.Position, c.Placed, c.Match = seconds, true, Manual }

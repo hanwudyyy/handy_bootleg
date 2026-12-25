@@ -18,6 +18,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"handy_bootleg/internal/compress"
+	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/media"
 	"handy_bootleg/internal/number"
 )
@@ -60,7 +61,7 @@ func (p *Project) relative(path string) string {
 // Text 是工程文件的内容。
 func (p *Project) Text() string {
 	var out strings.Builder
-	line := func(format string, args ...any) { fmt.Fprintf(&out, format+"\n", args...) }
+	line := func(format string, args ...any) { fmt.Fprintln(&out, lang.F(format, args...)) }
 	line("# handy_bootleg 工程文件，可以手动修改；用 bootleg 命令调整后会重写，自己加的注释不会保留")
 	line("# position：在时间线上的位置（秒）。视频指第一帧画面，录音指文件开头")
 	if p.Size != "auto" {
@@ -215,6 +216,19 @@ func Parse(ctx context.Context, path, text string, known []*Clip) (*Project, err
 	return p, openAll(ctx, files, known)
 }
 
+// Lists 表示工程文件里有没有这个素材；不探测，读不了时返回错误。
+func Lists(path, footage string) (bool, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	p, err := parse(path, string(raw))
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(p.Files(), func(c *Clip) bool { return resolve(c.File) == resolve(footage) }), nil
+}
+
 // openAll 同时探测几个文件，返回排在最前面的错误。
 func openAll(ctx context.Context, clips, known []*Clip) error {
 	failed := make([]error, len(clips))
@@ -248,12 +262,12 @@ func parse(path, text string) (*Project, error) {
 	}
 	for _, key := range meta.Undecoded() { // 设置里拼错的名字要说出来，不能当作没写
 		if key[0] == "levels" || key[0] == "export" {
-			return nil, fmt.Errorf("%s 不是有效的设置", key)
+			return nil, fmt.Errorf(lang.T("%s 不是有效的设置"), key)
 		}
 	}
 	for _, key := range [][]string{{"levels"}, {"gaps"}, {"export", "mix"}} { // 这几处写成别的类型时，toml 库不报错
 		if kind := meta.Type(key...); kind != "" && kind != "Hash" {
-			return nil, fmt.Errorf("%s 应当是一组设置", strings.Join(key, "."))
+			return nil, fmt.Errorf(lang.T("%s 应当是一组设置"), strings.Join(key, "."))
 		}
 	}
 	p := New(path)
@@ -267,7 +281,7 @@ func parse(path, text string) (*Project, error) {
 		}
 		for _, c := range clips {
 			if c.File == nil {
-				return nil, errors.New("有素材没有写 file")
+				return nil, lang.Error("有素材没有写 file")
 			}
 			clip := &Clip{File: join(p.Folder(), *c.File), Drift: c.DriftPPM / 1e6, Match: c.Match,
 				Inverted: c.Inverted, MixedPhase: c.MixedPhase, Auto: c.AutoMic}
@@ -279,7 +293,7 @@ func parse(path, text string) (*Project, error) {
 	}
 	for track, level := range f.Levels {
 		if !slices.Contains(AllTracks, track) {
-			return nil, fmt.Errorf("levels 中有未知音轨 %s", track)
+			return nil, fmt.Errorf(lang.T("levels 中有未知音轨 %s"), track)
 		}
 		p.Levels[track] = level
 	}
@@ -289,12 +303,12 @@ func parse(path, text string) (*Project, error) {
 		} else if n, err := strconv.Atoi(name); err == nil {
 			p.Gaps[n] = image
 		} else {
-			return nil, fmt.Errorf("gaps 中的 %s 不是空档编号", name)
+			return nil, fmt.Errorf(lang.T("gaps 中的 %s 不是空档编号"), name)
 		}
 	}
 	for i, x := range f.Picture {
 		if x.Start == nil {
-			return nil, errors.New("[[picture]] 没有写 start")
+			return nil, lang.Error("[[picture]] 没有写 start")
 		}
 		if i == 0 {
 			p.Pictures = nil
@@ -303,7 +317,7 @@ func parse(path, text string) (*Project, error) {
 	}
 	for _, c := range f.Cut {
 		if c.Start == nil || c.Video < 1 || c.Video > Lanes {
-			return nil, errors.New("[[cut]] 的 video 只能是 1 到 4")
+			return nil, lang.Error("[[cut]] 的 video 只能是 1 到 4")
 		}
 		p.Cuts = append(p.Cuts, Cut{*c.Start, c.Video})
 	}
@@ -336,7 +350,7 @@ func (f *fileExport) apply(e *Export, meta toml.MetaData) error {
 	}
 	if !slices.Contains([]string{"", "mkv", "mp4", "mov", "wav"}, e.Format) ||
 		slices.ContainsFunc(tracks, func(t string) bool { return !slices.Contains(AllTracks, t) }) {
-		return errors.New("[export] 的内容无效")
+		return lang.Error("[export] 的内容无效")
 	}
 	if v := f.Video; v != nil && isFilled(meta, "video") {
 		video := compress.DefaultVideo()
@@ -350,7 +364,7 @@ func (f *fileExport) apply(e *Export, meta toml.MetaData) error {
 		case int64:
 			video.Rate, video.Mbps = "", float64(rate)
 		default:
-			return errors.New("[export] 的内容无效")
+			return lang.Error("[export] 的内容无效")
 		}
 		if err := video.Check(); err != nil {
 			return err

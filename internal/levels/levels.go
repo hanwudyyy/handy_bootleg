@@ -11,6 +11,7 @@ import (
 	"slices"
 	"unsafe"
 
+	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/media"
 )
 
@@ -67,7 +68,7 @@ func ScanMono(ctx context.Context, m *media.Media, rate int, progress func(float
 	return out, samples, err
 }
 
-func message(m *media.Media) string { return "无法测量 " + m.Path + " 的音频" }
+func message(m *media.Media) string { return lang.F("无法测量 %s 的音频", m.Path) }
 
 // floats 是把 32 位浮点采样写到标准输出的参数。
 var floats = []string{"-c:a", "pcm_f32le", "-f", "f32le", "-"}

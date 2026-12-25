@@ -58,6 +58,16 @@ def set_appearance(name):
     _save(appearance=name)
 
 
+def language():
+    """auto 跟随系统，或 zh、en。"""
+    saved = _load().get("language")
+    return saved if saved in ("zh", "en") else "auto"
+
+
+def set_language(name):
+    _save(language=name)
+
+
 def places():
     """哪些文件夹里放过中间文件，启动时在这些地方找残留。"""
     return _load().get("places", [])

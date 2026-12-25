@@ -12,6 +12,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .lang import T
+
 # 每种输出容器能装、且常见播放器能读的编码；None 表示不限制
 VIDEO_CODECS = {
     ".mkv": None,
@@ -71,18 +73,18 @@ def check_tools():
     missing = [t for t in ("ffmpeg", "ffprobe") if not shutil.which(t)]
     if missing:
         raise BootlegError(
-            f"找不到 {' 和 '.join(missing)}，请先安装 FFmpeg（macOS：brew install ffmpeg）"
+            T("找不到 {}，请先安装 FFmpeg（macOS：brew install ffmpeg）", T(" 和 ").join(missing))
         )
 
 
 def probe(path):
     path = Path(path)
     if not path.is_file():
-        raise BootlegError(f"文件不存在：{path}")
+        raise BootlegError(T("文件不存在：{}", path))
     data = json.loads(
         _output(["ffprobe", "-v", "error", "-show_format", "-show_streams",
                  "-show_data_hash", "md5",
-                 "-of", "json", str(path)], f"无法读取 {path}")
+                 "-of", "json", str(path)], T("无法读取 {}", path))
     )
     fmt = data["format"]
     return Media(
@@ -127,7 +129,7 @@ def decode_mono(media, rate):
     raw = _output(
         ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a:0",
          "-af", f"aresample={rate}:async=1:first_pts=0", "-ac", "1", "-f", "s16le", "-"],
-        f"无法解码 {path} 的音频",
+        T("无法解码 {} 的音频", path),
     )
     samples = np.frombuffer(raw, np.int16)
     if "mpegts" in media.format:
@@ -143,7 +145,7 @@ def _packets(media, begin, end):
         ["ffprobe", "-v", "error", "-select_streams", "V:0",
          "-read_intervals", f"{begin:.6f}%{end:.6f}",
          "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", str(media.path)],
-        f"无法读取 {media.path} 的关键帧",
+        T("无法读取 {} 的关键帧", media.path),
     ).decode()
     rows = [line.split(",") for line in out.splitlines()]
     return [(float(r[0]) - media.start_time, "K" in r[1]) for r in rows if len(r) > 1 and r[0] != "N/A"]
@@ -171,7 +173,7 @@ def _entries(media, begin, end):
         ["ffmpeg", "-v", "error", "-copyts", "-ss", f"{begin:.6f}", "-t", f"{end - begin:.6f}",
          "-i", str(media.path), "-map", "0:V:0", "-c", "copy",
          "-bsf:v", f"filter_units=pass_types={'5' if codec == 'h264' else '16-20'}", "-f", "framecrc", "-"],
-        f"无法读取 {media.path} 的关键帧").decode().splitlines()
+        T("无法读取 {} 的关键帧", media.path)).decode().splitlines()
     num, den = map(int, next(x for x in out if x.startswith("#tb")).split()[-1].split("/"))
     return [int(x.split(",")[2]) * num / den - media.start_time for x in out if x[0] != "#"]
 
@@ -214,7 +216,7 @@ def video_span(media):
             ["ffprobe", "-v", "error", "-select_streams", "V:0",
              "-read_intervals", f"{begin:.6f}%",
              "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", str(media.path)],
-            f"无法读取 {media.path} 的画面时长",
+            T("无法读取 {} 的画面时长", media.path),
         ).decode()
         rows = [line.split(",") for line in out.splitlines()]
         ends = [float(r[0]) + (float(r[1]) if r[1] != "N/A" else 0)
@@ -232,24 +234,24 @@ def same_file(a, b):
 def check_output(output, sources, overwrite=False, dry_run=False):
     """输出路径能不能写；sources 是素材，绝不能覆盖。"""
     if any(same_file(output, path) for path in sources):
-        raise BootlegError("输出文件不能与素材相同")
+        raise BootlegError(T("输出文件不能与素材相同"))
     if output.exists() and not (overwrite or dry_run):
-        raise BootlegError(f"输出文件已存在：{output}（加 -y 覆盖）")
+        raise BootlegError(T("输出文件已存在：{}（加 -y 覆盖）", output))
     if not output.parent.is_dir():
-        raise BootlegError(f"输出目录不存在：{output.parent}")
+        raise BootlegError(T("输出目录不存在：{}", output.parent))
 
 
 def check_container(output, video_codec, audio_codecs):
     ext = output.suffix.lower()
     if ext not in VIDEO_CODECS:
-        raise BootlegError(f"不支持输出 {ext or '无扩展名的文件'}，请使用 .mkv、.mp4 或 .mov")
+        raise BootlegError(T("不支持输出 {}，请使用 .mkv、.mp4 或 .mov", ext or T("无扩展名的文件")))
     allowed = VIDEO_CODECS[ext]
     if allowed and video_codec not in allowed:
-        raise BootlegError(f"{ext} 不适合封装 {video_codec} 视频，请改用 .mkv 输出")
+        raise BootlegError(T("{} 不适合封装 {} 视频，请改用 .mkv 输出", ext, video_codec))
     allowed = AUDIO_CODECS[ext]
     for codec in audio_codecs:
         if allowed and codec not in allowed:
-            raise BootlegError(f"{ext} 不适合封装 {codec} 音轨，请改用 .mkv 输出")
+            raise BootlegError(T("{} 不适合封装 {} 音轨，请改用 .mkv 输出", ext, codec))
 
 
 def audio_filter(rate, duration, speed=1.0):
@@ -279,7 +281,7 @@ def run(cmd, output, duration, step=""):
         raise
     if code:
         output.unlink(missing_ok=True)
-        raise BootlegError(f"ffmpeg 执行失败（退出码 {code}）")
+        raise BootlegError(T("ffmpeg 执行失败（退出码 {}）", code))
 
 
 def run_quiet(cmd, output, duration, step="", *, on_progress, cancel):
@@ -295,7 +297,7 @@ def run_quiet(cmd, output, duration, step="", *, on_progress, cancel):
             try:
                 while process.poll() is None:
                     if cancel.wait(0.1):
-                        raise Cancelled("已取消")
+                        raise Cancelled(T("已取消"))
                     times = re.findall(r"out_time_us=(\d+)", progress.read_text())
                     if times:
                         on_progress(min(1.0, int(times[-1]) / 1e6 / duration), step)
@@ -307,12 +309,12 @@ def run_quiet(cmd, output, duration, step="", *, on_progress, cancel):
         if process.returncode:
             output.unlink(missing_ok=True)
             message = errors.read_text(errors="replace").strip()
-            raise BootlegError(f"ffmpeg 执行失败：{message}")
+            raise BootlegError(T("ffmpeg 执行失败：{}", message))
     on_progress(1.0, step)
 
 
 def _output(cmd, message):
     result = subprocess.run(cmd, capture_output=True)
     if result.returncode:
-        raise BootlegError(f"{message}：{result.stderr.decode(errors='replace').strip()}")
+        raise BootlegError(T("{}：{}", message, result.stderr.decode(errors="replace").strip()))
     return result.stdout

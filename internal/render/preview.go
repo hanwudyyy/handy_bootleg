@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"handy_bootleg/internal/compress"
+	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/media"
 	"handy_bootleg/internal/number"
 	"handy_bootleg/internal/project"
@@ -50,20 +51,20 @@ func Preview(ctx context.Context, p *project.Project, folder string, at, duratio
 		if slices.ContainsFunc(scenes, func(s project.Scene) bool {
 			return slices.Contains(odd, s.Clip) && s.Start < at+duration && s.End > at
 		}) { // 要转换规格的画面用原尺寸编码太慢，整段改用小画面
-			log("预览    这一段有画面要转换规格，先用 720p 显示，导出时仍是原尺寸")
+			log(lang.T("预览    这一段有画面要转换规格，先用 720p 显示，导出时仍是原尺寸"))
 			r.Video = &compress.Video{Codec: "h264", Rate: "high", Height: 720}
 		}
 	}
 	r.Log = func(text string) {
-		if !strings.HasPrefix(text, "输出") {
+		if !strings.HasPrefix(text, lang.T("输出")) {
 			log(text)
 		}
 	}
 	if err := render(ctx, p, r); err != nil {
 		return nil, err
 	}
-	log("预览    按 a 切换音轨（" + strings.Join(names, " → ") + "），左右方向键快进快退，q 关闭")
-	return player("handy_bootleg 预览", r.Output), nil
+	log(lang.F("预览    按 a 切换音轨（%s），左右方向键快进快退，q 关闭", strings.Join(names, " → ")))
+	return player(lang.T("handy_bootleg 预览"), r.Output), nil
 }
 
 const checkRate = 48000 // 试听用的采样率
@@ -109,7 +110,7 @@ func Check(ctx context.Context, p *project.Project, folder, track string, only *
 		}
 	}
 	if len(spots) == 0 {
-		who := "录音"
+		who := lang.T("录音")
 		if only != nil {
 			who = only.Name()
 		}
@@ -151,7 +152,7 @@ func Check(ctx context.Context, p *project.Project, folder, track string, only *
 		times = append(times, Clock(w.start))
 	}
 	g.filter("%sconcat=n=%d:v=0:a=1[out]", all, len(windows))
-	raw, err := media.Output(ctx, "无法准备要听的声音", "ffmpeg", slices.Concat([]string{"-v", "error"}, g.inputs,
+	raw, err := media.Output(ctx, lang.T("无法准备要听的声音"), "ffmpeg", slices.Concat([]string{"-v", "error"}, g.inputs,
 		[]string{"-filter_complex", strings.Join(g.filters, ";"), "-map", "[out]", "-f", "f32le", "-"})...)
 	if err != nil {
 		return nil, err
@@ -171,8 +172,8 @@ func Check(ctx context.Context, p *project.Project, folder, track string, only *
 	if err := writeFloatWAV(path, out); err != nil {
 		return nil, err
 	}
-	log(fmt.Sprintf("试听    L 原声，R %s：%s", title(track), strings.Join(times, "、")))
-	return player("handy_bootleg 对齐试听：L 原声，R 录音", path, "-showmode", "waves"), nil
+	log(lang.F("试听    L 原声，R %s：%s", title(track), strings.Join(times, lang.T("、"))))
+	return player(lang.T("handy_bootleg 对齐试听：L 原声，R 录音"), path, "-showmode", "waves"), nil
 }
 
 // evened 让两耳一样响，又不超过满刻度。

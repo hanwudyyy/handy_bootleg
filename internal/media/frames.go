@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/number"
 )
 
@@ -21,7 +22,7 @@ type packet struct {
 // packets 是 [begin, end]（秒，从文件开头算起）附近的画面，按解码顺序。
 func (m *Media) packets(ctx context.Context, begin, end float64) ([]packet, error) {
 	begin, end = max(0, begin+m.StartTime), max(0, end+m.StartTime)
-	out, err := Output(ctx, fmt.Sprintf("无法读取 %s 的关键帧", m.Path), "ffprobe", "-v", "error",
+	out, err := Output(ctx, lang.F("无法读取 %s 的关键帧", m.Path), "ffprobe", "-v", "error",
 		"-select_streams", "V:0", "-read_intervals", fmt.Sprintf("%.6f%%%.6f", begin, end),
 		"-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", m.Path)
 	if err != nil {
@@ -72,7 +73,7 @@ func (m *Media) entries(ctx context.Context, begin, end float64) ([]float64, err
 		return times, err
 	}
 	begin = max(0, begin)
-	out, err := Output(ctx, fmt.Sprintf("无法读取 %s 的关键帧", m.Path), "ffmpeg", "-v", "error", "-copyts",
+	out, err := Output(ctx, lang.F("无法读取 %s 的关键帧", m.Path), "ffmpeg", "-v", "error", "-copyts",
 		"-ss", number.Fixed(begin, 6), "-t", number.Fixed(end-begin, 6), "-i", m.Path, "-map", "0:V:0", "-c", "copy",
 		"-bsf:v", "filter_units=pass_types="+types, "-f", "framecrc", "-")
 	if err != nil {
@@ -154,7 +155,7 @@ func (m *Media) CleanEnd(ctx context.Context, time float64) (float64, error) {
 func (m *Media) VideoSpan(ctx context.Context) (first, last float64, err error) {
 	first = m.VideoStart()
 	for _, lookback := range []float64{10, m.Duration} {
-		out, err := Output(ctx, fmt.Sprintf("无法读取 %s 的画面时长", m.Path), "ffprobe", "-v", "error",
+		out, err := Output(ctx, lang.F("无法读取 %s 的画面时长", m.Path), "ffprobe", "-v", "error",
 			"-select_streams", "V:0", "-read_intervals",
 			fmt.Sprintf("%.6f%%", max(0, m.StartTime+m.Duration-lookback)),
 			"-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", m.Path)

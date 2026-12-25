@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,19 +15,27 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/charmbracelet/x/ansi"
 	"golang.org/x/term"
 
+	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/media"
 	"handy_bootleg/internal/number"
 	"handy_bootleg/internal/project"
 	"handy_bootleg/internal/render"
+	"handy_bootleg/internal/settings"
 	"handy_bootleg/internal/temp"
+	"handy_bootleg/internal/tui"
 )
 
 // Main 执行一条命令，返回退出码：0 完成，1 出错，2 命令写错，130 取消。
 func Main(args []string) int {
+	lang.Use(cmp.Or(os.Getenv("BOOTLEG_LANG"), settings.Language()))
 	a := &app{live: term.IsTerminal(int(os.Stderr.Fd()))}
 	commands := a.commands()
+	if len(args) == 0 && term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) {
+		return screen()
+	}
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		fmt.Print(overview(commands))
 		if len(args) == 0 {
@@ -36,7 +45,7 @@ func Main(args []string) int {
 	}
 	i := slices.IndexFunc(commands, func(c *command) bool { return c.name == args[0] })
 	if i < 0 {
-		fmt.Fprintf(os.Stderr, "错误：没有 %s 这条命令，bootleg -h 查看全部命令\n", args[0])
+		fmt.Fprintf(os.Stderr, lang.T("错误：没有 %s 这条命令，bootleg -h 查看全部命令\n"), args[0])
 		return 2
 	}
 	c := commands[i]
@@ -59,27 +68,44 @@ func Main(args []string) int {
 	case err == nil:
 		return 0
 	case ctx.Err() != nil:
-		fmt.Fprintln(os.Stderr, "\n已取消")
+		fmt.Fprintln(os.Stderr, lang.T("\n已取消"))
 		return 130
 	case errors.As(err, &bad):
 		return wrong(c, err)
 	}
-	fmt.Fprintf(os.Stderr, "错误：%v\n", err)
+	fmt.Fprintf(os.Stderr, lang.T("错误：%v\n"), err)
 	return 1
 }
 
+// screen 打开全屏界面，退出后列出导出的文件。
+func screen() int {
+	err := media.CheckTools()
+	if err == nil {
+		var outputs []string
+		outputs, err = tui.Run()
+		for _, path := range outputs {
+			fmt.Println(lang.T("输出    ") + path)
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, lang.T("错误：%v\n"), err)
+		return 1
+	}
+	return 0
+}
+
 func wrong(c *command, err error) int {
-	fmt.Fprintf(os.Stderr, "错误：%v\nbootleg %s -h 查看用法\n", err, c.name)
+	fmt.Fprintf(os.Stderr, lang.T("错误：%v\nbootleg %s -h 查看用法\n"), err, c.name)
 	return 2
 }
 
 func overview(commands []*command) string {
 	var out strings.Builder
-	out.WriteString("用法：bootleg 命令 [参数]\n\n现场录播无重编码音视频同步与剪辑。\n\n")
+	out.WriteString(lang.T("用法：bootleg 命令 [参数]\n\n现场录播无重编码音视频同步与剪辑。\n\n"))
 	for _, c := range commands {
-		fmt.Fprintf(&out, "  %-10s%s\n", c.name, c.help)
+		fmt.Fprintf(&out, "  %-10s%s\n", c.name, lang.T(c.help))
 	}
-	out.WriteString("\nbootleg 命令 -h 查看一条命令的用法\n")
+	out.WriteString(lang.T("\nbootleg 命令 -h 查看一条命令的用法\n"))
 	return out.String()
 }
 
@@ -92,7 +118,7 @@ type app struct {
 
 func (a *app) printf(format string, args ...any) {
 	a.progress(1, "")
-	fmt.Printf(format+"\n", args...)
+	fmt.Println(lang.F(format, args...))
 }
 
 func (a *app) log(text string) { a.printf("%s", text) }
@@ -148,9 +174,13 @@ func clock(seconds float64) string {
 	return fmt.Sprintf("%s%02d:%02d:%02d.%03d", sign, ms/3600000, ms/60000%60, ms/1000%60, ms%1000)
 }
 
-// pad 用空格补到 8 格宽；一个汉字占两格。
+// pad 用空格补到 8 格宽，英文 12 格。
 func pad(text string) string {
-	return text + strings.Repeat(" ", max(0, 8-2*len([]rune(text))))
+	width := 8
+	if lang.Now() == lang.English {
+		width = 12
+	}
+	return text + strings.Repeat(" ", max(0, width-ansi.StringWidth(text)))
 }
 
 const timeMeta = "TIME"
@@ -164,8 +194,8 @@ type written struct {
 
 func (w *written) add(c *command, about, origin string) {
 	c.option("-o --output", "FILE", about, one(&w.output, text))
-	c.option("--start", timeMeta, "起始时间，以"+origin+"为准", given(&w.start, project.ParseTime))
-	c.option("--end", timeMeta, "结束时间，以"+origin+"为准", given(&w.end, project.ParseTime))
+	c.option("--start", timeMeta, lang.F("起始时间，以%s为准", lang.T(origin)), given(&w.start, project.ParseTime))
+	c.option("--end", timeMeta, lang.F("结束时间，以%s为准", lang.T(origin)), given(&w.end, project.ParseTime))
 	c.toggle("--dry-run", "只计算并打印 ffmpeg 命令", &w.dryRun)
 	c.toggle("-y --overwrite", "覆盖已有输出文件", &w.overwrite)
 }
@@ -198,7 +228,7 @@ func (a *app) printInfo(m *media.Media) {
 		s := &m.Streams[i]
 		parts := []string{s.CodecName}
 		if s.CodecName == "" {
-			parts[0] = "未知编码"
+			parts[0] = lang.T("未知编码")
 		}
 		switch s.CodecType {
 		case "video":
@@ -210,10 +240,10 @@ func (a *app) printInfo(m *media.Media) {
 				parts = append(parts, fmt.Sprintf("%.3f fps", rate))
 			}
 			if s.Disposition["attached_pic"] != 0 {
-				parts = append(parts, "封面图")
+				parts = append(parts, lang.T("封面图"))
 			}
 		case "audio":
-			parts = append(parts, s.SampleRate+" Hz", fmt.Sprintf("%d 声道", s.Channels))
+			parts = append(parts, s.SampleRate+" Hz", lang.F("%d 声道", s.Channels))
 			if bits := s.Depth(); bits != 0 {
 				parts = append(parts, fmt.Sprintf("%d bit", bits))
 			}
@@ -338,7 +368,7 @@ func (a *app) export() *command {
 		if w.output == "" {
 			w.output = p.DefaultOutput()
 		}
-		if err := p.MeasureAll(ctx, a.report("测量")); err != nil {
+		if err := p.MeasureAll(ctx, a.report(lang.T("测量"))); err != nil {
 			return err
 		}
 		rows, err := render.Summary(ctx, p, w.output, o)

@@ -8,12 +8,14 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"handy_bootleg/internal/compress"
+	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/media"
 )
 
@@ -137,6 +139,26 @@ func New(path string) *Project {
 		p.Levels[track] = &Level{}
 	}
 	return p
+}
+
+// Clone 是互不影响的副本，给后台任务用；探测和测量过的结果仍然共用。
+func (p *Project) Clone() *Project {
+	q := *p
+	for _, group := range []*[Lanes][]*Clip{&q.Videos, &q.Mics} {
+		for i, clips := range group {
+			group[i] = nil
+			for _, c := range clips {
+				group[i] = append(group[i], new(*c))
+			}
+		}
+	}
+	q.Levels = map[string]*Level{}
+	for track, l := range p.Levels {
+		q.Levels[track] = &Level{l.Gain, l.Left, l.Right, l.Declip, slices.Clone(l.Auto)}
+	}
+	q.Gaps, q.Pictures, q.Cuts = maps.Clone(p.Gaps), slices.Clone(p.Pictures), slices.Clone(p.Cuts)
+	q.Export.Attach, q.Export.Mix = slices.Clone(p.Export.Attach), slices.Clone(p.Export.Mix)
+	return &q
 }
 
 // Folder 是工程所在的文件夹。
@@ -282,7 +304,7 @@ func (p *Project) Find(name string) (*Clip, error) {
 	}
 	switch len(found) {
 	case 0:
-		return nil, media.Errorf("工程里没有 %s。现有：%s", name, strings.Join(names, "、"))
+		return nil, media.Errorf("工程里没有 %s。现有：%s", name, strings.Join(names, lang.T("、")))
 	case 1:
 		return found[0], nil
 	}
@@ -419,7 +441,7 @@ func (p *Project) Check() error {
 	}
 	if len(missing) > 0 {
 		return media.Errorf("这些文件还没有位置：%s。请先填写位置（命令行用 bootleg clip 工程 文件 --position 时间）",
-			strings.Join(missing, "、"))
+			strings.Join(missing, lang.T("、")))
 	}
 	base := p.VideoClips()
 	if len(base) == 0 {

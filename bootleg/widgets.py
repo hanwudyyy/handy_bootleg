@@ -25,7 +25,8 @@ from textual.theme import Theme
 from textual.widget import Widget
 from textual.widgets import Button, DirectoryTree, Input, Label, Static
 
-from . import levels, settings, wave
+from . import lang, levels, settings, wave
+from .lang import T
 from .levels import clip_spots
 from .project import IMAGES, ORIGINALS, TRACK_NAMES
 
@@ -35,10 +36,8 @@ MEDIA = {
 }
 MARGIN = 8  # 绘图区左侧留给名称的宽度
 INDENT = 4  # 参数行左侧留给竖条和指针的宽度
-LABEL = 12  # 参数行里名称占的宽度，最后两格留给箭头
 GLYPHS = {"mint": "✓", "amber": "!", "coral": "✗", "glacier": "•"}  # 各种状态的记号
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-NAMES = {t: re.sub(r"(\d)", r" \1", name) for t, name in {**TRACK_NAMES, "mix": "混音"}.items()}
 
 PALETTES = {
     "dark": dict(canvas="#141318", surface="#1E1C25", line="#393442", text="#EAE6F0", secondary="#A19BAE",
@@ -76,6 +75,16 @@ def parse_paths(text):
         except OSError:  # 粘贴了超长文本
             pass
     return []
+
+
+def label_width():
+    """参数行里名称占的宽度，最后两格留给箭头。"""
+    return 16 if lang.current == "en" else 12
+
+
+def track_name(track):
+    """“机位1”在界面里写成“机位 1”。"""
+    return re.sub(r" ?(\d)", r" \1", T({**TRACK_NAMES, "mix": "混音"}[track]))
 
 
 # ---- 基本控件 ----
@@ -245,7 +254,7 @@ class Rows(Widget, can_focus=True):
             tone = row.tone or ("mint" if now else "text" if row.usable else "secondary")
             left, right = (self.arrow(row, step) if now and row.change else "" for step in (-1, 1))
             out.append((i, Content.assemble(
-                *self.mark(i), (set_cell_size(row.label, LABEL - 2), "$text" if now else "$secondary"),
+                *self.mark(i), (set_cell_size(row.label, label_width() - 2), "$text" if now else "$secondary"),
                 left or " ", " ", *self.tick(row.check), (row.value, f"${tone}"), " " if right else "", right,
                 (f"{'  ' if row.value else ''}{row.note}" if row.note else "", f"${row.note_tone}"))))
         return out
@@ -489,11 +498,11 @@ class Timeline(Canvas):
             lane = blank(width)
             for clip in clips:
                 self.block(*lane, clip.position, clip.end, clip.file.stem, "sel", "text")
-            out.append((f"视频 {video}", *lane))
+            out.append((T("视频 {}", video), *lane))
         line, styles = blank(width)
         for scene in p.scenes():
             self.block(line, styles, scene.start, scene.end,
-                       f"视频 {scene.video}" if several else scene.clip.file.stem, "lavender", "ink")
+                       T("视频 {}", scene.video) if several else scene.clip.file.stem, "lavender", "ink")
         here = self.app.gap
         for number, (a, b, picture) in enumerate(p.visuals(), 1):
             if picture:
@@ -502,14 +511,14 @@ class Timeline(Canvas):
                 low, high = span
                 line[low:high] = "╌" * (high - low)
                 styles[low:high] = ["$text" if number == here else "$muted"] * (high - low)
-        out.append(("输出" if several else "视频" if p.videos else "画面", line, styles))
+        out.append((T("输出") if several else T("视频") if p.videos else T("画面"), line, styles))
         for track in p.tracks:
             if track not in ORIGINALS:
                 lane = blank(width)
                 for clip in p.clips(track):
                     self.block(*lane, clip.to_timeline(0), clip.to_timeline(clip.media.duration),
                                clip.file.stem, "sel", "glacier")
-                out.append((NAMES[track], *lane))
+                out.append((track_name(track), *lane))
         if self.size.height > len(out) + 2:  # 放得下就隔行，见 get_content_height
             out = [row for lane in out for row in (lane, ("", *blank(width)))]
         return out
@@ -608,7 +617,7 @@ class Confirm(Dialog):
             first, _, rest = self.message.partition("\n")
             yield Label(heading(first, rest))
             with Horizontal(classes="buttons"):
-                yield Button("取消", id="no")
+                yield Button(T("取消"), id="no")
                 yield Button(self.yes, id="yes")
 
     def on_button_pressed(self, event):
@@ -629,8 +638,8 @@ class Menu(Dialog):
         with Vertical(classes="dialog small"):
             yield Label(heading(self.heading))
             yield Options(id="menu")
-            yield Static(keys(("空格", "勾选"), ("回车", "确定"), ("esc", "取消")) if self.several else
-                         keys(("↑↓", "选择"), ("回车", "确定"), ("esc", "取消")), classes="keys")
+            yield Static(keys((T("空格"), T("勾选")), (T("回车"), T("确定")), ("esc", T("取消"))) if self.several else
+                         keys(("↑↓", T("选择")), (T("回车"), T("确定")), ("esc", T("取消"))), classes="keys")
 
     def on_mount(self):
         self.query_one(Rows).several = self.several
@@ -663,12 +672,12 @@ class Report(Dialog):
 
     def compose(self):
         with Vertical(classes="dialog"):
-            yield Label(heading("对齐结果"))
+            yield Label(heading(T("对齐结果")))
             yield Static(Content("\n").join(Content.assemble(
-                (f"{GLYPHS[tone]} ", f"${tone}"), (set_cell_size(name, LABEL), "$secondary"),
+                (f"{GLYPHS[tone]} ", f"${tone}"), (set_cell_size(name, label_width()), "$secondary"),
                 (text, f"${tone if tone in ('amber', 'coral') else 'text'}"))
                 for name, text, tone in self.rows))
-            yield Static(keys(("回车", "关闭")), classes="keys")
+            yield Static(keys((T("回车"), T("关闭"))), classes="keys")
 
     def on_click(self):
         self.dismiss(None)
@@ -683,12 +692,12 @@ class Place(Dialog):
 
     def compose(self):
         with Vertical(classes="dialog"):
-            yield Label(heading("工程目录", "工程和导出文件的默认位置，素材文件夹只读取、不写入。"))
+            yield Label(heading(T("工程目录"), T("工程和导出文件的默认位置，素材文件夹只读取、不写入。")))
             yield Field(settings.folder() or settings.suggested(self.footage), id="folder")
             with Horizontal(classes="buttons gap"):
-                yield Button("使用此目录", id="here")
-                yield Button("素材所在目录", id="beside")
-                yield Button("取消", id="no")
+                yield Button(T("使用此目录"), id="here")
+                yield Button(T("素材所在目录"), id="beside")
+                yield Button(T("取消"), id="no")
 
     def on_input_submitted(self, event):
         event.stop()
@@ -710,16 +719,16 @@ class Place(Dialog):
 class LogView(Dialog):
     BINDINGS = [Binding("l,question_mark", "dismiss(None)")]
 
-    def __init__(self, messages, title="日志", end=True):
+    def __init__(self, messages, title=None, end=True):
         super().__init__()
-        self.messages, self.heading, self.end = messages, title, end
+        self.messages, self.heading, self.end = messages, title or T("日志"), end
 
     def compose(self):
         with Vertical(classes="dialog tall"):
             yield Label(heading(self.heading))
             with VerticalScroll():
-                yield Static(Content("\n").join(self.messages) if self.messages else "无记录")
-            yield Static(keys(("↑↓", "滚动"), ("esc", "关闭")), classes="keys")
+                yield Static(Content("\n").join(self.messages) if self.messages else T("无记录"))
+            yield Static(keys(("↑↓", T("滚动")), ("esc", T("关闭"))), classes="keys")
 
     def on_mount(self):
         if self.end:
@@ -771,10 +780,10 @@ class Picker(Dialog):
     def compose(self):
         with Vertical(classes="dialog tall"):
             yield Label(id="heading")
-            yield Field(placeholder="路径", id="path")
+            yield Field(placeholder=T("路径"), id="path")
             yield MediaTree(self.folder, self.extensions)
-            yield Static(keys(*[("空格", "勾选")] * (self.extensions is MEDIA), ("回车", "确定"),
-                              ("退格", "上级目录"), ("/", "输入路径"), ("esc", "取消")), classes="keys")
+            yield Static(keys(*[(T("空格"), T("勾选"))] * (self.extensions is MEDIA), (T("回车"), T("确定")),
+                              (T("退格"), T("上级目录")), ("/", T("输入路径")), ("esc", T("取消"))), classes="keys")
 
     def on_mount(self):
         self.show_title()
@@ -783,7 +792,7 @@ class Picker(Dialog):
     def show_title(self):
         count = len(self.query_one(MediaTree).marked)
         self.query_one("#heading").update(Content.assemble(
-            heading("添加文件" if self.extensions is MEDIA else "选择图片"), (f"  ✓ {count}" if count else "", "$mint")))
+            heading(T("添加文件") if self.extensions is MEDIA else T("选择图片")), (f"  ✓ {count}" if count else "", "$mint")))
 
     def action_path(self):
         self.query_one("#path").focus()
@@ -803,7 +812,7 @@ class Picker(Dialog):
             tree.path = folder
             tree.focus()
         else:
-            self.app.write(f"路径不存在：{text}", "coral")
+            self.app.write(T("路径不存在：{}", text), "coral")
 
     def on_directory_tree_file_selected(self, event):
         event.stop()
