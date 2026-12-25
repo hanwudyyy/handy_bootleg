@@ -1,0 +1,316 @@
+# handy_bootleg
+
+[中文](README.md) · English
+
+Replaces the sound of live-show video with an external high-quality recording: automatic alignment, lossless merging, trimming at keyframes.
+The video stream is copied, not re-encoded. There are two exceptions: when the clips differ in format, the few that differ are converted;
+and you can choose to [re-encode](#re-encoding) when exporting.
+Without video, export the audio alone, or combine it with black or images to make a video.
+
+## Installation
+
+Requires Python ≥ 3.11 and FFmpeg (macOS: `brew install ffmpeg`). Use a virtual environment in the project folder:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install .
+```
+
+If a pip mirror returns 403 for `audalign`, use the official index: `pip install --index-url https://pypi.org/simple .`
+
+After changing the source, run `pip install .` again. `pip install -e .` is not recommended: macOS may mark the `.pth` file in `.venv` as hidden,
+Python then skips it, and the `bootleg` module cannot be found.
+
+## Language
+
+The interface, messages and help are available in English and Chinese. By default the program follows the system language: Chinese if it is Chinese, English otherwise.
+To change it, select Language on the Files page right after opening. The setting also applies to the command line. To set it for one run:
+
+```bash
+BOOTLEG_LANG=en bootleg -h
+```
+
+Use `zh` for Chinese. Project files are the same in both languages, except for the comments. The `match` values stay in Chinese in the file and are translated when shown.
+
+## Interface
+
+Run without arguments to open the full-screen interface:
+
+```bash
+bootleg
+```
+
+There are four pages; switch with Tab / Shift+Tab. Everything can be done from the keyboard. The bottom line shows the keys available now; `?` lists them all.
+
+1. **Files**: drag all videos and recordings into the terminal window, or press A to browse (Space marks files, `/` types a path), then press Enter to align.
+   The first time, you are asked for the project folder; see [Where files go](#where-files-go). When no files have been added, this page lists recent projects; select one and press Enter to continue it.
+   After aligning, the **alignment result** is shown once: how many files were aligned, which tracks exceed 0 dBFS, and how many gaps the picture has.
+   A selected file shows its start position, format and number of matching windows. Space plays an alignment check; Enter reassigns it, sets its start position or removes it from the project.
+   Files that could not be matched are marked Unmatched; set the start position or remove them before continuing.
+2. **Levels**: waveforms of the left and right channels, with clipping in red. Gain, balance and declipping are adjusted below: ←→ changes by 0.5 dB, Enter types a value, A sets it to auto.
+3. **Timeline**: where the video and each mic start and end. Switch between videos here when there are several; see [Several cameras](#several-cameras).
+   With the cursor in a gap, drag an image in, or press Enter to choose black or an image. The same image can be used in several places. When gaps share one cell, N steps through them.
+   Without video, set the pictures here: move the cursor, press Enter, choose Split at the cursor, then drag in an image. Several images can be used.
+4. **Export**: choose the export method with ←→; all its parameters are listed below. Grey ones describe the source or are determined by it and cannot be changed. A system notification appears when the export is done.
+   - **No re-encoding** (default): the video is copied; the recording is stored as FLAC (mkv) or ALAC (mp4, mov). When the clips differ in format, the files to be converted are listed.
+   - **Re-encode**: codec, bitrate and resolution for video; codec, bitrate or bit depth and sample rate for audio. The two are independent, and you can change only one; see [Re-encoding](#re-encoding).
+   - **Audio only**: PCM (wav) or AAC (m4a).
+
+| Key | Action |
+|---|---|
+| Tab, Shift+Tab | Next page, previous page |
+| ↑ ↓ | Select |
+| ← → | Change the current item; move the cursor on the timeline and waveform, 10 cells at a time with Shift |
+| Enter | Edit, confirm |
+| Space | On the Files page, check the alignment: 5 seconds each at the start, middle and end, original on the left, recording on the right; no echo means they are aligned. On other pages, preview 30 seconds from the cursor. In the player, A switches tracks and Q closes |
+| Esc | Cancel editing; while a task runs, cancel it and delete the unfinished file |
+| Ctrl+Z | Undo, repeatable; consecutive ←→ on one item count as one step. Changes made before the interface was closed cannot be undone |
+| A | Files: add files; Levels: set the current item to auto |
+| N | Timeline: next gap (next picture when there is no video); Levels: next clipping |
+| 1–4 | Timeline: switch to that video from the cursor |
+| Delete | Files: remove from the project, keeping the file; Timeline: remove the switch in effect at the cursor |
+| + - | Timeline and Levels: zoom |
+| T | Appearance: system, dark, light |
+| L | Log |
+| Ctrl+Q | Quit |
+
+F1 keys, F2 / F3 change page, F4 preview, F5 align, F6 export (first press opens the Export page, the second starts), F7 check alignment. These work on every page; laptops may need fn held down.
+
+- **Automatic mic detection**: recordings that overlap in time must come from different mics, 4 at most. For those that do not overlap, format and file name are compared, and they are separated only when neither is similar; this can be wrong.
+  Videos work the same way: overlapping ones are put on different videos, and the one with the longest total duration is video 1.
+  Assignments changed by hand are not overwritten.
+- **Automatic saving**: every change is saved to the project file immediately (`.toml`, named after the first video). To continue later, select it on the start page or drag it in. The command line can use it too.
+- **Export settings** are saved with the project, except the path. The commands `export` and `preview` use them as well.
+- **With a single video and no recording**, setting a range and exporting is a plain trim; video and audio are both copied.
+- Existing files are overwritten only after confirmation.
+
+### Where files go
+
+- **Source files** are only read, never changed.
+- **Projects and exports** go to the folder chosen at the first alignment; you are not asked again. To change it, select Project folder on the Files page right after opening.
+  When the media are on an external disk, a folder on the same disk is suggested. You can also choose Same folder as the media. If media from different shows have the same name, the project is named “name 2”.
+  Existing projects stay where they are.
+- **Temporary files** are written to `.bootleg-tmp` next to the export (next to the project when aligning and previewing) and deleted after use, so the system disk is not used. The system's temporary folder is used only if that location is not writable.
+  If the program is killed, some may remain; the start page lists them as Leftover files, and Enter deletes them.
+- **When disk space is short**, the interface asks before exporting. The command line stops; add `--force` to continue. Sizes are estimates.
+- The chosen folder, recent projects, appearance and language are stored in `~/.config/handy-bootleg/settings.json`.
+
+## Which command to use
+
+- **`sync` / `cut`**: one video with one recording, or trimming a single video. One command produces the result and leaves no project file.
+- **`new` / `show` / `level` / `export` and so on**: several clips, mics or cameras, no video, or when you want to adjust levels, set gap images, or preview before exporting.
+  Create a project first, then adjust it.
+- If you prefer not to remember commands, the interface handles both cases. Both use the same project file, so you can switch between them at any time.
+
+## One video with one recording
+
+```bash
+# Show the streams
+bootleg info show.mp4 recorder.wav
+
+# Align automatically and merge; writes show_synced.mkv
+bootleg sync show.mp4 recorder.wav
+
+# Show the offset, confidence and commands without writing a file
+bootleg sync show.mp4 recorder.wav --dry-run
+
+# Keep the original sound as a second track
+bootleg sync show.mp4 recorder.wav --keep-original
+
+# Change the audio format; re-encoding options are the same as for export, see below
+bootleg sync show.mp4 recorder.wav --audio-depth 24
+
+# Align and export only a part
+bootleg sync show.mp4 recorder.wav --start 00:03:10 --end 01:45:00 -o final.mkv
+
+# Set the offset manually (ms)
+bootleg sync show.mp4 recorder.wav --offset -1500
+
+# Trim only
+bootleg cut show.mp4 --start 00:03:10 --end 01:45:00
+```
+
+Times are written as `90`, `01:30` or `00:01:30.5` and always refer to the original video. Existing output files are not overwritten unless `-y` is given.
+
+**Audio format**: 32-bit float recordings are written as 32-bit float by default, keeping everything above 0 dB; other recordings are stored losslessly as FLAC / ALAC.
+For a smaller file, use `--audio-codec lossless` (24-bit; anything above 0 dB is clipped, with a warning) or `--audio-bitrate 256`.
+
+**Sign of the offset**: positive = the recording starts after the video (silence is added at the start); negative = the recording starts first (its beginning is trimmed).
+
+## Several files
+
+When the video or the recording is split into several files, or there are several mics, create a project first, then adjust it. Alignment is done once; files added later are the only ones compared, and earlier results are kept.
+
+```bash
+# Create a project: list all videos and recordings in any order. Camera and mic numbers are detected, files are placed and gaps are found
+bootleg new show.toml A.mp4 B.mp4 C.mp4 1a.wav 1b.wav 2.wav
+bootleg new show.toml --video A.mp4 B.mp4 --mic1 1a.wav 1b.wav --mic2 2.wav      # or assign them yourself, up to --mic4
+
+# Change it later: add files (realigns), reassign, move, remove from the project (the file is kept)
+bootleg add show.toml D.mp4 3.wav
+bootleg clip show.toml 2.wav --track mic1
+bootleg clip show.toml D.mp4 --position 1:23.5
+bootleg clip show.toml D.mp4 --remove
+
+# Timeline, gaps, confidence, peaks, left/right difference, clipping positions
+bootleg show show.toml
+
+# Waveform (! clipping, | file boundary)
+bootleg wave show.toml --track mic1 --start 10:00 --end 12:00
+
+# Levels: all files of a track share the same values
+bootleg level show.toml mic1 --gain auto --balance auto
+bootleg level show.toml mic2 --gain -6 --left -1.5
+bootleg level show.toml mic1 --declip          # repair clipping; --no-declip turns it off
+
+# Picture gaps: black by default, or an image
+bootleg gap show.toml --image poster.jpg       # all gaps
+bootleg gap show.toml 2 --image encore.jpg     # only gap 2
+bootleg gap show.toml --black
+
+# Preview 30 seconds in a window; A switches tracks, Q closes
+bootleg preview show.toml --at 12:30
+bootleg preview show.toml --check              # check the alignment: original left, recording right, 5 seconds at three points
+
+# Export: options not given use the settings saved in the project (edited on the Export page); the file name is the same as in the interface
+bootleg export show.toml
+
+# Options given apply to this run only and are not saved
+bootleg export show.toml -o final.wav --audio mic1        # audio only, with or without video in the project
+bootleg export show.toml -o final.mkv --audio mic1
+bootleg export show.toml -o final.mkv --audio mic1 --attach original mic2        # --attach none for no extra tracks
+bootleg export show.toml -o final.mkv --mix mic1=0 mic2=-3
+```
+
+- **Range**: from the start of the first clip to the end of the last (without video, the range of all recordings). `--start` / `--end` trim it further; the start also moves back to a keyframe.
+- **Breaks in the recording** are silent by default; `--fill original` fills them with the video's original sound (with several videos, the next one is used where video 1 has no sound).
+- **Automatically split recordings**: when a recorder splits one show into consecutive files, this is detected and the files are joined sample-accurately, without audible seams.
+- **Files that could not be matched** are listed; fill in `position` (seconds) in `show.toml` by hand.
+- **Clips in different formats** (size, codec, orientation, for example phone and camera together) can be combined. By default the result uses the format with the longest total duration in video 1.
+  Another source format can be selected under Format on the Export page, or with `export --size 1280x720`.
+  Clips in the same format are still copied; only those that differ are converted, scaled proportionally with black bars. The Export page lists each file, its target format and its length; so do `show` and the export summary.
+  Conversion uses the Mac's hardware encoder when available. Previews of such clips use 720p and take a few seconds; exports keep the full size.
+  If only the time base or the H.265 parameters differ, no conversion is needed. Clips cannot be combined if none of them is H.264, H.265, ProRes or MJPEG.
+- **Gaps**: black or images can be inserted into H.264, H.265, ProRes and MJPEG. With other codecs, gaps hold the previous frame.
+- **`--gain auto`** brings the highest peak of the track to -1 dB without compressing the dynamics.
+- **Clipping**: in 32-bit float recordings, anything above 0 dB is fully restored by lowering the level. Waveforms already clipped in 16/24-bit recordings can only be estimated with `--declip`: slight clipping improves, severe clipping cannot be repaired. It is slow; a two-hour recording takes several minutes.
+- **Mixing**: two mics at different distances from the stage may sound dull when added together; preview first.
+- **Polarity**: some recordings have the opposite polarity to the camera sound and cancel it when added directly. This is detected during alignment and corrected when mixing or filling with the original sound;
+  a track exported on its own is left as it is. Older projects need to be realigned once to have this information.
+  If only some bands are out of phase, inverting does not help; a note is shown when aligning, and using the recording on its own is recommended.
+- The `.bootleg-cache` folder next to the project stores alignment and level results. It is only a few MB, can be deleted at any time and is recreated when needed.
+
+## Several cameras
+
+When several cameras film at the same time, each one is a separate video, up to 4. The result still has one picture:
+
+```bash
+bootleg new show.toml --video A.mp4 B.mp4 --video2 phone.mov --mic1 1a.wav   # up to --video4
+bootleg switch show.toml 12:30 2           # use video 2 from 12:30
+bootleg switch show.toml 14:05 1           # back to video 1 from 14:05
+bootleg switch show.toml 14:10 --remove    # remove the switch in effect at 14:10
+```
+
+- **Video 1 is used by default**. Where it has no picture, another video that has one is used; only where none has one is there a gap.
+- **A picture can only start at a keyframe**: the switch moves to the nearest keyframe of the new video, usually less than half a second away; the interface and the command line show the actual time.
+  When another video fills in automatically, the previous one ends slightly early, at a keyframe of the other, with no black in between. It ends at most 5 seconds early when keyframes are far apart;
+  beyond that, the next keyframe is used and the time in between is treated as a gap.
+- **Open-GOP keyframes cannot be used as a start** (players would show the surrounding frames in the wrong order). A more distant one is used; if there is none, the switch is not made and a message is shown.
+- **No re-encoding**: pictures in the same format are copied. For those in a different format, only the part used is converted, and the switch can then be at any position.
+- **Temporary space**: when only part of a video is used, that part is extracted first, which needs a corresponding amount of space during the export; the summary lists it.
+- **The sound does not follow the video**. The original sounds of the videos are `original`, `original2` and so on; each can be selected, attached or mixed.
+- **Clocks**: every camera runs at a slightly different speed. The result follows video 1, and the recordings are corrected to it. The other videos are not changed in speed; they are realigned at each switch.
+
+## Re-encoding
+
+A copied export is as large as the source. To upload or share, reduce the size at the final export; video and audio are chosen separately, and neither is compressed by default
+(if the project has re-encoding saved and you want a plain copy this time, use `--video-codec copy` and `--audio-codec lossless`):
+
+```bash
+bootleg export show.toml -o small.mp4 --video-bitrate mid --audio-bitrate 256
+bootleg export show.toml -o small.mp4 --video-codec h264 --video-bitrate 12 --video-height 1080
+bootleg export show.toml -o show.wav --audio-depth 16 --audio-rate 44100      # audio only, PCM
+bootleg export show.toml -o show.m4a --audio-bitrate 320                      # audio only, AAC
+```
+
+**Video**
+- **Codec**: H.264, which works on more old devices, or H.265, which is smaller. The interface defaults to H.264, the command line to H.265. 10-bit sources stay 10-bit with H.265; with H.264 they become 8-bit, and HDR becomes standard dynamic range.
+- **Bitrate**: by default calculated from the picture size and frame rate: about 8 Mbps for 1080p at 50 fps with H.265, half as much again for H.264. In the interface, ←→ steps through the values and Enter types a number in Mbps;
+  the command line also accepts `high`, `mid` and `low`, where high and low are twice and half of mid.
+- **Resolution**: can be reduced to 4K, 1080p or 720p; never enlarged.
+- **Encoding speed**: Fast by default, at least a third faster for 4K with almost no measured difference in quality. For the encoder's standard settings, choose Standard or add
+  `--video-speed standard`. The setting also applies when converting clips in a different format.
+- The Mac's hardware encoder is used. Without one, x265 / x264 is used, which is much slower and has no encoding speed setting. All pictures are re-encoded, so the start is exact and does not move back to a keyframe.
+  The positions of video switches do not change. The temporary space needed is about the size of the result.
+
+**Audio** (the main track and the extra tracks use the same format, except a copied original; see “Good to know”)
+- **AAC**: 320, 256, 192 or 128 kbps, at 48 or 44.1 kHz.
+- **PCM**: 16-bit, 24-bit or 32-bit float, at 96, 48 or 44.1 kHz. Dither is added when reducing to 16-bit.
+  The bitrate follows from the bit depth and sample rate and is shown in the interface and the summary; for example, 24-bit at 96 kHz is 4608 kbps.
+- **16-bit, 24-bit or float**: 24-bit holds at most 0 dB and clips anything above; it is enough when the gain is set properly (peak not above 0 dB).
+  32-bit float also keeps everything above 0 dB, which suits results that will be processed further; files are a third larger.
+- The sample rate can only be reduced; the interface lists only rates below that of the recording.
+
+The summary before exporting lists the estimated size, the size without re-encoding and the approximate time.
+
+## Without video
+
+List only the recordings for `new`; the other commands are the same:
+
+```bash
+bootleg new live.toml 1a.wav 1b.wav 2.wav
+bootleg export live.toml -o live.wav                      # audio only
+
+bootleg picture live.toml --image poster.jpg              # shown from the start; black by default
+bootleg picture live.toml --at 3:20 --image song2.jpg     # change the image at 3:20
+bootleg picture live.toml --at 3:20 --remove              # remove it; the previous image continues
+bootleg export live.toml -o live.mp4                      # make a video with the pictures
+```
+
+- **Alignment**: the sounds of the mics are compared with each other. Recordings that do not overlap and cannot be compared are placed by the timestamp written by the recorder;
+  without timestamps, they are joined by file name, with a reminder to check the order.
+- **The picture** is H.264 at 25 fps, 1920×1080 by default. It can be changed to 4K or the original image size (the largest one if there are several): choose Resolution on the Export page,
+  or use `export --size 3840x2160` or `--size photo`. Images are scaled proportionally with black bars. There is no source video to copy here, so the picture has to be encoded.
+
+## Output formats
+
+| Container | Codec of external recordings | Notes |
+|---|---|---|
+| `.mkv` (default) | FLAC | Accepts almost every codec |
+| `.mov` | ALAC | Suited to QuickTime and ProRes |
+| `.mp4` | ALAC | Does not support ProRes and some other codecs |
+| `.wav` | 24-bit PCM | Audio only; RF64 is used above 4 GB |
+| `.m4a` | AAC | Audio only |
+
+If AAC or PCM is selected, that is used instead. `sync` uses 32-bit float PCM by default when the recording is 32-bit float.
+Except for a copied original, the result is always stereo: mono recordings are placed on both sides, and more than two channels are mixed down to stereo.
+
+## Good to know
+
+- **The start of a trim moves back to the previous keyframe** (not when re-encoding), possibly a few seconds earlier than requested; the log shows the actual start.
+- **When the confidence is low, processing stops** and no file is written. Set the offset with `--offset`, or add `--force` to continue.
+- **Drift** is always detected and corrected, unless it adds up to less than 1 ms over the whole length. Correction resamples the recording. `sync --fix-drift` is still accepted but no longer needed.
+- Parts of the video not covered by the recording are silent.
+- **An attached original sound** is copied without re-encoding when there is only one video and its level has not been changed. When AAC or 16/24-bit PCM is selected, it is converted too;
+  when there are several clips, they have to be joined and are stored in a lossless format.
+- `sync` handles one video and one recording at a time. For files split automatically by the camera, create a project with `new`, or use the interface.
+
+## Code structure
+
+- `bootleg/cli.py`: command line entry point
+- `bootleg/tui.py`: full-screen interface, built with [Textual](https://github.com/Textualize/textual); `bootleg/widgets.py` contains the colours, widgets and dialogs
+- `bootleg/lang.py`, `bootleg/english.py`: language selection and the English translations; the source text is Chinese and serves as the lookup key
+- `bootleg/pipeline.py`: steps shared by the command line and the interface: export, summary, cut; sync is a project that is discarded after use
+- `bootleg/project.py`: projects with several files, reading and writing `show.toml`, joint alignment of all files
+- `bootleg/render.py`: export and preview of projects
+- `bootleg/compress.py`: re-encoding settings, bitrate calculation and encoders
+- `bootleg/findings.py`: alignment result, and the checklist of `show`
+- `bootleg/levels.py`, `bootleg/wave.py`: level measurement and terminal waveforms
+- `bootleg/cache.py`: stores alignment and measurement results
+- `bootleg/settings.py`, `bootleg/temp.py`, `bootleg/desktop.py`: user settings and recent projects, temporary files, system notifications and Finder
+- `bootleg/mp4.py`: registers the codec description of H.265 gap pictures in MP4/MOV
+- `bootleg/align.py`: computes the offset of each window with [audalign](https://github.com/benfmiller/audalign), then combines them into the overall offset, drift and confidence
+- `bootleg/ffmpeg.py`: ffmpeg / ffprobe wrapper
+
+Run the tests: `pip install '.[test]' && pytest`

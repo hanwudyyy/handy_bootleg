@@ -1,5 +1,7 @@
 # handy_bootleg
 
+中文 · [English](README.en.md)
+
 给现场录像换上外部高清录音：自动对齐、无损合并、按关键帧裁剪。视频流原样复制，不重新编码；
 例外只有两种：多段视频规格不同时，要转换少数的那几段；或者你在导出时选择了[重编码](#重编码)。
 没有画面时，也可以只导出声音，或配上黑场、图片做成视频。
@@ -18,6 +20,17 @@ pip install .
 
 修改源码后需重新执行 `pip install .`。不建议用 `pip install -e .`：macOS 可能把 `.venv` 里的
 `.pth` 文件标为隐藏，Python 会跳过它们，导致找不到 `bootleg` 模块。
+
+## 语言
+
+界面、消息和命令说明有中文和英文。默认跟随系统：系统语言是中文就用中文，否则用英文。
+要改的话，在刚打开时的文件页选“语言”，命令行也跟着变。只改一次：
+
+```bash
+BOOTLEG_LANG=zh bootleg -h
+```
+
+英文写 `en`。两种语言的工程文件相同，只有注释不同；`match` 的值在文件里总是中文，显示时才翻译。
 
 ## 交互界面
 
@@ -80,7 +93,7 @@ F1 按键、F2 / F3 换页、F4 预览、F5 对齐、F6 导出（先到导出页
 - **中间文件**写在成片（对齐和预览时是工程）旁边的 `.bootleg-tmp` 里，用完就删，不占系统盘；那里不能写时才用系统的临时文件夹。
   被强行结束时可能留下一些，下次打开界面会在首页列为“残留临时文件”，按回车删除。
 - **空间不够**时，导出前会先问；命令行直接停下，加 `--force` 才继续。大小是估算的。
-- 选过的文件夹、最近的工程和外观记在 `~/.config/handy-bootleg/settings.json`。
+- 选过的文件夹、最近的工程、外观和语言记在 `~/.config/handy-bootleg/settings.json`。
 
 ## 命令怎么选
 
@@ -286,6 +299,7 @@ bootleg export live.toml -o live.mp4                      # 配上画面做成�
 
 - `bootleg/cli.py`：命令行入口
 - `bootleg/tui.py`：全屏界面，用 [Textual](https://github.com/Textualize/textual) 实现；`bootleg/widgets.py` 是配色、控件和弹窗
+- `bootleg/lang.py`、`bootleg/english.py`：语言的选择和英文译文；源码里写中文，译文按中文原文查
 - `bootleg/pipeline.py`：命令行和界面共用的流程：导出、摘要、cut；sync 是一个用完就丢的工程
 - `bootleg/project.py`：多段素材工程，`show.toml` 的读写与全部文件的统一对齐
 - `bootleg/render.py`：工程的导出与预览

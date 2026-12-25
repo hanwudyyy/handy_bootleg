@@ -203,7 +203,7 @@ async def test_whole_flow(files, source, size):
         await pilot.pause()
         assert app.page == tui.EXPORT and app.focused.id == "method" and app.project.method == "copy"
         assert "160×120" in row(app, "vcodec").note and row(app, "vcodec").value == "复制"
-        await change(app, pilot, "audio", tui.NAMES[rec1])
+        await change(app, pilot, "audio", tui.track_name(rec1))
         await change(app, pilot, "attach", "原声")
         assert row(app, "peak").value == "-1.0 dBFS" and row(app, "acodec").value == "FLAC"
         assert_palette(app)

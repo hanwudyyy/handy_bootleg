@@ -495,7 +495,7 @@ async def test_everything_at_once(show, tmp_path, size):
         await reach(app, pilot, "audio")
         await pilot.press("enter")
         await pilot.pause()
-        assert all(name in screen_text(app) for name in tui.NAMES.values())
+        assert all(tui.track_name(t) in screen_text(app) for t in (*project.TRACKS, "mix"))
         await pilot.press("escape")
         await reach(app, pilot, "attach")
         await pilot.press("enter", "space", "down", "space", "down", "space", "enter")

@@ -19,6 +19,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .lang import T
+
 VERSION = 1  # 算法有变化、结果会不同时加 1，以前存下的比对结果就不再使用
 RATE = 8000  # 分析用采样率，一个采样点 = 0.125 ms
 COARSE_RATE = 4000
@@ -81,11 +83,11 @@ def align(video, audio, on_progress=lambda fraction: None):
         checks = [_fine(video, audio, c, 6, passes=1) for c in candidates]
         checks = [c for c in checks if c]
         if not checks:
-            raise AlignError("视频与录音的重叠部分不足 5 秒，无法自动对齐")
+            raise AlignError(T("视频与录音的重叠部分不足 5 秒，无法自动对齐"))
         candidates = [max(checks, key=lambda c: c.agreeing).offset]
     result = _fine(video, audio, candidates[0], FINE_WINDOWS, 2, on_progress)
     if result is None:
-        raise AlignError("视频与录音的重叠部分不足 5 秒，无法自动对齐")
+        raise AlignError(T("视频与录音的重叠部分不足 5 秒，无法自动对齐"))
     on_progress(1.0)
     return result
 
@@ -235,7 +237,7 @@ def _coarse_offsets(video, audio, on_progress):
         if len(group) >= COARSE_ENOUGH:
             return [float(np.median(group))]
     if not offsets:
-        raise AlignError("找不到匹配的内容，音轨可能是静音")
+        raise AlignError(T("找不到匹配的内容，音轨可能是静音"))
     values = np.array(offsets)
     best = max((values[abs(values - o) <= COARSE_TOLERANCE] for o in values), key=len)
     return [float(np.median(best))] if len(best) > 1 else offsets

@@ -9,6 +9,8 @@ import struct
 
 import numpy as np
 
+from .lang import T
+
 _CONTAINERS = {b"moov", b"trak", b"mdia", b"minf", b"stbl", b"edts"}
 
 
@@ -55,7 +57,7 @@ def _read_moov(file):
         if kind == b"moov":
             return at, at + size < total, _parse(file.read(size - header))
         at += size
-    raise ValueError("找不到 moov")
+    raise ValueError(T("找不到 moov"))
 
 
 def _video_track(moov):
@@ -77,7 +79,7 @@ def add_descriptions(path, fills):
     with open(path, "r+b") as file:
         position, followed, moov = _read_moov(file)
         if followed:
-            raise ValueError("moov 不在文件末尾")
+            raise ValueError(T("moov 不在文件末尾"))
         track = _video_track(moov)
         stbl = _get(track, b"mdia", b"minf", b"stbl")
         table = {k: b for k, b in stbl}

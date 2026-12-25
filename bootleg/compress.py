@@ -7,6 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .ffmpeg import BootlegError, Media, frame_rate, rotation
+from .lang import T
 
 RATES = {"high": 16, "mid": 8, "low": 4}  # 1080p 50 帧用 H.265 时的 Mbps，其他画面按比例换算
 HEIGHTS = (2160, 1080, 720)
@@ -26,9 +27,9 @@ class Video:
 
     def __post_init__(self):
         if self.codec not in NAMES or self.height not in (0, *HEIGHTS):
-            raise BootlegError("视频重编码的设置无效")
+            raise BootlegError(T("视频重编码的设置无效"))
         if self.rate not in RATES and not (isinstance(self.rate, (int, float)) and 0.1 <= self.rate <= 500):
-            raise BootlegError("视频码率应在 0.1 到 500 Mbps 之间")
+            raise BootlegError(T("视频码率应在 0.1 到 500 Mbps 之间"))
 
     def mbps(self, stream):
         """stream 是成片的画面规格。"""
@@ -58,7 +59,7 @@ class Video:
         for key in ("color_space", "color_primaries", "color_transfer"):
             if hdr or key in s:
                 stream[key] = "bt709" if hdr else s[key]
-        return Media(Path("成片.mp4"), "mp4", 0.0, 0.0, [stream])
+        return Media(Path(T("成片.mp4")), "mp4", 0.0, 0.0, [stream])
 
     def encoder(self, stream, fast=True):
         """fast 让硬件编码器以速度优先：4K 快三分之一，画质几乎不变。"""
@@ -82,7 +83,7 @@ class Sound:
     def __post_init__(self):
         if (self.codec not in ("aac", "pcm") or self.kbps not in KBPS or self.depth not in DEPTHS
                 or self.rate not in (0, *SAMPLE_RATES)):
-            raise BootlegError("音频重编码的设置无效")
+            raise BootlegError(T("音频重编码的设置无效"))
 
     def sample_rate(self, source):
         rate = min(self.rate or source, source)
@@ -94,8 +95,8 @@ class Sound:
 
     def describe(self, source):
         size = f"AAC {self.kbps} kbps" if self.codec == "aac" else f"PCM {self.depth} bit{' float' if self.float else ''}"
-        rate = "" if self.codec == "aac" else f"，{self.bits(source) / 1000:g} kbps"
-        return f"{size}，{self.sample_rate(source) / 1000:g} kHz{rate}"
+        rate = "" if self.codec == "aac" else T("，{:g} kbps", self.bits(source) / 1000)
+        return T("{}，{:g} kHz{}", size, self.sample_rate(source) / 1000, rate)
 
     @property
     def float(self):
