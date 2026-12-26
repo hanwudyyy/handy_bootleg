@@ -363,17 +363,43 @@ func (j *job) convert(clip *project.Clip, start, duration float64, output string
 	}
 	lead := start - max(0, key-1)
 	var source []string
+	direct := strings.Contains(encoder[0], "videotoolbox") && samePicture(clip.Media.Video(), s)
 	if strings.Contains(encoder[0], "videotoolbox") {
 		source = append(source, "-hwaccel", "videotoolbox")
+	}
+	if direct {
+		source = append(source, "-hwaccel_output_format", "videotoolbox_vld")
 	}
 	if start > lead {
 		source = append(source, "-ss", number.Fixed(start-lead, 6))
 	}
-	chain := fmt.Sprintf("trim=start=%.6f,setpts=PTS-%.6f/TB,fps=%s:start_time=0,tpad=stop_mode=clone:stop=1,scale=iw*sar:ih,setsar=1,%s",
-		max(0, lead-0.001), lead, s.FrameRateText, fit(s))
-	cmd := encode(s, append(source, "-i", clip.File), chain, output, encoder, 2, color, "")
+	chain := fmt.Sprintf("trim=start=%.6f,setpts=PTS-%.6f/TB,fps=%s:start_time=0,tpad=stop_mode=clone:stop=1,",
+		max(0, lead-0.001), lead, s.FrameRateText)
+	if direct {
+		chain += "setsar=1/1"
+	} else {
+		chain = refit(s, chain+"scale=iw*sar:ih,setsar=1,"+fit(s), color, "")
+	}
+	cmd := encode(s, append(source, "-i", clip.File), chain, output, encoder, 2)
+	if direct && s.ColorRange == "pc" { // 编码器从显存取帧时总标成普通范围，数据没变，只改标记
+		cmd = append(cmd, "-bsf:v", "hevc_metadata=video_full_range_flag=1")
+	}
 	frames := max(1, number.Int(duration*s.FrameRate()))
 	return j.run(append(cmd, "-map", "0:V:0", "-frames:v", itoa(frames)), output, duration, step)
+}
+
+// samePicture 表示 10-bit 4:2:2 的画面只需重新编码，尺寸、方向、颜色都不变：解码出的帧可以留在显存里直接交给编码器。
+// 成片与经过内存处理的一样，索尼 4K 50p 快一成多，CPU 占用减半。4:2:0 的素材这样做反而更慢；
+// 显卡也能缩放，但画质不如 scale 滤镜，所以都不用。
+func samePicture(source, target *media.Stream) bool {
+	plain := func(s *media.Stream) bool {
+		sar, _ := aspect(s)
+		return s.Rotation() == 0 && sar == "1:1"
+	}
+	return source.PixelFormat == "yuv422p10le" && target.PixelFormat == "p210le" && plain(source) && plain(target) &&
+		source.Width == target.Width && source.Height == target.Height &&
+		cmp.Or(source.ColorRange, "tv") == cmp.Or(target.ColorRange, "tv") && source.ColorSpace == target.ColorSpace &&
+		source.ColorPrimaries == target.ColorPrimaries && source.ColorTransfer == target.ColorTransfer
 }
 
 // convertEncoder 是转换真实画面用的编码器：能用硬件就用硬件，画质相近，4K 快十倍。
@@ -598,7 +624,7 @@ func (j *job) fill(picture string, frames int, output, step string, keyframe flo
 	if encoder == nil {
 		encoder = fillEncoders[s.CodecName]
 	}
-	cmd := append(encode(s, source, chain, output, encoder, keyframe, "", repeat), "-frames:v", itoa(frames))
+	cmd := append(encode(s, source, refit(s, chain, "", repeat), output, encoder, keyframe), "-frames:v", itoa(frames))
 	return j.run(cmd, output, float64(frames)/s.FrameRate(), step)
 }
 
@@ -610,7 +636,7 @@ func aspect(s *media.Stream) (text string, ratio float64) {
 	return s.SampleAspectRatio, ratio
 }
 
-// fit 把画面完整放进 s 的画幅：先按观看时的画幅排好，再反向旋转，最后由 encode 压回存储尺寸。
+// fit 把画面完整放进 s 的画幅：先按观看时的画幅排好，再反向旋转，最后由 refit 压回存储尺寸。
 func fit(s *media.Stream) string {
 	_, ratio := aspect(s)
 	turned, w, h := s.Rotation(), number.Int(float64(s.Width)*ratio), s.Height
@@ -621,8 +647,8 @@ func fit(s *media.Stream) string {
 	return fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:-1:-1:black,%s", w, h, w, h, turn)
 }
 
-// encode 是把 source 编码成 s 规格的命令，不含输出文件。chain 是先做的滤镜，after 是最后做的。
-func encode(s *media.Stream, source []string, chain, output string, encoder []string, keyframe float64, color, after string) []string {
+// refit 在 chain 后面加上转成 s 规格的滤镜，after 是最后做的。
+func refit(s *media.Stream, chain, color, after string) string {
 	levels := "tv"
 	if s.ColorRange == "pc" {
 		levels = "pc"
@@ -632,8 +658,12 @@ func encode(s *media.Stream, source []string, chain, output string, encoder []st
 		matrix = ":out_color_matrix=" + matrix
 	}
 	sar, _ := aspect(s)
-	chain += fmt.Sprintf("scale=%d:%d:out_range=%s%s%s,setsar=%s,format=%s%s",
+	return chain + fmt.Sprintf("scale=%d:%d:out_range=%s%s%s,setsar=%s,format=%s%s",
 		s.Width, s.Height, levels, matrix, color, strings.Replace(sar, ":", "/", 1), s.PixelFormat, after)
+}
+
+// encode 是把 source 经过 chain 编码成 s 规格的命令，不含输出文件。
+func encode(s *media.Stream, source []string, chain, output string, encoder []string, keyframe float64) []string {
 	cmd := slices.Concat([]string{"ffmpeg", "-v", "error"}, source, []string{"-vf", chain, "-c:v"}, encoder,
 		[]string{"-g", itoa(max(1, number.Int(s.FrameRate()*keyframe)))})
 	for _, x := range [][2]string{{"-color_range", s.ColorRange}, {"-color_primaries", s.ColorPrimaries},

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"handy_bootleg/internal/compress"
 	"handy_bootleg/internal/footage"
 	"handy_bootleg/internal/media"
 	"handy_bootleg/internal/project"
@@ -133,5 +134,39 @@ func TestSourceIsNeverOverwritten(t *testing.T) {
 func TestShellJoin(t *testing.T) {
 	if got := ShellJoin([]string{"ffmpeg", "-i", "it's 演出.mp4", "", "a=b"}); got != `ffmpeg -i 'it'"'"'s 演出.mp4' '' a=b` {
 		t.Error(got)
+	}
+}
+
+func TestSamePicture(t *testing.T) {
+	turn := func(degrees float64) func(*media.Stream) {
+		return func(s *media.Stream) {
+			s.SideData = append(s.SideData, struct {
+				Rotation *float64 `json:"rotation"`
+			}{&degrees})
+		}
+	}
+	h265, h264 := compress.DefaultVideo(), compress.DefaultVideo()
+	h265.Codec, h264.Codec = "h265", "h264"
+	half, small, depth := h265, h265, h265
+	half.Half, small.Height, depth.Depth = true, 1080, "420-10"
+	pixels := func(x string) func(*media.Stream) { return func(s *media.Stream) { s.PixelFormat = x } }
+	for i, x := range []struct {
+		video  compress.Video
+		change func(*media.Stream)
+		want   bool
+	}{
+		{h265, pixels("yuv422p10le"), true}, {h265, pixels("yuv420p10le"), false}, {half, pixels("yuv422p10le"), true},
+		{h264, pixels("yuv420p"), false}, {h264, pixels("yuv422p10le"), false}, {small, pixels("yuv422p10le"), false},
+		{depth, pixels("yuv422p10le"), false}, {h265, pixels("yuv444p10le"), false},
+		{h265, func(s *media.Stream) { s.SampleAspectRatio = "4:3" }, false},
+		{h265, func(s *media.Stream) { s.ColorRange = "pc" }, true}, {h265, turn(-90), false}, {h265, turn(180), false},
+	} {
+		m := &media.Media{Streams: []media.Stream{{CodecType: "video", CodecName: "hevc", Width: 3840, Height: 2160,
+			FrameRateText: "50/1", PixelFormat: "yuv422p10le", SampleAspectRatio: "1:1", ColorRange: "tv", ColorSpace: "bt709"}}}
+		x.change(m.Video())
+		x.video.Software = false
+		if compress.Hardware() && samePicture(m.Video(), x.video.Media(m).Video()) != x.want {
+			t.Error(i, x.video, m.Video())
+		}
 	}
 }
