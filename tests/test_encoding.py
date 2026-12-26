@@ -1,8 +1,11 @@
-"""导出设置只用流信息来推算，不启动编码器。"""
+"""导出设置只用流信息来推算；只有最后一项会启动编码器。"""
+
+import subprocess
+from types import SimpleNamespace
 
 import pytest
 
-from bootleg import compress
+from bootleg import compress, ffmpeg, render
 from bootleg.compress import Sound, Video, sound_for
 from bootleg.ffmpeg import BootlegError, Media
 
@@ -107,3 +110,45 @@ def test_explicit_settings():
     assert sound_for({"kbps": 128}, stream, ".m4a") == Sound("aac", 128, 24, 48000)
     stream["sample_rate"] = "44100"
     assert sound_for({"codec": "flac", "rate": 96000}, stream, ".mkv").rate == 44100
+
+
+def test_same_picture(monkeypatch):
+    monkeypatch.setattr(compress, "hardware", lambda: True)
+
+    def direct(video, **changes):
+        media = source()
+        media.video.update({"sample_aspect_ratio": "1:1", "color_range": "tv", **changes})
+        return render._same_picture(media.video, video.media(media).video)
+    assert direct(Video()) and direct(Video(half=True)) and direct(Video(), color_range="pc")
+    assert not direct(Video(), pix_fmt="yuv420p10le") and not direct(Video(software=True))
+    for video in (Video(height=1080), Video(depth="420-10"), Video(depth="420-8"), Video("h264")):
+        assert not direct(video)
+    for changes in ({"sample_aspect_ratio": "4:3"}, {"pix_fmt": "yuv444p10le"},
+                    {"side_data_list": [{"rotation": -90}]}, {"side_data_list": [{"rotation": 180}]}):
+        assert not direct(Video(), **changes)
+
+
+@pytest.mark.skipif(not compress.hardware(), reason="没有硬件编码器")
+@pytest.mark.parametrize("codec, levels", [("libx264", "tv"), ("libx264", "pc"), ("ffv1", "tv")])  # FFV1 只能软件解码
+def test_frames_stay_on_gpu(tmp_path, monkeypatch, codec, levels):
+    """帧留在显存里编码，成片与经过内存处理的一样。"""
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x358:r=25:d=2",
+                    "-vf", f"scale=out_range={levels}", "-pix_fmt", "yuv422p10le", "-color_range", levels,
+                    "-c:v", codec, "-b:v", "4M", str(tmp_path / "a.mkv")], check=True)
+    media, frames, commands = ffmpeg.probe(tmp_path / "a.mkv"), [], []
+    target = Video().media(media)
+
+    def run(cmd, *_):
+        commands.append(cmd)
+        subprocess.run(cmd, check=True)
+    for name, same in (("new.mov", render._same_picture), ("old.mov", lambda *_: False)):
+        monkeypatch.setattr(render, "_same_picture", same)
+        assert media.video.get("color_range", "tv") == levels
+        render._convert(SimpleNamespace(media=media, file=media.path), target, 0.6, 1, tmp_path / name, run,
+                        Video().encoder(target.video))
+        assert ffmpeg.probe(tmp_path / name).video["color_range"] == levels
+        frames.append(subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(tmp_path / name),
+                                               "-pix_fmt", "gray", "-f", "rawvideo", "-"]))
+    assert ["videotoolbox_vld" in c for c in commands] == [True, False]
+    assert len(frames[0]) == len(frames[1]) == 640 * 358 * 25
+    assert sum(abs(a - b) for a, b in zip(frames[0][::97], frames[1][::97])) / len(frames[0][::97]) < 1

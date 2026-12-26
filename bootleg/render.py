@@ -616,13 +616,33 @@ def _convert(clip, media, start, duration, output, run, encoder, step=None):
         color = f":out_transfer={there or 'bt709'}:out_primaries={media.video.get('color_primaries', 'bt709')}"
     # TS 等文件跳转可能落在后面的关键帧，所以从前一个关键帧之前开始解码，再裁到准确的起点
     lead = start - max(0.0, ffmpeg.keyframe_before(clip.media, start) - 1)
+    direct = "videotoolbox" in encoder[0] and _same_picture(clip.media.video, media.video)
     source = [*(["-hwaccel", "videotoolbox"] if "videotoolbox" in encoder[0] else []),
+              *(["-hwaccel_output_format", "videotoolbox_vld"] if direct else []),
               *(["-ss", f"{start - lead:.6f}"] if start > lead else []), "-i", str(clip.file)]
     chain = (f"trim=start={max(0.0, lead - 0.001):.6f},setpts=PTS-{lead:.6f}/TB,"
-             f"fps={media.video['avg_frame_rate']}:start_time=0,tpad=stop_mode=clone:stop=1,scale=iw*sar:ih,setsar=1,")
-    cmd = _encoder(media, source, chain, output, encoder, 2, color)
+             f"fps={media.video['avg_frame_rate']}:start_time=0,tpad=stop_mode=clone:stop=1,")
+    chain += "setsar=1/1" if direct else "scale=iw*sar:ih,setsar=1,"
+    cmd = _encoder(media, source, chain, output, encoder, 2, color, direct=direct)
+    if direct and media.video.get("color_range") == "pc":  # 编码器从显存取帧时总标成普通范围，数据没变，只改标记
+        cmd += ["-bsf:v", "hevc_metadata=video_full_range_flag=1"]
     run([*cmd, "-map", "0:V:0", "-frames:v", str(max(1, round(duration * fps))), "-y", str(output)],
         output, duration, step or T("转换 {}", clip.file.name))
+
+
+def _same_picture(source, target):
+    """10-bit 4:2:2 的画面只需重新编码，尺寸、方向、颜色都不变：解码出的帧可以留在显存里直接交给编码器。
+
+    成片与经过内存处理的一样，索尼 4K 50p 快一成多，CPU 占用减半。4:2:0 的素材这样做反而更慢；
+    显卡也能缩放，但画质不如 scale 滤镜，所以都不用。
+    """
+    def shape(s):
+        sar = s.get("sample_aspect_ratio", "1:1")
+        return (s["width"], s["height"], rotation(s), "1:1" if sar in ("0:1", "N/A") else sar,
+                s.get("color_range", "tv"), *(s.get(k) for k in ("color_space", "color_primaries", "color_transfer")))
+    here = shape(source)
+    return (here == shape(target) and here[2:4] == (0, "1:1")
+            and source.get("pix_fmt") == "yuv422p10le" and target["pix_fmt"] == "p210le")
 
 
 def _convert_encoder(stream, fast=True):
@@ -769,10 +789,10 @@ def _encode_fill(media, picture, frames, output, run, step, keyframe=2, encoder=
     run([*cmd, "-frames:v", str(frames), "-y", str(output)], output, frames / frame_rate(s), step)
 
 
-def _encoder(media, source, chain, output, encoder, keyframe, color="", after=""):
+def _encoder(media, source, chain, output, encoder, keyframe, color="", after="", direct=False):
     """把 source 编码成 media 规格的命令（不含输出文件）。
 
-    chain 是先做的滤镜，为 None 时画幅已经一致；after 是最后做的滤镜。
+    chain 是先做的滤镜，为 None 时画幅已经一致；after 是最后做的滤镜；direct 为真时只用 chain。
     """
     s = media.video
     width, height = s["width"], s["height"]
@@ -780,7 +800,7 @@ def _encoder(media, source, chain, output, encoder, keyframe, color="", after=""
     num, den = map(int, sar.split(":"))
     if not num or not den:
         sar, num, den = "1:1", 1, 1
-    if chain is not None:
+    if chain is not None and not direct:
         # 先按观看时的画幅排好，再反向旋转、压回存储尺寸
         turned = rotation(s)
         w, h = round(width * num / den), height
@@ -791,9 +811,10 @@ def _encoder(media, source, chain, output, encoder, keyframe, color="", after=""
                   f"pad={w}:{h}:-1:-1:black,{turn.get(turned, '')}")
     matrix = {"bt709": "bt709", "bt2020nc": "bt2020", "smpte170m": "smpte170m"}.get(
         s.get("color_space"))
-    chain = (chain or "") + f"scale={width}:{height}:out_range={'pc' if s.get('color_range') == 'pc' else 'tv'}"
-    chain += (f":out_color_matrix={matrix}" if matrix else "") + color
-    chain += f",setsar={sar.replace(':', '/')},format={s['pix_fmt']}{after}"
+    if not direct:
+        chain = (chain or "") + f"scale={width}:{height}:out_range={'pc' if s.get('color_range') == 'pc' else 'tv'}"
+        chain += (f":out_color_matrix={matrix}" if matrix else "") + color
+        chain += f",setsar={sar.replace(':', '/')},format={s['pix_fmt']}{after}"
     cmd = ["ffmpeg", "-v", "error", *source, "-vf", chain,
            "-c:v", *encoder, "-g", str(max(1, round(frame_rate(s) * keyframe)))]
     for option, key in (("-color_range", "color_range"), ("-color_primaries", "color_primaries"),
