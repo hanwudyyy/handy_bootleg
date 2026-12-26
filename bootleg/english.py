@@ -451,11 +451,12 @@ ENGLISH = {
 
     # 界面
     "通用\n"
-    "  tab  shift+tab    下一页、上一页\n"
-    "  ↑ ↓               选择\n"
+    "  tab  shift+tab    下一页、上一页，首尾相接\n"
+    "  ↑ ↓               选择，首尾相接\n"
     "  ← →               更改当前项；时间线和波形上移动光标\n"
     "  shift+← →         每次移动 10 格\n"
     "  回车              编辑、确定\n"
+    "  0–9               直接输入当前项的数值\n"
     "  esc               取消编辑；处理中则取消任务\n"
     "  空格              文件页：试听对齐，L 原声，R 录音\n"
     "                    其他页：从光标处预览 30 秒\n"
@@ -474,23 +475,27 @@ ENGLISH = {
     "  n                 下一处削波\n"
     "\n"
     "时间线\n"
+    "  ↑ ↓               上一处、下一处边界：片段、空档、切换点\n"
     "  n                 下一空档\n"
     "  1–4               从光标处切换到该路视频\n"
     "  delete            删除光标处生效的切换点\n"
     "\n"
     "电平、时间线\n"
     "  + -               缩放\n"
+    "  ,  .              移动 1 秒\n"
+    "  g                 跳到指定时间\n"
     "  home  end         开头、结尾\n"
     "\n"
     "功能键\n"
     "  F1 按键  F2 上一页  F3 下一页  F4 预览\n"
     "  F5 对齐  F6 导出    F7 试听对齐":
     "General\n"
-    "  tab  shift+tab    Next page, previous page\n"
-    "  ↑ ↓               Select\n"
+    "  tab  shift+tab    Next page, previous page; wraps around\n"
+    "  ↑ ↓               Select; wraps around\n"
     "  ← →               Change the item; move the cursor\n"
     "  shift+← →         Move by 10 cells\n"
     "  enter             Edit, confirm\n"
+    "  0–9               Type a value for the current item\n"
     "  esc               Cancel editing; cancel the task\n"
     "  space             Files page: L original, R recording\n"
     "                    Other pages: 30 s from the cursor\n"
@@ -509,12 +514,15 @@ ENGLISH = {
     "  n                 Next clipping\n"
     "\n"
     "Timeline\n"
+    "  ↑ ↓               Previous, next edge: clip, gap, switch\n"
     "  n                 Next gap\n"
     "  1–4               Switch to that video at the cursor\n"
     "  delete            Remove the switch at the cursor\n"
     "\n"
     "Levels, Timeline\n"
     "  + -               Zoom\n"
+    "  ,  .              Move by 1 second\n"
+    "  g                 Go to a time\n"
     "  home  end         Start, end\n"
     "\n"
     "Function keys\n"
@@ -665,8 +673,10 @@ ENGLISH = {
     "换页": "Page",
     "工程文件已存在，是否覆盖？\n{}": "The project file already exists. Overwrite it?\n{}",
     "并入上一段": "Merge with the previous",
-    "下一空档": "Next",
-    "下一画面": "Next",
+    "边界": "Edge",
+    "输入": "Type",
+    "跳到": "Go to",
+    "时间，如 42:10 或 1:02:03.5": "Time, e.g. 42:10 or 1:02:03.5",
     "下一处削波": "Next clipping",
     "试听": "Listen",
     "切换点 {}": "Switch at {}",

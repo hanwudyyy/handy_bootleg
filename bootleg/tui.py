@@ -28,8 +28,8 @@ from .project import (
     IMAGES, METHODS, MICS, ORIGINALS, TRACKS, VIDEOS, Clip, Project, parse_time,
 )
 from .widgets import (
-    INDENT, MEDIA, PALETTES, THEMES, Bar, Canvas, Confirm, Field, Listing, LogView, Menu, Picker, Place,
-    Report, Row, Rows, Segment, Status, Timeline, Underline, Waves, keys, label_width, parse_paths, track_name,
+    INDENT, MEDIA, PALETTES, THEMES, Ask, Bar, Canvas, Confirm, Field, Listing, LogView, Menu, Picker, Place,
+    Report, Row, Rows, Segment, Status, Timeline, Underline, Waves, bind, keys, label_width, parse_paths, track_name,
 )
 
 PAGES = ("文件", "电平", "时间线", "导出")
@@ -46,11 +46,12 @@ MIN_VIEW = 10.0  # 秒；放大到这么窄为止
 
 KEYS = """\
 通用
-  tab  shift+tab    下一页、上一页
-  ↑ ↓               选择
+  tab  shift+tab    下一页、上一页，首尾相接
+  ↑ ↓               选择，首尾相接
   ← →               更改当前项；时间线和波形上移动光标
   shift+← →         每次移动 10 格
   回车              编辑、确定
+  0–9               直接输入当前项的数值
   esc               取消编辑；处理中则取消任务
   空格              文件页：试听对齐，L 原声，R 录音
                     其他页：从光标处预览 30 秒
@@ -69,12 +70,15 @@ KEYS = """\
   n                 下一处削波
 
 时间线
+  ↑ ↓               上一处、下一处边界：片段、空档、切换点
   n                 下一空档
   1–4               从光标处切换到该路视频
   delete            删除光标处生效的切换点
 
 电平、时间线
   + -               缩放
+  ,  .              移动 1 秒
+  g                 跳到指定时间
   home  end         开头、结尾
 
 功能键
@@ -166,7 +170,8 @@ class Page(Vertical):
     """焦点在哪个控件上，这一页的快捷键都有效。"""
 
     BINDINGS = [
-        Binding("plus,equals_sign", "zoom(0.5)"), Binding("minus", "zoom(2.0)"), Binding("n", "next"),
+        bind("plus,equals_sign", "zoom(0.5)"), bind("minus", "zoom(2.0)"), bind("n", "next"),
+        bind("comma", "nudge(-1)"), bind("full_stop", "nudge(1)"), bind("g", "jump"),
         *(Binding(str(i), f"switch({i})") for i in range(1, len(VIDEOS) + 1)),
         Binding("delete,backspace", "delete"),
     ]
@@ -174,6 +179,15 @@ class Page(Vertical):
     def action_zoom(self, factor):
         if self.query(Canvas):
             self.app.zoom(factor)
+
+    def action_nudge(self, seconds):
+        if self.query(Canvas):
+            self.app.move_cursor(self.app.cursor_time + seconds)
+
+    def action_jump(self):
+        if self.query(Canvas):
+            self.app.push_screen(Ask(T("跳到"), T("时间，如 42:10 或 1:02:03.5"),
+                                     lambda text: self.app.move_cursor(parse_time(text.replace(chr(0xFF1A), ":")))))
 
     def action_next(self):
         for canvas in self.query(Canvas):
@@ -204,11 +218,11 @@ class BootlegApp(App):
         Binding("f6", "export", priority=True),
         Binding("f7", "check", priority=True),
         Binding("ctrl+z", "undo", priority=True),
-        Binding("question_mark", "help"),
+        bind("question_mark", "help"),
         Binding("space", "listen"),
-        Binding("l", "log"),
-        Binding("a", "auto"),
-        Binding("t", "appearance(1)"),
+        bind("l", "log"),
+        bind("a", "auto"),
+        bind("t", "appearance(1)"),
         Binding("up", "row(-1)"),
         Binding("down", "row(1)"),
         Binding("left", "focus_previous"),
@@ -272,6 +286,7 @@ class BootlegApp(App):
         self.ready = False  # 全部文件已定位且测量完，后三页可用
         self.problem = ""  # 没有 ready 的原因
         self.page = FILES
+        self.places = {}  # 用键盘离开每一页时焦点在哪里
         self.clip = None  # 文件页选中的文件
         self.track = "mic1"  # 电平页选中的音轨
         self.view = (0.0, 1.0)
@@ -360,22 +375,28 @@ class BootlegApp(App):
             self.action_step(step)
 
     def action_step(self, step):
-        if len(self.screen_stack) == 1 and 0 <= self.page + step < len(PAGES):
-            self.query_one(Status).say("")
-            self.go(self.page + step)
+        """下一页或上一页，首尾相接；焦点回到上次离开时的地方。"""
+        if len(self.screen_stack) > 1:
+            return
+        self.places[self.page] = self.editing[0] if self.editing else self.focused
+        self.query_one(Status).say("")
+        self.go((self.page + step) % len(PAGES))
+        if (place := self.places.get(self.page)) in self.screen.focus_chain:
+            place.focus()
 
     def action_row(self, step):
-        """列表到头后，焦点移到上面或下面的控件；正在编辑时先生效。"""
+        """列表到头后，焦点移到上面或下面的控件，首尾相接；正在编辑时先生效。"""
         if self.editing:
             rows = self.editing[0]
             if self.commit():
                 rows.action_step(step)
             return
         chain = self.screen.focus_chain
-        if self.focused in chain and 0 <= (at := chain.index(self.focused) + step) < len(chain):
-            chain[at].focus()
-            if isinstance(chain[at], Rows):
-                chain[at].action_edge(0 if step > 0 else -1)
+        if self.focused in chain:
+            to = chain[(chain.index(self.focused) + step) % len(chain)]
+            to.focus()
+            if isinstance(to, Rows):
+                to.action_edge(0 if step > 0 else -1)
 
     # ---- 编辑 ----
 
@@ -415,7 +436,19 @@ class BootlegApp(App):
         self.editing = (rows, text, apply)
         field = self.query_one("#edit")
         field.value, field.cursor_position = text, len(text)
-        self.call_after_refresh(self.place_field)
+        field.select_on_focus = True
+        self.place_field()
+        field.display = True
+        self.screen.set_focus(field)
+        self.call_after_refresh(self.place_field)  # 列表滚动以后位置可能变
+
+    def type_over(self, row, character):
+        """用键入的数字替换一行的数值；输入框出现之前可能已经键入了几个。"""
+        field = self.query_one("#edit")
+        if not self.editing:
+            self.attempt(row.enter)
+            field.value, field.select_on_focus = "", False
+        field.insert_text_at_cursor(character)
 
     def place_field(self):
         if not self.editing:
@@ -426,8 +459,6 @@ class BootlegApp(App):
         base = self.screen.content_region.offset
         field.styles.offset = (x - base.x, rows.region.y + line - base.y)
         field.styles.width = rows.region.right - x
-        field.display = True
-        field.focus()
 
     def commit(self):
         """让输入框里的文字生效；内容无效时留在输入框里，返回 False。"""
@@ -492,6 +523,8 @@ class BootlegApp(App):
     def show_keys(self):
         """底部一行：现在能用的几个键。"""
         focus, more = self.focused, ("?", T("按键"))
+        row = focus.current if isinstance(focus, Rows) else None
+        edit = ("0–9", T("输入")) if row and row.typed else (T("回车"), T("编辑"))
         if self.editing:
             pairs = [(T("回车"), T("确定")), ("esc", T("取消"))]
         elif self.page == FILES and not self.project.files:
@@ -500,16 +533,16 @@ class BootlegApp(App):
             pairs = [("↑↓", T("选择")), (T("回车"), T("对齐") if focus and focus.id == "align" else T("编辑")), ("a", T("添加")),
                      *[(T("空格"), T("试听")), ("tab", T("换页"))] * self.ready, more]
         elif self.page == TIMELINE:
-            pairs = [("←→", T("移动")), ("+-", T("缩放")), ("n", T("下一空档") if self.project.videos else T("下一画面")),
+            pairs = [("←→", T("移动")), ("↑↓", T("边界")), ("+-", T("缩放")),
                      (T("回车"), T("编辑")), (T("空格"), T("预览")), ("tab", T("换页")), more]
         elif isinstance(focus, Waves):
             pairs = [("←→", T("移动")), ("+-", T("缩放")), ("n", T("下一处削波")), (T("空格"), T("试听")), ("tab", T("换页")), more]
         elif isinstance(focus, Button):
-            pairs = [("↑", T("选择")), (T("回车"), str(focus.label)), (T("空格"), T("预览")), ("tab", T("换页")), more]
+            pairs = [("↑↓", T("选择")), (T("回车"), str(focus.label)), (T("空格"), T("预览")), ("tab", T("换页")), more]
         elif self.page == LEVELS:
-            pairs = [("↑↓", T("选择")), ("←→", T("调整")), ("a", T("自动")), (T("空格"), T("试听")), ("tab", T("换页")), more]
+            pairs = [("↑↓", T("选择")), ("←→", T("调整")), *[edit] * bool(row and row.typed), ("a", T("自动")), (T("空格"), T("试听")), ("tab", T("换页")), more]
         else:
-            pairs = [("↑↓", T("选择")), ("←→", T("更改")), (T("回车"), T("编辑")), (T("空格"), T("预览")), ("tab", T("换页")), more]
+            pairs = [("↑↓", T("选择")), ("←→", T("更改")), edit, (T("空格"), T("预览")), ("tab", T("换页")), more]
         if self.busy:
             pairs = [("esc", T("取消任务")), more]
         self.query_one("#keys").update(keys(*pairs))
@@ -517,6 +550,7 @@ class BootlegApp(App):
     def selected(self, rows):
         """列表里选中的行变了。"""
         self.stepped = None
+        self.show_keys()
         if rows.id == "files" and rows.current:
             self.clip = next((c for c in self.project.files if str(c.file) == rows.current.id), None)
 
@@ -1046,10 +1080,10 @@ class BootlegApp(App):
         self.query_one("#level").show([
             Row("gain", T("增益"), decibels(level.gain), auto("gain"),
                 change=lambda step: self.adjust(gain=round(level.gain + step * STEP, 1)),
-                enter=lambda: self.edit("level", f"{level.gain + 0.0:.1f}", lambda text: self.adjust(gain=number(text)))),
+                enter=lambda: self.edit("level", f"{level.gain + 0.0:.1f}", lambda text: self.adjust(gain=number(text))), typed=True),
             Row("balance", T("声道平衡"), f"L {decibels(level.left)} / R {decibels(level.right)}", auto("balance"),
                 change=self.lean, enter=lambda: self.edit(
-                    "level", f"{level.left + 0.0:.1f} / {level.right + 0.0:.1f}", self.set_balance)),
+                    "level", f"{level.left + 0.0:.1f} / {level.right + 0.0:.1f}", self.set_balance), typed=True),
             self.choice("declip", T("削波修复"), [(False, T("关")), (True, T("开"))], level.declip, self.set_declip,
                         T("{} 处削波", len(spots)) if spots else T("无削波"), level.declip, "coral" if spots else "muted"),
             Row("peak", T("输出峰值"), full_scale(peak),
@@ -1132,7 +1166,7 @@ class BootlegApp(App):
             self.choice("format", T("容器"), [(f, f.upper()) for f in FORMATS], p.format, self.set_format),
             Row("range", T("范围"), f"{brief(parse_time(e.start or '0'))}–{brief(parse_time(e.end) if e.end else p.end)}",
                 "" if e.start or e.end else T("全长"),
-                enter=lambda: self.edit("options", f"{e.start or '0:00'} - {e.end or brief(p.end)}", self.set_range)),
+                enter=lambda: self.edit("options", f"{e.start or '0:00'} - {e.end or brief(p.end)}", self.set_range), typed=True),
             Row("output", T("路径"), short(self.target), enter=lambda: self.edit(
                 "options", str(self.target), self.set_output)),
         ])
@@ -1174,7 +1208,7 @@ class BootlegApp(App):
             yield Row("vrate", T("码率"), f"{now:g} Mbps", T("源 {:.3g} Mbps", bitrate(p.reference)), change=change,
                       ends=(now > MBPS[0], now < MBPS[-1]),
                       enter=lambda: self.edit("options", f"{now:g}", lambda text: self.compress(
-                          "video", rate=number(text, "Mbps"))))
+                          "video", rate=number(text, "Mbps"))), typed=True)
             full = Video(video.codec).media(media).video
             heights = [0, *(h for h in HEIGHTS if h < min(full["width"], full["height"]))]
             shape = lambda h: "{width}×{height}".format_map(replace(video, height=h).media(media).video)
@@ -1206,7 +1240,7 @@ class BootlegApp(App):
                       change=lambda step, t=track, g=gain: self.set_mix(t, 0.0 if g is None else g + step * STEP),
                       enter=lambda t=track, g=gain: self.edit(
                           "options", "" if g is None else f"{g:.1f}",
-                          lambda text: self.set_mix(t, number(text) if text else None)))
+                          lambda text: self.set_mix(t, number(text) if text else None)), typed=True)
         main = chosen if chosen != "mix" else next((t for t in MICS if t in tracks), tracks[0])
         source = p.clips(main)[0].media.audio[0]
         rate = int(source["sample_rate"])

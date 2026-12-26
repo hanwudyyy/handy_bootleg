@@ -51,14 +51,15 @@ Run without arguments to open the full-screen interface:
 bootleg
 ```
 
-There are four pages; switch with Tab / Shift+Tab. Everything can be done from the keyboard. The bottom line shows the keys available now; `?` lists them all.
+There are four pages; switch with Tab / Shift+Tab. Everything can be done from the keyboard. The bottom line shows the available keys. Press `?` for the full list. Shortcuts accept either letter case and the corresponding Chinese punctuation marks.
 
 1. **Files**: drag all videos and recordings into the terminal window, or press A to browse (Space marks files, `/` types a path), then press Enter to align.
+   In the file list, ← collapses a folder or moves up one level. In the path field, Esc returns to the list. Press Esc again to close the picker.
    The first time, you are asked for the project folder; see [Where files go](#where-files-go). When no files have been added, this page lists recent projects; select one and press Enter to continue it.
    After aligning, the **alignment result** is shown once: how many files were aligned, which tracks exceed 0 dBFS, and how many gaps the picture has.
    A selected file shows its start position, format and number of matching windows. Space plays an alignment check; Enter reassigns it, sets its start position or removes it from the project.
    Files that could not be matched are marked Unmatched; set the start position or remove them before continuing.
-2. **Levels**: waveforms of the left and right channels, with clipping in red. Gain, balance and declipping are adjusted below: ←→ changes by 0.5 dB, Enter types a value, A sets it to auto.
+2. **Levels**: waveforms of the left and right channels, with clipping in red. Gain, balance and declipping are adjusted below: ←→ changes by 0.5 dB, typing a digit replaces the value, A sets it to auto.
 3. **Timeline**: where the video and each mic start and end. Switch between videos here when there are several; see [Several cameras](#several-cameras).
    With the cursor in a gap, drag an image in, or press Enter to choose black or an image. The same image can be used in several places. When gaps share one cell, N steps through them.
    Without video, set the pictures here: move the cursor, press Enter, choose Split at the cursor, then drag in an image. Several images can be used.
@@ -69,10 +70,11 @@ There are four pages; switch with Tab / Shift+Tab. Everything can be done from t
 
 | Key | Action |
 |---|---|
-| Tab, Shift+Tab | Next page, previous page |
-| ↑ ↓ | Select |
+| Tab, Shift+Tab | Cycle forward or backward through pages. Each page remembers its focus. Tab does not submit dialogs |
+| ↑ ↓ | Cycle through items. On the timeline, jump to the previous or next clip boundary, gap boundary or camera switch |
 | ← → | Change the current item; move the cursor on the timeline and waveform, 10 cells at a time with Shift |
-| Enter | Edit, confirm |
+| Enter | Edit or confirm. Numeric values are selected when editing starts |
+| 0–9 | Replace gain, channel balance, video bitrate, mix gain or export range. Press Enter to confirm |
 | Space | On the Files page, check the alignment: 5 seconds each at the start, middle and end, original on the left, recording on the right; no echo means they are aligned. On other pages, preview 30 seconds from the cursor. In the player, A switches tracks and Q closes |
 | Esc | Cancel editing; while a task runs, cancel it and delete the unfinished file |
 | Ctrl+Z | Undo, repeatable; consecutive ←→ on one item count as one step. Changes made before the interface was closed cannot be undone |
@@ -81,6 +83,8 @@ There are four pages; switch with Tab / Shift+Tab. Everything can be done from t
 | 1–4 | Timeline: switch to that video from the cursor |
 | Delete | Files: remove from the project, keeping the file; Timeline: remove the switch in effect at the cursor |
 | + - | Timeline and Levels: zoom |
+| `,` `.` | Timeline and Levels: move back or forward one second |
+| G | Timeline and Levels: jump to a time such as `42:10` or `1:02:03.5` |
 | T | Appearance: system, dark, light |
 | L | Log |
 | Ctrl+Q | Quit |
@@ -246,7 +250,7 @@ bootleg export show.toml -o show.m4a --audio-bitrate 320                      # 
 
 **Video**
 - **Codec**: H.264, which works on more old devices, or H.265, which is smaller. The interface defaults to H.264, the command line to H.265. 10-bit sources stay 10-bit with H.265; with H.264 they become 8-bit, and HDR becomes standard dynamic range.
-- **Bitrate**: by default calculated from the picture size and frame rate: about 8 Mbps for 1080p at 50 fps with H.265, half as much again for H.264. In the interface, ←→ steps through the values and Enter types a number in Mbps;
+- **Bitrate**: by default calculated from the picture size and frame rate: about 8 Mbps for 1080p at 50 fps with H.265, half as much again for H.264. In the interface, ←→ steps through the values or you can type a value in Mbps;
   the command line also accepts `high`, `mid` and `low`, where high and low are twice and half of mid.
 - **Resolution**: can be reduced to 4K, 1080p or 720p; never enlarged.
 - **Encoding speed**: Fast by default, at least a third faster for 4K with almost no measured difference in quality. For the encoder's standard settings, choose Standard or add

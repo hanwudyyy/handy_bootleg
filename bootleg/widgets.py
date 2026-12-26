@@ -26,6 +26,7 @@ from textual.widget import Widget
 from textual.widgets import Button, DirectoryTree, Input, Label, Static
 
 from . import lang, levels, settings, wave
+from .ffmpeg import BootlegError
 from .lang import T
 from .levels import clip_spots
 from .project import IMAGES, ORIGINALS, TRACK_NAMES
@@ -141,6 +142,7 @@ class Row:
     ends: tuple = (True, True)  # ←、→ 还能不能再改
     change: Callable | None = None  # ←→，参数为 -1 或 1
     enter: Callable | None = None  # 回车
+    typed: bool = False  # 内容是数值，按数字键直接输入
 
     @property
     def usable(self):
@@ -221,6 +223,12 @@ class Rows(Widget, can_focus=True):
     def calm(self):
         self.flash = 0
         self.refresh()
+
+    def on_key(self, event):
+        """在数值上按数字：打开输入框，替换原来的内容。"""
+        if self.current and self.current.typed and event.is_printable and (self.app.editing or event.character in "0123456789"):
+            event.stop()
+            self.app.type_over(self.current, event.character)
 
     def action_enter(self):
         if self.current and self.current.enter:
@@ -484,7 +492,7 @@ class Canvas(Widget, can_focus=True):
 
 
 class Timeline(Canvas):
-    BINDINGS = [Binding("enter", "app.scene")]
+    BINDINGS = [Binding("enter", "app.scene"), Binding("up", "edge(-1)"), Binding("down", "edge(1)")]
 
     @property
     def reach(self):
@@ -551,6 +559,14 @@ class Timeline(Canvas):
         if room >= min(4, cell_len(name)):
             put(line, low + 1, name if cell_len(name) <= room else set_cell_size(name, room - 1) + "…")
 
+    def action_edge(self, step):
+        """跳到上一处或下一处边界：片段、空档的开头，切换点，以及开头和结尾。"""
+        p, now = self.app.project, self.app.cursor_time
+        edges = {0.0, p.end, *(s.start for s in p.scenes()), *(a for a, *_ in p.visuals()), *(c.start for c in p.cuts)}
+        rest = [t for t in edges if (t - now) * step > 0.001]
+        if rest:
+            self.app.move_cursor(min(rest, key=lambda t: abs(t - now)))
+
     def action_next(self):
         """跳到下一个空档（没有视频时是下一张画面），到头后从第一个开始。"""
         gaps = self.app.project.visuals()
@@ -596,6 +612,17 @@ def keys(*pairs):
     """底部的按键说明。"""
     return Content.assemble(*(part for i, (key, name) in enumerate(pairs) for part in (
         (" • " if i else "", "$line"), (key, "$secondary"), (f" {name}", "$muted"))))
+
+
+WIDE = {"question_mark": "fullwidth_question_mark", "plus": "fullwidth_plus_sign", "equals_sign": "fullwidth_equals_sign",
+        "minus": "fullwidth_hyphen_minus", "slash": "ideographic_comma", "comma": "fullwidth_comma",
+        "full_stop": "ideographic_full_stop"}
+
+
+def bind(keys, action):
+    """中文标点和大写字母也算同一个键。"""
+    names = keys.split(",")
+    return Binding(",".join(names + [WIDE[k] for k in names if k in WIDE] + [k.upper() for k in names if len(k) == 1]), action)
 
 
 def heading(title, rest=""):
@@ -683,6 +710,30 @@ class Report(Dialog):
         self.dismiss(None)
 
 
+class Ask(Dialog):
+    """填写一项；apply 不接受时留在框里，下面写明原因。"""
+
+    def __init__(self, title, note, apply):
+        super().__init__()
+        self.heading, self.note, self.apply = title, note, apply
+
+    def compose(self):
+        with Vertical(classes="dialog small"):
+            yield Label(heading(self.heading))
+            yield Field(id="answer")
+            yield Static(Content.styled(self.note, "$muted"), id="note")
+            yield Static(keys((T("回车"), T("确定")), ("esc", T("取消"))), classes="keys")
+
+    def on_input_submitted(self, event):
+        event.stop()
+        try:
+            if text := event.value.strip():
+                self.apply(text)
+            self.dismiss(None)
+        except BootlegError as e:
+            self.query_one("#note").update(Content.styled(str(e), "$coral"))
+
+
 class Place(Dialog):
     """新工程放在哪里：给出文件夹，空文字表示素材旁边，None 表示取消。"""
 
@@ -717,7 +768,7 @@ class Place(Dialog):
 
 
 class LogView(Dialog):
-    BINDINGS = [Binding("l,question_mark", "dismiss(None)")]
+    BINDINGS = [bind("l,question_mark", "dismiss(None)")]
 
     def __init__(self, messages, title=None, end=True):
         super().__init__()
@@ -736,7 +787,7 @@ class LogView(Dialog):
 
 
 class MediaTree(DirectoryTree):
-    BINDINGS = [Binding("space", "mark")]
+    BINDINGS = [Binding("space", "mark"), Binding("left", "fold"), Binding("right", "unfold")]
     ICON_NODE, ICON_NODE_EXPANDED, ICON_FILE = "▸ ", "▾ ", "• "
 
     def __init__(self, path, extensions):
@@ -756,6 +807,20 @@ class MediaTree(DirectoryTree):
         self.screen.show_title()
         self.action_cursor_down()
 
+    def action_fold(self):
+        """←：收起文件夹；已经收起时到上一级。"""
+        node = self.cursor_node
+        if node and node.is_expanded and not node.is_root:
+            node.collapse()
+        elif node and node.parent and not node.parent.is_root:
+            self.move_cursor(node.parent)
+        else:
+            self.screen.action_up()
+
+    def action_unfold(self):
+        if self.cursor_node:
+            self.cursor_node.expand()
+
     def render_label(self, node, base_style, style):
         label = super().render_label(node, base_style, style)
         color = self.app.theme_variables
@@ -771,7 +836,7 @@ class MediaTree(DirectoryTree):
 
 
 class Picker(Dialog):
-    BINDINGS = [Binding("backspace", "up"), Binding("slash", "path")]
+    BINDINGS = [Binding("backspace", "up"), bind("slash", "path"), Binding("escape", "back"), Binding("down", "tree")]
 
     def __init__(self, folder, extensions):
         super().__init__()
@@ -796,6 +861,16 @@ class Picker(Dialog):
 
     def action_path(self):
         self.query_one("#path").focus()
+
+    def action_tree(self):
+        self.query_one(MediaTree).focus()
+
+    def action_back(self):
+        """从路径框回到列表；已经在列表里则关闭。"""
+        if self.query_one("#path").has_focus:
+            self.action_tree()
+        else:
+            self.dismiss(None)
 
     def action_up(self):
         tree = self.query_one(MediaTree)

@@ -4,6 +4,7 @@ import shutil
 import subprocess
 
 import pytest
+from textual.events import Key
 
 from bootleg import ffmpeg, tui
 from test_multicam import cameras, show, source  # noqa: F401
@@ -213,3 +214,108 @@ async def test_every_control_is_reachable(show, size):
                 await press(pilot, "down")
             assert seen == wanted, page
             assert_palette(app)
+
+
+async def test_tab_goes_round_and_keeps_the_place(show):
+    app = tui.BootlegApp()
+    async with app.run_test(size=SIZE) as pilot:
+        await aligned(app, pilot, show, "A.mp4", "B.mp4", "mic.wav")
+        await press(pilot, "shift+tab")
+        assert app.page == tui.EXPORT
+        await reach(app, pilot, "range")
+        await press(pilot, "tab")
+        assert app.page == tui.FILES
+        await press(pilot, "shift+tab")
+        assert app.focused.id == "options" and app.focused.current.id == "range"
+        app.query_one("#method").focus()
+        await press(pilot, "up")  # 最上面再往上是最下面的按钮
+        assert app.focused.id == "export"
+        await press(pilot, "down")
+        assert app.focused.id == "method"
+
+
+async def test_typing_numbers(show):
+    app = tui.BootlegApp()
+    async with app.run_test(size=SIZE) as pilot:
+        await aligned(app, pilot, show, "A.mp4", "B.mp4", "mic.wav")
+        app.go(tui.EXPORT)
+        await method(app, pilot, "重编码")
+        await reach(app, pilot, "vrate")
+        assert "0–9 输入" in screen_text(app)
+        for key in "12.5":  # 连续输入，不等输入框绘制出来
+            app.post_message(Key("full_stop" if key == "." else key, key))
+        app.post_message(Key("enter", "\r"))
+        await pilot.pause()
+        assert row(app, "vrate").value == "12.5 Mbps" and app.focused.id == "options"
+        await press(pilot, "enter", *"8", "enter")  # 按回车打开时原来的内容是选中的，键入就替换
+        assert row(app, "vrate").value == "8 Mbps"
+        await press(pilot, "9", "tab", "shift+tab")
+        assert not app.editing and app.focused.id == "options" and app.focused.current.id == "vrate"
+        await press(pilot, "3", "escape")
+        assert row(app, "vrate").value == "9 Mbps"
+        await reach(app, pilot, "vcodec")
+        await press(pilot, "5")  # 不是数值的行不受影响
+        assert app.focused.id == "options" and not app.editing
+
+
+async def test_moving_along_the_timeline(show):
+    app = tui.BootlegApp()
+    async with app.run_test(size=SIZE) as pilot:
+        await aligned(app, pilot, show, "A.mp4", "C.mp4", "mic.wav")
+        app.go(tui.TIMELINE)
+        p = app.project
+        edges = sorted({0.0, p.end, *(s.start for s in p.scenes()), *(a for a, *_ in p.visuals())})
+        assert len(edges) > 3
+        await press(pilot, "home")
+        seen = [app.cursor_time]
+        for _ in edges[1:]:
+            await press(pilot, "down")
+            seen.append(app.cursor_time)
+        assert seen == pytest.approx(edges)
+        for t in edges[-2::-1]:
+            await press(pilot, "up")
+            assert app.cursor_time == pytest.approx(t)
+        await press(pilot, "full_stop", "full_stop", "，")  # 中文逗号也算
+        assert app.cursor_time == pytest.approx(1)
+        await press(pilot, "g", *"0:x", "enter")
+        assert isinstance(app.screen, tui.Ask) and "无效时间" in screen_text(app)
+        await press(pilot, *["backspace"] * 3, *"0：07.5", "enter")
+        assert len(app.screen_stack) == 1 and app.cursor_time == 7.5
+        await press(pilot, "G", "escape")
+        assert len(app.screen_stack) == 1 and app.focused.id == "timeline"
+
+
+async def test_wide_punctuation_and_capitals(show):
+    app = tui.BootlegApp()
+    async with app.run_test(size=SIZE) as pilot:
+        await press(pilot, "shift+tab", "tab")
+        assert app.page == tui.FILES and app.focused.id == "files"
+        for key in "？L":
+            await press(pilot, key)
+            assert isinstance(app.screen, tui.LogView)
+            await press(pilot, key)
+            assert len(app.screen_stack) == 1
+        await aligned(app, pilot, show, "A.mp4", "mic.wav")
+        app.go(tui.TIMELINE)
+        wide = app.view
+        await press(pilot, "＋")
+        assert app.view != wide
+        await press(pilot, "－")
+        assert app.view == wide
+
+
+async def test_picker_keys(show, monkeypatch):
+    monkeypatch.chdir(show)
+    app = tui.BootlegApp()
+    async with app.run_test(size=SIZE) as pilot:
+        await press(pilot, "a")
+        await pilot.pause(0.4)
+        tree = app.screen.query_one("MediaTree")
+        await press(pilot, "slash", "escape")  # 先从路径框回到列表
+        assert isinstance(app.screen, tui.Picker) and app.focused is tree
+        await press(pilot, "、", "down")
+        assert app.focused is tree
+        await press(pilot, "left")  # 到上级目录，焦点还在列表里
+        assert tree.path == show.parent and app.focused is tree
+        await press(pilot, "escape")
+        assert len(app.screen_stack) == 1
