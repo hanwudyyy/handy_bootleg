@@ -19,7 +19,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.widgets import Button, ContentSwitcher, Static
 
-from . import compress, desktop, ffmpeg, findings, lang, levels, pipeline, project, render, settings, temp
+from . import compress, desktop, ffmpeg, findings, lang, levels, pipeline, player, project, render, settings, temp
 from .compress import DEPTHS, HEIGHTS, KBPS, SAMPLE_RATES, Sound, Video
 from .ffmpeg import BootlegError
 from .lang import T
@@ -54,7 +54,7 @@ KEYS = """\
   0–9               直接输入当前项的数值
   esc               取消编辑；处理中则取消任务
   空格              文件页：试听对齐，L 原声，R 录音
-                    其他页：从光标处预览 30 秒
+                    其他页：从光标处播放、暂停
                     播放窗口：a 切换音轨，q 关闭
   ctrl+z            撤销，可连续撤销
   t                 外观：跟随系统、深色、浅色
@@ -310,6 +310,9 @@ class BootlegApp(App):
         self.cancel = threading.Event()
         self.busy = self.quitting = self.reporting = False
         self.player = self.preview_folder = None
+        self.live = None  # 常驻的播放窗口；没有安装 mpv 时不用
+        self.heard = None  # 在播放窗口里按 a 选的 (当时要导出的声音, 改听的)
+        self.stale = self.updating = False  # 工程改过，播放窗口还没有跟上；正在更新
         self.outputs = []
 
     def compose(self):
@@ -352,9 +355,12 @@ class BootlegApp(App):
         rows.at = next((i for i, row in enumerate(rows.items) if row.id.endswith(".toml")), rows.at)
         self.home()
         self.watch(self.screen, "focused", lambda: self.show_keys())
+        self.ticker = self.set_interval(0.1, self.follow, pause=True)
 
     def on_unmount(self):
         self.stop_player()
+        if self.live:
+            self.live.close()
         if self.preview_folder:
             self.preview_folder.cleanup()
 
@@ -911,6 +917,7 @@ class BootlegApp(App):
             self.project.save()
         except OSError as e:
             self.write(T("工程保存失败：{}", e), "coral")
+        self.stale = True
 
     def action_undo(self):
         """回到上一次保存的样子；正在编辑时只取消编辑。"""
@@ -956,6 +963,12 @@ class BootlegApp(App):
                     if a < self.cursor_time + reach and b > self.cursor_time - reach]
             if near:
                 self.cursor_time = min(near, key=lambda a: abs(a - self.cursor_time))
+        if self.live:
+            self.live.seek(max(0.0, min(self.cursor_time, end - 0.1)))
+        self.show_cursor()
+
+    def show_cursor(self):
+        end = self.project.end
         a, b = self.view
         if not a <= self.cursor_time <= b:
             a = min(max(0.0, self.cursor_time - (b - a) / 2), end - (b - a))
@@ -1516,25 +1529,113 @@ class BootlegApp(App):
             self.action_preview()
 
     def action_preview(self):
-        if len(self.screen_stack) > 1 or self.refuse_while_busy():
+        """播放、暂停；没有 mpv 时渲染 30 秒再放。"""
+        if len(self.screen_stack) > 1:
+            return
+        if self.live and self.live.alive and not self.live.paused:
+            self.live.play(False)
+            return
+        if self.refuse_while_busy():
             return
         self.end_edit()
         if not self.ready:
             self.write(T("未对齐"))
             return
         p = copy.deepcopy(self.project)
+        window = player.available()
         try:
-            if not p.tracks:
+            if not p.tracks and not window:
                 raise BootlegError(T("没有音频，无法预览"))
-            options = {k: v for k, v in p.export_options().items() if k in ("audio", "mix", "fill")}
+            options = self.listening()
         except BootlegError as e:
             self.write(str(e), "coral")
             return
-        at = self.clip.position if self.page == FILES and self.clip else self.cursor_time
+        at, clip = self.cursor_time, self.clip if self.page == FILES else None
+        if clip and not (window and clip.position <= at < clip.to_timeline(clip.media.duration)):
+            at = clip.position
         at = max(0.0, min(at, p.end - 1))
         folder = self.player_folder()
+        if window:
+            if at != self.cursor_time:
+                self.move_cursor(at)
+            if self.live and self.live.alive:
+                self.live.play()
+            else:
+                self.start_job(T("预览"), lambda log, on_progress: self.open_window(
+                    p, folder, at, options, on_progress), self.watch_window)
+            return
         self.start_job(T("预览"), lambda log, on_progress: render.render_preview(
             p, folder, at, log=log, run=self.runner(on_progress), **options), self.play)
+
+    def listening(self):
+        """现在要听的声音：与导出相同，在播放窗口里按过 a 就用选的那个。"""
+        p = self.project
+        options = {k: v for k, v in p.export_options().items() if k in ("audio", "mix", "fill")}
+        if player.available():
+            options["mix"] = {t: g for t, g in p.export.mix.items() if t in p.tracks}
+            if len(options["mix"]) < 2:
+                options["mix"] = None
+            if self.heard and self.heard[0] == p.sound and self.heard[1] in [*p.tracks, *["mix"] * bool(options["mix"])]:
+                options["audio"] = self.heard[1]
+        return options
+
+    def open_window(self, p, folder, at, options, on_progress):
+        live = player.Player()
+        try:
+            live.show(p, folder, at=at, **options)
+            live.wait(lambda: on_progress(0.0))
+        except BaseException:
+            live.close()
+            raise
+        return live
+
+    def watch_window(self, live):
+        if self.live:  # 上一个窗口刚被关掉
+            self.live.close()
+        self.live, self.presses, self.stale = live, 0, True
+        live.play()
+        self.ticker.resume()
+        self.write(T("预览    空格暂停，a 切换音轨，左右方向键快进快退，q 关闭"))
+
+    def follow(self):
+        """播放窗口开着时，每 0.1 秒让光标跟上画面、让播放窗口跟上改动。"""
+        live = self.live
+        if not live.alive:
+            live.close()
+            self.live = None
+            self.ticker.pause()
+            return
+        if not self.ready:  # 加了文件还没对齐
+            if not live.paused:
+                live.play(False)
+            return
+        if (self.stale or live.pressed != self.presses) and not self.busy and not self.updating:
+            self.stale = False
+            try:
+                options = self.listening()
+                if live.pressed != self.presses:
+                    self.presses = live.pressed
+                    options["audio"] = player.following(self.project, options["audio"], options["mix"])
+                    self.heard = self.project.sound, options["audio"]
+                    live.say(player.name(options["audio"]))
+                self.updating = True
+                self.update_window(live, copy.deepcopy(self.project), self.preview_folder.name, options)
+            except BootlegError:  # 混音还没设置完，先不变
+                pass
+        # 正在选择或输入时光标不动，切换点才会落在打开选单时的位置
+        time = live.moved
+        if time is not None and time != self.cursor_time and len(self.screen_stack) == 1 and not self.editing:
+            self.cursor_time = min(time, self.project.end)
+            self.show_cursor()
+
+    @work(thread=True)
+    def update_window(self, live, p, folder, options):
+        try:
+            live.show(p, folder, **options)
+        except BootlegError as e:
+            self.call_from_thread(self.write, str(e), "coral")
+        finally:
+            self.updating = False
 
     def action_check(self):
         """文件页听选中的文件，其他页听要导出的机位；电平页听选中的机位。"""
@@ -1544,6 +1645,8 @@ class BootlegApp(App):
         if not self.ready:
             self.write(T("未对齐"))
             return
+        if self.live:
+            self.live.play(False)
         p, folder = self.project, self.player_folder()
         only, track = self.clip if self.page == FILES else None, self.track if self.page == LEVELS else None
         self.start_job(T("试听对齐"), lambda log, on_progress: render.render_check(p, folder, track, only, log=log), self.play)

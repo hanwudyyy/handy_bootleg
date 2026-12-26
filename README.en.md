@@ -75,7 +75,7 @@ There are four pages; switch with Tab / Shift+Tab. Everything can be done from t
 | ← → | Change the current item; move the cursor on the timeline and waveform, 10 cells at a time with Shift |
 | Enter | Edit or confirm. Numeric values are selected when editing starts |
 | 0–9 | Replace gain, channel balance, video bitrate, mix gain or export range. Press Enter to confirm |
-| Space | On the Files page, check the alignment: 5 seconds each at the start, middle and end, original on the left, recording on the right; no echo means they are aligned. On other pages, preview 30 seconds from the cursor. In the player, A switches tracks and Q closes |
+| Space | On the Files page, check the alignment: 5 seconds each at the start, middle and end, original on the left, recording on the right; no echo means they are aligned. On other pages, play and pause at the cursor; see [Preview](#preview). In the player, A switches tracks and Q closes |
 | Esc | Cancel editing; while a task runs, cancel it and delete the unfinished file |
 | Ctrl+Z | Undo, repeatable; consecutive ←→ on one item count as one step. Changes made before the interface was closed cannot be undone |
 | A | Files: add files; Levels: set the current item to auto |
@@ -98,6 +98,17 @@ F1 keys, F2 / F3 change page, F4 preview, F5 align, F6 export (first press opens
 - **Export settings** are saved with the project, except the path. The commands `export` and `preview` use them as well.
 - **With a single video and no recording**, setting a range and exporting is a plain trim; video and audio are both copied.
 - Existing files are overwritten only after confirmation.
+
+### Preview
+
+With [mpv](https://mpv.io) installed (tested with 0.42; `mpv` must run from the terminal), Space opens a player window that reads the source files directly, without rendering a clip first:
+
+- Space plays and pauses, and playback can run to the end. The keyboard focus stays in the terminal.
+- The cursor follows the picture and stays on the frame where you pause, ready for switching cameras. Moving the cursor moves the picture.
+- Changes to levels, the exported sound, switches or gap images show up in the player at once.
+- Pictures are not scaled to the output size; clips with other sizes appear as they are and are converted only on export.
+
+Without mpv, each preview renders the 30 seconds after the cursor and plays them with FFmpeg's ffplay.
 
 ### Where files go
 
@@ -183,8 +194,9 @@ bootleg gap show.toml --image poster.jpg       # all gaps
 bootleg gap show.toml 2 --image encore.jpg     # only gap 2
 bootleg gap show.toml --black
 
-# Preview 30 seconds in a window; A switches tracks, Q closes
+# Preview in a window up to the end; A switches tracks, Q closes (30 seconds only without mpv)
 bootleg preview show.toml --at 12:30
+bootleg preview show.toml --at 12:30 --duration 20
 bootleg preview show.toml --check              # check the alignment: original left, recording right, 5 seconds at three points
 
 # Export: options not given use the settings saved in the project (edited on the Export page); the file name is the same as in the interface
@@ -204,7 +216,7 @@ bootleg export show.toml -o final.mkv --mix mic1=0 mic2=-3
 - **Clips in different formats** (size, codec, orientation, for example phone and camera together) can be combined. By default the result uses the format with the longest total duration in video 1.
   Another source format can be selected under Format on the Export page, or with `export --size 1280x720`.
   Clips in the same format are still copied; only those that differ are converted, scaled proportionally with black bars. The Export page lists each file, its target format and its length; so do `show` and the export summary.
-  Conversion uses the Mac's hardware encoder when available. Previews of such clips use 720p and take a few seconds; exports keep the full size.
+  Conversion uses the Mac's hardware encoder when available. Without mpv, previews of such clips use 720p and take a few seconds; exports keep the full size.
   If only the time base or the H.265 parameters differ, no conversion is needed. Clips cannot be combined if none of them is H.264, H.265, ProRes or MJPEG.
 - **Gaps**: black or images can be inserted into H.264, H.265, ProRes and MJPEG. With other codecs, gaps hold the previous frame.
 - **`--gain auto`** brings the highest peak of the track to -1 dB without compressing the dynamics.
@@ -325,7 +337,8 @@ Except for a copied original, the result is always stereo: mono recordings are p
 - `bootleg/lang.py`, `bootleg/english.py`: language selection and the English translations; the source text is Chinese and serves as the lookup key
 - `bootleg/pipeline.py`: steps shared by the command line and the interface: export, summary, cut; sync is a project that is discarded after use
 - `bootleg/project.py`: projects with several files, reading and writing `show.toml`, joint alignment of all files
-- `bootleg/render.py`: export and preview of projects
+- `bootleg/render.py`: export of projects, and preview without mpv
+- `bootleg/player.py`: the mpv player window: turns the timeline into a playlist and keeps position and levels in step
 - `bootleg/compress.py`: re-encoding settings, bitrate calculation and encoders
 - `bootleg/findings.py`: alignment result, and the checklist of `show`
 - `bootleg/levels.py`, `bootleg/wave.py`: level measurement and terminal waveforms

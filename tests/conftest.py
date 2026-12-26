@@ -1,6 +1,6 @@
 import pytest
 
-from bootleg import desktop, lang, settings
+from bootleg import desktop, lang, player, settings
 
 
 @pytest.fixture(autouse=True)
@@ -25,3 +25,9 @@ def desktop_calls(monkeypatch):
     monkeypatch.setattr(desktop, "MAC", True)
     monkeypatch.setattr(desktop, "dark", lambda: True)
     return calls
+
+
+@pytest.fixture(autouse=True)
+def no_window(monkeypatch):
+    """测试不弹播放窗口，和没有安装 mpv 时一样；test_player 另外打开。"""
+    monkeypatch.setattr(player, "available", lambda: False)

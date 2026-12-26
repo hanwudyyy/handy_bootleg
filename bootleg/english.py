@@ -90,9 +90,9 @@ ENGLISH = {
         "Fill breaks in the recording with the original sound, or leave them silent",
     "成片尺寸：视频规格不同时从素材里选一种，如 1920x1080；没有视频时可选 1920x1080、3840x2160 或 photo（照片原尺寸）；auto 为默认":
         "Output size: one of the source sizes when the videos differ, e.g. 1920x1080; without video, 1920x1080, 3840x2160 or photo (original image size); auto is the default",
-    "工程：弹窗预览一小段合成效果": "Project: preview a short section in a window",
+    "工程：弹窗预览合成效果": "Project: preview the result in a window",
     "从哪里开始": "Where to start",
-    "默认 30 秒": "Default: 30 seconds",
+    "播放多长，默认到结尾；没有安装 mpv 时默认 30 秒": "How long to play; default: to the end, or 30 seconds without mpv",
     "检查对齐：开头、中间、结尾各听几秒，左耳原声、右耳录音（用 --audio 选机位）":
         "Check the alignment: a few seconds at the start, middle and end, original in the left ear, recording in the right (choose the mic with --audio)",
     "工程：导出成片": "Project: export the result",
@@ -370,6 +370,10 @@ ENGLISH = {
     "预览    按 a 切换音轨（{}），左右方向键快进快退，q 关闭":
         "Preview Press a to switch tracks ({}), left and right to seek, q to close",
     "handy_bootleg 预览": "handy_bootleg preview",
+    "预览    空格暂停，a 切换音轨，左右方向键快进快退，q 关闭":
+        "Preview Space pauses, a switches tracks, left/right arrows seek, q closes",
+    "播放窗口没有打开，请检查 mpv 和素材文件": "The player window did not open; check mpv and the source files",
+    "无法生成空档画面": "Cannot prepare the picture for a gap",
     "试听    L 原声，R {}：{}": "Listen  L original, R {}: {}",
     "handy_bootleg 对齐试听：L 原声，R 录音": "handy_bootleg alignment check: L original, R recording",
     "重编码  画面 {} {}x{}，约 {:g} Mbps": "Encode  Video {} {}x{}, about {:g} Mbps",
@@ -466,7 +470,7 @@ ENGLISH = {
     "  0–9               直接输入当前项的数值\n"
     "  esc               取消编辑；处理中则取消任务\n"
     "  空格              文件页：试听对齐，L 原声，R 录音\n"
-    "                    其他页：从光标处预览 30 秒\n"
+    "                    其他页：从光标处播放、暂停\n"
     "                    播放窗口：a 切换音轨，q 关闭\n"
     "  ctrl+z            撤销，可连续撤销\n"
     "  t                 外观：跟随系统、深色、浅色\n"
@@ -505,7 +509,7 @@ ENGLISH = {
     "  0–9               Type a value for the current item\n"
     "  esc               Cancel editing; cancel the task\n"
     "  space             Files page: L original, R recording\n"
-    "                    Other pages: 30 s from the cursor\n"
+    "                    Other pages: play, pause at the cursor\n"
     "                    Player: a switches tracks, q closes\n"
     "  ctrl+z            Undo, repeatable\n"
     "  t                 Appearance: system, dark, light\n"

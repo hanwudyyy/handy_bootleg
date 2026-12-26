@@ -8,7 +8,7 @@ from pathlib import Path
 
 from rich.cells import set_cell_size
 
-from . import compress, ffmpeg, findings, lang, levels, pipeline, project, render, settings, wave
+from . import compress, ffmpeg, findings, lang, levels, pipeline, player, project, render, settings, wave
 from .lang import T
 
 
@@ -168,9 +168,10 @@ def _add_project_commands(commands):
     audio.add_argument("--size", metavar="SIZE",
                        help=T("成片尺寸：视频规格不同时从素材里选一种，如 1920x1080；没有视频时可选 "
                               "1920x1080、3840x2160 或 photo（照片原尺寸）；auto 为默认"))
-    preview = commands.add_parser("preview", parents=[audio], help=T("工程：弹窗预览一小段合成效果"))
+    preview = commands.add_parser("preview", parents=[audio], help=T("工程：弹窗预览合成效果"))
     preview.add_argument("--at", type=parse_time, default=0.0, metavar="TIME", help=T("从哪里开始"))
-    preview.add_argument("--duration", type=parse_time, default=30.0, metavar="TIME", help=T("默认 30 秒"))
+    preview.add_argument("--duration", type=parse_time, metavar="TIME",
+                         help=T("播放多长，默认到结尾；没有安装 mpv 时默认 30 秒"))
     preview.add_argument("--check", action="store_true",
                          help=T("检查对齐：开头、中间、结尾各听几秒，左耳原声、右耳录音（用 --audio 选机位）"))
 
@@ -415,7 +416,10 @@ def run_project_command(command, args):
                 render.check(p, args["audio"])
                 return
             options = {k: v for k, v in _options(p, args).items() if k in ("audio", "mix", "fill")}
-            render.preview(p, at=args["at"], duration=args["duration"], **options)
+            if player.available():
+                player.play(p, args["at"], args["duration"], **options)
+            else:
+                render.preview(p, at=args["at"], duration=args["duration"] or 30.0, **options)
             return
         if args["output"]:
             p.follow_output(args["output"])
