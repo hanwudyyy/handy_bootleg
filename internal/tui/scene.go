@@ -159,7 +159,7 @@ func (m *model) switchTo(video int) {
 	}
 	m.save()
 	m.say(text)
-	m.moveCursor(time + 1e-6)
+	m.setCursor(time + 1e-6)
 	m.refresh()
 }
 

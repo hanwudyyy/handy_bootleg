@@ -57,6 +57,7 @@ type form struct {
 	*huh.Form
 	done    func()
 	applied *bool // 填写的内容已经生效
+	fresh   bool  // 还没有按过键：原来的数值是选中的，键入就替换
 	hints   []string
 	width   int
 }
@@ -65,9 +66,21 @@ func (m *model) ask(width int, field huh.Field, done func(), hints ...string) *f
 	keys := huh.NewDefaultKeyMap()
 	keys.Select.Filter.SetEnabled(false)
 	keys.MultiSelect.Filter.SetEnabled(false)
+	for _, next := range []*key.Binding{&keys.Input.Next, &keys.Select.Next, &keys.MultiSelect.Next, &keys.Confirm.Next} {
+		next.SetKeys("enter") // tab 只移动，不确定
+	}
+	keys.Confirm.Toggle.SetKeys("left", "right", "tab")
 	inner, _ := m.room(width)
-	f := &form{huh.NewForm(huh.NewGroup(field)).WithKeyMap(keys).WithShowHelp(false).WithWidth(inner).
-		WithTheme(huh.ThemeFunc(func(bool) *huh.Styles { return m.theme.form })), done, new(bool), append(hints, "esc", lang.T("取消")), inner}
+	f := &form{done: done, applied: new(bool), hints: append(hints, "esc", lang.T("取消")), width: inner}
+	f.Form = huh.NewForm(huh.NewGroup(field)).WithKeyMap(keys).WithShowHelp(false).WithWidth(inner).
+		WithTheme(huh.ThemeFunc(func(bool) *huh.Styles {
+			if !f.fresh {
+				return m.theme.form
+			}
+			styles := *m.theme.form
+			styles.Focused.TextInput.Text = m.theme.style("text on sel")
+			return &styles
+		}))
 	m.push(f)
 	m.run(f.Init())
 	m.run(f.update(m, tea.WindowSizeMsg{Width: m.width})) // 折行以后才知道有多高
@@ -83,13 +96,24 @@ func (f *form) update(m *model, msg tea.Msg) tea.Cmd {
 		_, size.Height = m.room(0)
 		msg = size
 	}
-	if paste, ok := msg.(tea.PasteMsg); ok { // 拖入的文件或文件夹替换原来的路径
+	if paste, ok := msg.(tea.PasteMsg); ok && f.fresh {
+		f.fresh = false
+		f.clear()
+	} else if ok { // 拖入的文件或文件夹替换原来的路径
 		if path := expand(strings.Join(splitShell(paste.Content), " ")); path != "" {
 			if _, err := os.Stat(path); err == nil {
-				f.Form.Update(tea.KeyPressMsg{Code: 'e', Mod: tea.ModCtrl})
-				f.Form.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+				f.clear()
 				msg = tea.PasteMsg{Content: path}
 			}
+		}
+	}
+	if k, ok := msg.(tea.KeyPressMsg); ok && f.fresh {
+		if k.String() == "tab" || k.String() == "shift+tab" {
+			return nil
+		}
+		f.fresh = false
+		if k.Text != "" || k.String() == "backspace" {
+			f.clear()
 		}
 	}
 	next, cmd := f.Form.Update(msg)
@@ -103,6 +127,12 @@ func (f *form) update(m *model, msg tea.Msg) tea.Cmd {
 		f.done()
 	}
 	return cmd
+}
+
+// clear 清空输入框。
+func (f *form) clear() {
+	f.Form.Update(tea.KeyPressMsg{Code: 'e', Mod: tea.ModCtrl})
+	f.Form.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
 }
 
 func (f *form) view(m *model) string {
@@ -230,7 +260,7 @@ func (p *page) update(m *model, msg tea.Msg) (cmd tea.Cmd) {
 	case tea.MouseClickMsg:
 		m.remove(p)
 	case tea.KeyPressMsg:
-		if slices.Contains(p.close, msg.String()) {
+		if slices.Contains(p.close, halfWidth(msg.String())) {
 			m.remove(p)
 			return nil
 		}
@@ -340,7 +370,7 @@ func (d *picker) update(m *model, msg tea.Msg) (cmd tea.Cmd) {
 		}
 		return nil
 	case tea.KeyPressMsg:
-		switch msg.String() {
+		switch halfWidth(msg.String()) {
 		case "esc":
 			m.remove(d)
 			return nil

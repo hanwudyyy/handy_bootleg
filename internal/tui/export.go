@@ -86,7 +86,7 @@ func (m *model) showExport() {
 		row{id: "range", label: lang.T("范围"), value: brief(start, 0) + "–" + brief(end, 0), note: pick(e.Start == "" && e.End == "", lang.T("全长"), ""),
 			enter: func() {
 				m.edit(lang.T("范围"), lang.T("开始 - 结束，如 3:10 - 1:45:00；留空为全长"), or(e.Start, "0:00")+" - "+or(e.End, brief(p.End(), 0)), m.setRange)
-			}},
+			}, typed: true},
 		row{id: "output", label: lang.T("路径"), value: short(m.target()), tail: true, enter: func() {
 			m.edit(lang.T("路径"), lang.T("扩展名可用 mkv、mp4、mov、wav、m4a；留空恢复默认"), m.target(), m.setOutput)
 		}}))
@@ -168,7 +168,7 @@ func (m *model) videoRows() ([]row, error) {
 					}
 					return m.compressVideo(func(v *compress.Video) { v.Rate, v.Mbps = "", rate })
 				})
-			}}, lang.F("源 %s", three(bitrate(reference))+" Mbps"))
+			}, typed: true}, lang.F("源 %s", three(bitrate(reference))+" Mbps"))
 		full := compress.Video{Codec: video.Codec}.Media(source).Video()
 		heights := []int{0}
 		for _, h := range compress.Heights {
@@ -239,7 +239,7 @@ func (m *model) soundRows() ([]row, error) {
 						}
 						return err
 					})
-				}}, "")
+				}, typed: true}, "")
 		}
 	}
 

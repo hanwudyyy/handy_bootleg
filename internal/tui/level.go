@@ -57,11 +57,11 @@ func (m *model) showLevel() {
 					}
 					return m.tryAdjust(project.Adjustment{Gain: &gain})
 				})
-			}},
+			}, typed: true},
 		{id: "balance", label: lang.T("声道平衡"), value: "L " + decibels(l.Left) + " / R " + decibels(l.Right), note: auto("balance"),
 			change: m.lean, enter: func() {
 				m.edit(lang.T("声道平衡"), lang.T("L / R，单位 dB"), fmt.Sprintf("%.1f / %.1f", l.Left+0, l.Right+0), m.setBalance)
-			}},
+			}, typed: true},
 		repair,
 		{id: "peak", label: lang.T("输出峰值"), value: fullScale(peak), note: lang.F("源 %s", fullScale(project.DB(max(s.Peaks[0], s.Peaks[1])))),
 			tone: pick(peak > 0.05, "amber", "mint")},

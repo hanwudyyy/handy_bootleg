@@ -26,6 +26,7 @@ type row struct {
 	first, last            bool   // 已经是第一项、最后一项，←、→ 不能再改
 	change                 func(step int)
 	enter                  func()
+	typed                  bool // 内容是数值，按数字键直接输入
 }
 
 func (r *row) usable() bool { return r.id != "" && (r.change != nil || r.enter != nil) }

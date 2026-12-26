@@ -68,9 +68,10 @@ Run without arguments in a terminal:
 bootleg
 ```
 
-There are four pages; switch with Tab / Shift+Tab. Everything can be done from the keyboard. The bottom line shows the keys available now; `?` lists them all.
+There are four pages; switch with Tab / Shift+Tab. Everything can be done from the keyboard. The bottom line shows the available keys. Press `?` for the full list. Shortcuts accept either letter case and the corresponding Chinese punctuation marks.
 
 1. **Files**: drag all videos and recordings into the terminal window, or press A to browse (Space marks files, `/` types a path), then press Enter to align.
+   In the file list, ← moves up one level. In the path field, Esc returns to the list. Press Esc again to close the picker.
    The first time, you are asked for the project folder. The alignment result is shown once. With a file selected, Space plays an alignment check; Enter reassigns it, sets its start position or removes it from the project.
    For files that could not be matched, set the start position or remove them before continuing. When no files have been added, this page lists recent projects and settings.
 2. **Levels**: waveforms of the left and right channels, with clipping in red. Gain, balance and declipping are adjusted below.
@@ -79,10 +80,11 @@ There are four pages; switch with Tab / Shift+Tab. Everything can be done from t
 
 | Key | Action |
 |---|---|
-| Tab, Shift+Tab | Next page, previous page |
-| ↑ ↓ | Select |
+| Tab, Shift+Tab | Cycle forward or backward through pages. Each page remembers its focus. Tab does not submit dialogs |
+| ↑ ↓ | Cycle through items. On the timeline, jump to the previous or next clip boundary, gap boundary or camera switch |
 | ← → | Change the current item; move the cursor on the timeline and waveform, 10 cells at a time with Shift |
-| Enter | Edit, confirm |
+| Enter | Edit or confirm. Numeric values are selected when editing starts |
+| 0–9 | Replace gain, channel balance, video bitrate, mix gain or export range. Press Enter to confirm |
 | Space | On the Files page with a recording selected, check the alignment: 5 seconds each at the start, middle and end, original on the left, recording on the right; no echo means they are aligned. Elsewhere, preview 30 seconds. In the player, A switches tracks and Q closes |
 | Esc | Close the dialog; while a task runs, cancel it and delete the unfinished file |
 | Ctrl+Z | Undo, repeatable; changes made before the interface was closed cannot be undone |
@@ -91,6 +93,8 @@ There are four pages; switch with Tab / Shift+Tab. Everything can be done from t
 | 1–4 | Timeline: switch to that video from the cursor |
 | Delete | Files: remove from the project, keeping the file; Timeline: remove the switch in effect at the cursor |
 | + -, Home, End | Timeline and Levels: zoom, start, end |
+| `,` `.` | Timeline and Levels: move back or forward one second |
+| G | Timeline and Levels: jump to a time such as `42:10` or `1:02:03.5` |
 | T | Appearance: system, dark, light |
 | L | Log |
 | Ctrl+Q | Quit and list the files exported in this session |

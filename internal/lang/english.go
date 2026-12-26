@@ -455,8 +455,9 @@ var english = map[string]string{
 	"试听":       "Listen",
 	"移动":       "Move",
 	"缩放":       "Zoom",
-	"下一空档":     "Next",
-	"下一画面":     "Next",
+	"边界":       "Edge",
+	"输入":       "Type",
+	"跳到":       "Go to",
 	"下一处削波":    "Next clipping",
 	"调整":       "Adjust",
 	"更改":       "Change",
@@ -617,6 +618,8 @@ var english = map[string]string{
 	"仍然导出":        "Export anyway",
 	"文件已存在，是否覆盖？": "The file already exists. Overwrite it?",
 
+	"时间，如 42:10 或 1:02:03.5": "Time, e.g. 42:10 or 1:02:03.5",
+
 	// 界面：按键说明
-	"通用\n  tab  shift+tab\t下一页、上一页\n  ↑ ↓\t选择\n  ← →\t更改当前项；时间线和波形上移动光标\n  shift+← →\t每次移动 10 格\n  回车\t编辑、确定\n  esc\t关闭对话框；处理中则取消任务\n  空格\t文件页：试听对齐，L 原声，R 录音\n  \t其他页：从光标处预览 30 秒\n  \t播放窗口：a 切换音轨，q 关闭\n  ctrl+z\t撤销，可连续撤销\n  t\t外观：跟随系统、深色、浅色\n  l\t日志\n  ctrl+q\t退出\n\n文件\n  a\t添加文件；也可以拖入\n  delete\t移出工程，不删除文件\n\n电平\n  a\t当前项设为自动\n  n\t下一处削波\n\n时间线\n  n\t下一空档\n  1–4\t从光标处切换到该路视频\n  delete\t删除光标处生效的切换点\n\n电平、时间线\n  + -\t缩放\n  home  end\t开头、结尾\n\n功能键\n  F1\t按键\n  F2  F3\t上一页、下一页\n  F4\t预览\n  F5\t对齐\n  F6\t导出\n  F7\t试听对齐\n": "General\n  tab  shift+tab\tNext page, previous page\n  ↑ ↓\tSelect\n  ← →\tChange the item; move the cursor\n  shift+← →\tMove by 10 cells\n  enter\tEdit, confirm\n  esc\tClose the dialog; cancel the task\n  space\tFiles page: L original, R recording\n  \tOther pages: 30 seconds from the cursor\n  \tPlayer: a switches tracks, q closes\n  ctrl+z\tUndo, repeatable\n  t\tAppearance: system, dark, light\n  l\tLog\n  ctrl+q\tQuit\n\nFiles\n  a\tAdd files; dragging them in also works\n  delete\tRemove from project, keep the file\n\nLevels\n  a\tSet the current item to auto\n  n\tNext clipping\n\nTimeline\n  n\tNext gap\n  1–4\tSwitch to that video from the cursor\n  delete\tRemove the switch at the cursor\n\nLevels, Timeline\n  + -\tZoom\n  home  end\tStart, end\n\nFunction keys\n  F1\tKeys\n  F2  F3\tPrevious page, next page\n  F4\tPreview\n  F5\tAlign\n  F6\tExport\n  F7\tCheck alignment\n",
+	"通用\n  tab  shift+tab\t下一页、上一页，首尾相接\n  ↑ ↓\t选择，首尾相接\n  ← →\t更改当前项；时间线和波形上移动光标\n  shift+← →\t每次移动 10 格\n  回车\t编辑、确定\n  0–9\t直接输入当前项的数值\n  esc\t关闭对话框；处理中则取消任务\n  空格\t文件页：试听对齐，L 原声，R 录音\n  \t其他页：从光标处预览 30 秒\n  \t播放窗口：a 切换音轨，q 关闭\n  ctrl+z\t撤销，可连续撤销\n  t\t外观：跟随系统、深色、浅色\n  l\t日志\n  ctrl+q\t退出\n\n文件\n  a\t添加文件；也可以拖入\n  delete\t移出工程，不删除文件\n\n电平\n  a\t当前项设为自动\n  n\t下一处削波\n\n时间线\n  ↑ ↓\t上一处、下一处边界：片段、空档、切换点\n  n\t下一空档\n  1–4\t从光标处切换到该路视频\n  delete\t删除光标处生效的切换点\n\n电平、时间线\n  + -\t缩放\n  ,  .\t移动 1 秒\n  g\t跳到指定时间\n  home  end\t开头、结尾\n\n功能键\n  F1\t按键\n  F2  F3\t上一页、下一页\n  F4\t预览\n  F5\t对齐\n  F6\t导出\n  F7\t试听对齐\n": "General\n  tab  shift+tab\tNext page, previous page; wraps around\n  ↑ ↓\tSelect; wraps around\n  ← →\tChange the item; move the cursor\n  shift+← →\tMove by 10 cells\n  enter\tEdit, confirm\n  0–9\tType a value for the current item\n  esc\tClose the dialog; cancel the task\n  space\tFiles page: L original, R recording\n  \tOther pages: 30 seconds from the cursor\n  \tPlayer: a switches tracks, q closes\n  ctrl+z\tUndo, repeatable\n  t\tAppearance: system, dark, light\n  l\tLog\n  ctrl+q\tQuit\n\nFiles\n  a\tAdd files; dragging them in also works\n  delete\tRemove from project, keep the file\n\nLevels\n  a\tSet the current item to auto\n  n\tNext clipping\n\nTimeline\n  ↑ ↓\tPrevious, next edge: clip, gap, switch\n  n\tNext gap\n  1–4\tSwitch to that video from the cursor\n  delete\tRemove the switch at the cursor\n\nLevels, Timeline\n  + -\tZoom\n  ,  .\tMove by 1 second\n  g\tGo to a time\n  home  end\tStart, end\n\nFunction keys\n  F1\tKeys\n  F2  F3\tPrevious page, next page\n  F4\tPreview\n  F5\tAlign\n  F6\tExport\n  F7\tCheck alignment\n",
 }

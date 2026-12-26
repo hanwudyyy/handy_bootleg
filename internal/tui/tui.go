@@ -2,6 +2,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -36,11 +37,12 @@ var (
 )
 
 const keys = `通用
-  tab  shift+tab	下一页、上一页
-  ↑ ↓	选择
+  tab  shift+tab	下一页、上一页，首尾相接
+  ↑ ↓	选择，首尾相接
   ← →	更改当前项；时间线和波形上移动光标
   shift+← →	每次移动 10 格
   回车	编辑、确定
+  0–9	直接输入当前项的数值
   esc	关闭对话框；处理中则取消任务
   空格	文件页：试听对齐，L 原声，R 录音
   	其他页：从光标处预览 30 秒
@@ -59,12 +61,15 @@ const keys = `通用
   n	下一处削波
 
 时间线
+  ↑ ↓	上一处、下一处边界：片段、空档、切换点
   n	下一空档
   1–4	从光标处切换到该路视频
   delete	删除光标处生效的切换点
 
 电平、时间线
   + -	缩放
+  ,  .	移动 1 秒
+  g	跳到指定时间
   home  end	开头、结尾
 
 功能键
@@ -83,6 +88,7 @@ type model struct {
 	ready         bool   // 全部文件已定位且测量完，后三页可用
 	problem       string // 没有 ready 的原因
 	page          int
+	places        [4]string     // 用键盘离开每一页时焦点在哪里
 	focus         string        // 按键作用在哪里
 	clip          *project.Clip // 文件页选中的文件
 	track         string        // 电平页选中的音轨
@@ -172,7 +178,15 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else if top >= 0 {
 			m.run(m.dialogs[top].update(m, msg))
 		} else {
-			m.press(k)
+			m.press(halfWidth(k))
+			if r := m.list(); len(m.dialogs) == 0 && r != nil && len(k) == 1 && k >= "0" && k <= "9" {
+				if x := r.current(); x != nil && x.typed { // 在数值上按数字：打开输入框，替换原来的内容
+					m.enter()
+					if n := len(m.dialogs); n > 0 {
+						m.run(m.dialogs[n-1].update(m, msg))
+					}
+				}
+			}
 		}
 	case tea.PasteMsg:
 		if top >= 0 {
@@ -218,6 +232,18 @@ func (m *model) forward(msg tea.Msg) {
 }
 
 // ---- 按键 ----
+
+// halfWidth 把中文标点和大写字母当作同一个键。
+func halfWidth(k string) string {
+	chars := []rune(k)
+	if len(chars) != 1 {
+		return k
+	}
+	if half, ok := map[rune]string{'？': "?", '＋': "+", '＝': "=", '－': "-", '、': "/", '，': ",", '。': "."}[chars[0]]; ok {
+		return half
+	}
+	return strings.ToLower(k)
+}
 
 func (m *model) press(k string) {
 	switch k {
@@ -278,6 +304,12 @@ func (m *model) press(k string) {
 		m.zoom(2)
 	case "n":
 		m.next()
+	case ",":
+		m.nudge(-1)
+	case ".":
+		m.nudge(1)
+	case "g":
+		m.jump()
 	case "shift+left":
 		m.slide(-10)
 	case "shift+right":
@@ -313,19 +345,21 @@ func (m *model) list() *rows {
 	return map[string]*rows{"files": &m.files, "level": &m.level, "options": &m.options}[m.focus]
 }
 
-// move 上下移动；列表到头后，移到上面或下面的控件。
+// move 上下移动；列表到头后，移到上面或下面的控件，首尾相接。时间线上是到上一处或下一处边界。
 func (m *model) move(step int) {
+	if m.focus == "timeline" {
+		m.toEdge(step)
+		return
+	}
 	if r := m.list(); r != nil && r.step(step) {
 		m.selected()
 		return
 	}
 	chain := m.chain()
-	if at := slices.Index(chain, m.focus) + step; at >= 0 && at < len(chain) {
-		m.focus = chain[at]
-		if r := m.list(); r != nil {
-			r.edge(step < 0)
-			m.selected()
-		}
+	m.focus = chain[(slices.Index(chain, m.focus)+step+len(chain))%len(chain)]
+	if r := m.list(); r != nil {
+		r.edge(step < 0)
+		m.selected()
 	}
 }
 
@@ -365,6 +399,9 @@ func (m *model) enter() {
 	case "files", "level", "options":
 		if x := m.list().current(); x != nil && x.enter != nil {
 			x.enter()
+			if n := len(m.dialogs); n > 0 && x.typed {
+				m.dialogs[n-1].(*form).fresh = true
+			}
 		}
 	}
 }
@@ -395,10 +432,13 @@ func (m *model) switched(value string) {
 
 // ---- 换页 ----
 
+// turn 到下一页或上一页，首尾相接；焦点回到上次离开时的地方。
 func (m *model) turn(step int) {
-	if to := m.page + step; to >= 0 && to < len(pages) {
-		m.message = ""
-		m.goTo(to)
+	m.message = ""
+	m.places[m.page] = m.focus
+	m.goTo((m.page + step + len(pages)) % len(pages))
+	if place := m.places[m.page]; slices.Contains(m.chain(), place) {
+		m.focus = place
 	}
 }
 
@@ -593,8 +633,11 @@ func (m *model) status(width int) string {
 // available 是现在能用的几个键。
 func (m *model) available() []string {
 	more := []string{"?", lang.T("按键")}
-	listen, turn := []string{lang.T("空格"), lang.T("预览")}, []string{"tab", lang.T("换页")}
+	listen := []string{lang.T("空格"), pick(m.page == filesPage || m.page == levelPage, lang.T("试听"), lang.T("预览"))}
+	turn := []string{"tab", lang.T("换页")}
 	var pairs []string
+	r := m.list()
+	typed := r != nil && r.current() != nil && r.current().typed
 	switch {
 	case m.job != nil:
 		return append([]string{"esc", lang.T("取消任务")}, more...)
@@ -605,19 +648,22 @@ func (m *model) available() []string {
 		if !m.ready {
 			return append(pairs, more...)
 		}
-		listen[1] = lang.T("试听")
 	case m.page == timePage:
-		pairs = []string{"←→", lang.T("移动"), "+-", lang.T("缩放"), "n", pick(m.p.HasVideo(), lang.T("下一空档"), lang.T("下一画面")), lang.T("回车"), lang.T("编辑")}
+		pairs = []string{"←→", lang.T("移动"), "↑↓", lang.T("边界"), "+-", lang.T("缩放"), lang.T("回车"), lang.T("编辑")}
 	case m.focus == "waves":
 		pairs = []string{"←→", lang.T("移动"), "+-", lang.T("缩放"), "n", lang.T("下一处削波")}
 	case m.page == levelPage:
-		pairs = []string{"↑↓", lang.T("选择"), "←→", lang.T("调整"), "a", lang.T("自动")}
+		pairs = []string{"↑↓", lang.T("选择"), "←→", lang.T("调整")}
+		if typed {
+			pairs = append(pairs, "0–9", lang.T("输入"))
+		}
+		pairs = append(pairs, "a", lang.T("自动"))
 	case m.focus == "export":
-		pairs = []string{"↑", lang.T("选择"), lang.T("回车"), lang.T("导出")}
+		pairs = []string{"↑↓", lang.T("选择"), lang.T("回车"), lang.T("导出")}
 	case m.focus == "reveal":
-		pairs = []string{"↑", lang.T("选择"), lang.T("回车"), lang.T("在访达中显示")}
+		pairs = []string{"↑↓", lang.T("选择"), lang.T("回车"), lang.T("在访达中显示")}
 	default:
-		pairs = []string{"↑↓", lang.T("选择"), "←→", lang.T("更改"), lang.T("回车"), lang.T("编辑")}
+		pairs = []string{"↑↓", lang.T("选择"), "←→", lang.T("更改"), pick(typed, "0–9", lang.T("回车")), pick(typed, lang.T("输入"), lang.T("编辑"))}
 	}
 	return slices.Concat(pairs, listen, turn, more)
 }
@@ -714,8 +760,7 @@ func (m *model) slide(cells float64) {
 // moveCursor 移动光标。时间线上，半格以内有空档、又没有正好落在空档里时，落到那个空档的开头：
 // 短空档占不满一格，停在它那一格上也要能选中。
 func (m *model) moveCursor(to float64) {
-	end := m.p.End()
-	m.cursor = min(max(0, to), end)
+	m.cursor = min(max(0, to), m.p.End())
 	if reach := m.cellTime(lineMargin) / 2; m.focus == "timeline" && m.gap() == 0 {
 		near := -1.0
 		for _, v := range m.visuals() {
@@ -727,10 +772,55 @@ func (m *model) moveCursor(to float64) {
 			m.cursor = near
 		}
 	}
+	m.setCursor(m.cursor)
+}
+
+// setCursor 把光标放在 to 处；不在画面里时画面跟着移动。
+func (m *model) setCursor(to float64) {
+	end := m.p.End()
+	m.cursor = min(max(0, to), end)
 	if a, width := m.view[0], m.view[1]-m.view[0]; m.cursor < a || m.cursor > m.view[1] {
 		a = min(max(0, m.cursor-width/2), end-width)
 		m.view = [2]float64{a, a + width}
 	}
+}
+
+// toEdge 跳到上一处或下一处边界：片段、空档的开头，切换点，以及开头和结尾。
+func (m *model) toEdge(step int) {
+	edges := []float64{0, m.p.End()}
+	for _, s := range m.scenes() {
+		edges = append(edges, s.Start)
+	}
+	for _, v := range m.visuals() {
+		edges = append(edges, v.Start)
+	}
+	for _, c := range m.p.Cuts {
+		edges = append(edges, c.Start)
+	}
+	edges = slices.DeleteFunc(edges, func(t float64) bool { return (t-m.cursor)*float64(step) <= 0.001 })
+	if len(edges) > 0 {
+		m.setCursor(slices.MinFunc(edges, func(a, b float64) int { return cmp.Compare(abs(a-m.cursor), abs(b-m.cursor)) }))
+	}
+}
+
+func (m *model) nudge(seconds float64) {
+	if m.page == levelPage || m.page == timePage {
+		m.setCursor(m.cursor + seconds)
+	}
+}
+
+// jump 填写时间，光标跳过去。
+func (m *model) jump() {
+	if m.page != levelPage && m.page != timePage {
+		return
+	}
+	m.edit(lang.T("跳到"), lang.T("时间，如 42:10 或 1:02:03.5"), "", func(text string) error {
+		to, err := project.ParseTime(strings.ReplaceAll(text, string('：'), ":"))
+		if err == nil {
+			m.setCursor(to)
+		}
+		return err
+	})
 }
 
 func (m *model) zoom(factor float64) {
