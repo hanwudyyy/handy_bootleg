@@ -7,12 +7,12 @@ The video stream is copied, not re-encoded. There are two exceptions: when the c
 and you can choose to [re-encode](#re-encoding) when exporting.
 Without video, export the audio alone, or combine it with black or images to make a video.
 
-This is the `high-performance` branch, a rewrite in Go. For the Python version, see [bootleg/README.en.md](bootleg/README.en.md); its command is `bootleg-py`.
+This is the `go` branch, which contains only the Go version. The Python version is in the `python` branch; its command is `bootleg-py`, and `git show python:README.en.md` shows its documentation.
 
 ## Relation to the Python version
 
 Features, commands, options and project files (`.toml`) are the same. Both versions can open the same project in turn, and they share the user settings.
-New features are first built and verified in the Python version (`bootleg/`, `tests/`), then ported to Go, so the Python version may temporarily have more features.
+New features are first built and verified in the Python version, then ported to Go, so the Python version may temporarily have more features.
 
 | Same footage | Python | Go |
 |---|---|---|
@@ -46,7 +46,6 @@ export PATH="$HOME/go/bin:$PATH"
 
 - It can also be installed in a folder already in `PATH`, e.g. `GOBIN=$HOME/.local/bin go install ./cmd/bootleg`. Install again after updating the code.
 - The first build downloads the dependencies.
-- Do not run `go build -o bootleg` in the project folder: `bootleg/` there is the Python code, and the program would be placed inside it.
 - While the Python version's virtual environment is active, `bootleg` runs the Python version.
 - Used only on macOS (Apple silicon). Other systems are untested; system notifications and Show in Finder are not available there, and re-encoding uses the slower software encoders.
 

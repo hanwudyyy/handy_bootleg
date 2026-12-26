@@ -6,12 +6,12 @@
 例外只有两种：多段视频规格不同时，转换少数的那几段；或者导出时选择了[重编码](#重编码)。
 没有画面时，也可以只导出声音，或配上黑场、图片做成视频。
 
-这是 `high-performance` 分支，用 Go 重写。Python 版的说明见 [bootleg/README.md](bootleg/README.md)，命令是 `bootleg-py`。
+这是 `go` 分支，只有 Go 版。Python 版在 `python` 分支，命令是 `bootleg-py`，说明用 `git show python:README.md` 查看。
 
 ## 与 Python 版的关系
 
 功能、命令、参数和工程文件（`.toml`）相同，两版可以轮流打开同一个工程，用户设置也共用。
-新功能先在 Python 版（`bootleg/`、`tests/`）里实现和验证，通过后再同步到 Go 版，所以 Python 版可能暂时多出一些功能。
+新功能先在 Python 版里实现和验证，通过后再同步到 Go 版，所以 Python 版可能暂时多出一些功能。
 
 | 同一批素材 | Python | Go |
 |---|---|---|
@@ -45,7 +45,6 @@ export PATH="$HOME/go/bin:$PATH"
 
 - 也可以装到已经在 `PATH` 里的文件夹，例如 `GOBIN=$HOME/.local/bin go install ./cmd/bootleg`。更新代码后要重新安装。
 - 第一次编译要联网下载依赖。
-- 不要在项目目录下写 `go build -o bootleg`：同名的 `bootleg/` 是 Python 版的代码，程序会被放进去。
 - Python 版的虚拟环境激活时，`bootleg` 运行的是 Python 版。
 - 只在 macOS（Apple 芯片）上用过。其他系统没有试过，系统通知和“在访达中显示”不可用，重编码用较慢的软件编码。
 
