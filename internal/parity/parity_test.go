@@ -175,7 +175,7 @@ func compareExport(t *testing.T, c exported, known []*project.Clip) {
 	options, err := render.OptionsOf(p)
 	var log []string
 	if err == nil {
-		if c.Ext == "wav" || c.Ext == "m4a" {
+		if c.Ext == "wav" || c.Ext == "flac" || c.Ext == "m4a" {
 			options.Attach, options.Video = nil, nil
 		}
 		rows, problem := render.Summary(ctx, p, output, options)
@@ -253,7 +253,7 @@ func TestRender(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if c.Ext == "wav" || c.Ext == "m4a" {
+			if c.Ext == "wav" || c.Ext == "flac" || c.Ext == "m4a" {
 				options.Attach, options.Video = nil, nil
 			}
 			os.WriteFile(log, nil, 0o644)

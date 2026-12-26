@@ -35,6 +35,12 @@ func Ext(path string) string { return strings.ToLower(filepath.Ext(path)) }
 // IsVideoContainer 表示能不能以这个扩展名导出视频。
 func IsVideoContainer(ext string) bool { _, ok := videoCodecs[ext]; return ok }
 
+// HoldsVideo 表示这种容器能不能装这种视频编码。
+func HoldsVideo(ext, codec string) bool {
+	allowed, ok := videoCodecs[ext]
+	return ok && (allowed == nil || slices.Contains(allowed, codec))
+}
+
 // HoldsAudio 表示这种容器能不能装这种声音编码。
 func HoldsAudio(ext, codec string) bool {
 	return audioCodecs[ext] == nil || slices.Contains(audioCodecs[ext], codec)
@@ -43,14 +49,13 @@ func HoldsAudio(ext, codec string) bool {
 // CheckContainer 确认输出格式装得下这些编码。
 func CheckContainer(output, video string, audio ...string) error {
 	ext := Ext(output)
-	allowed, ok := videoCodecs[ext]
-	if !ok {
+	if !IsVideoContainer(ext) {
 		if ext == "" {
 			ext = lang.T("无扩展名的文件")
 		}
 		return Errorf("不支持输出 %s，请使用 .mkv、.mp4 或 .mov", ext)
 	}
-	if allowed != nil && !slices.Contains(allowed, video) {
+	if !HoldsVideo(ext, video) {
 		return Errorf("%s 不适合封装 %s 视频，请改用 .mkv 输出", ext, video)
 	}
 	for _, codec := range audio {

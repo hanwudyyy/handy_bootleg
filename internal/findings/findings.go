@@ -200,11 +200,9 @@ func PictureName(path string) string {
 
 func (l *list) sound(ctx context.Context, p *project.Project) error {
 	tracks, export := p.Tracks(), &p.Export
-	used := append([]string{export.Audio}, export.Attach...)
-	if export.Audio == project.Mix {
-		for _, g := range export.Mix {
-			used = append(used, g.Track)
-		}
+	used := []string{p.Sound()}
+	if !p.SoundOnly() {
+		used = append(used, export.Attach...)
 	}
 	mics, clean := slices.ContainsFunc(tracks, project.IsMic), true
 	for _, track := range tracks {
@@ -213,13 +211,13 @@ func (l *list) sound(ctx context.Context, p *project.Project) error {
 		if err != nil {
 			return err
 		}
-		if peak > 0.05 && (mic || !mics || slices.Contains(used, track)) {
-			clean = false
-			if export.Sound != nil && export.Sound.Float() {
+		if peak > 0.05 && (mic || !mics || slices.Contains(used, track)) && render.Copied(p, track, p.DefaultOutput(), export.Sound, track != p.Sound()) == nil {
+			if render.SoundFor(p, track, p.DefaultOutput(), export.Sound, nil, export.Fill).Float() {
 				l.add("·", "%s峰值 %s dB，float 会保留，但直接播放会爆", name, project.Signed(peak))
-				continue
+			} else {
+				clean = false
+				l.add("!", "%s导出会削顶（峰值 %s dB）", name, project.Signed(peak))
 			}
-			l.add("!", "%s导出会削顶（峰值 %s dB）", name, project.Signed(peak))
 		}
 		if !mic && mics {
 			continue

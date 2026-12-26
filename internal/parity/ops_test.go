@@ -165,11 +165,8 @@ func state(ctx context.Context, p *project.Project) map[string]any {
 	}
 	put("visuals", list, err)
 	out["sizes"] = append([]string{p.ChosenSize()}, p.Sizes()...)
-	cut := "False"
-	if p.CutOnly() {
-		cut = "True"
-	}
-	out["sound"] = append(append([]string{p.Sound(), p.Format(), p.Method(), p.Extension()}, p.Methods()...), cut, p.DefaultOutput())
+	yes := map[bool]string{true: "True", false: "False"} // Python 的写法
+	out["sound"] = []string{p.Sound(), p.Format(), p.Extension(), yes[p.SoundOnly()], yes[p.CutOnly()], p.DefaultOutput()}
 	list = []any{}
 	if p.HasVideo() {
 		for _, c := range p.Converted() {

@@ -139,7 +139,7 @@ func (m *model) setDeclip(on bool) {
 	})
 }
 
-// choice 是从几项里选一项的参数行：←→ 换，回车打开菜单；只有两项时回车直接换。
+// choice 是从几项里选一项的参数行：←→ 换，回车打开菜单；导出页以外只有两项时回车直接换。
 func choice[T comparable](m *model, id, name string, values []T, names []string, now T, apply func(T)) row {
 	at := max(0, slices.Index(values, now))
 	x := row{id: id, label: name, value: names[at], first: at == 0, last: at == len(values)-1}
@@ -152,7 +152,7 @@ func choice[T comparable](m *model, id, name string, values []T, names []string,
 		}
 	}
 	x.enter = func() {
-		if len(values) == 2 {
+		if len(values) == 2 && m.page != exportPage {
 			apply(values[1-at])
 			return
 		}

@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"handy_bootleg/internal/align"
-	"handy_bootleg/internal/compress"
 	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/media"
 	"handy_bootleg/internal/project"
@@ -52,11 +51,6 @@ func Sync(ctx context.Context, s SyncRequest, r Request) error {
 	}
 	if s.KeepOriginal {
 		p.Export.Attach = []string{"original"}
-	}
-	if strings.HasPrefix(audio.Sound().CodecName, "pcm_f") { // 超过 0 dB 的部分也完整保留
-		sound := compress.DefaultSound()
-		sound.Codec, sound.Depth = "pcm", 32
-		p.Export.Sound = &sound
 	}
 	if r.Output != "" {
 		p.FollowOutput(r.Output, nil)

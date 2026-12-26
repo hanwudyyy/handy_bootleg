@@ -57,15 +57,13 @@ func OptionsOf(p *project.Project) (Options, error) {
 			return o, media.Errorf("混音至少需要两条音轨，请填写它们的 dB 数")
 		}
 	}
-	if p.Format() != "wav" {
+	if !p.SoundOnly() {
 		for _, t := range tracks {
 			if t != o.Audio && slices.Contains(saved.Attach, t) {
 				o.Attach = append(o.Attach, t)
 			}
 		}
-		if p.HasVideo() {
-			o.Video = saved.Video
-		}
+		o.Video = saved.Video
 	}
 	var err error
 	if saved.Start != "" {
@@ -77,9 +75,9 @@ func OptionsOf(p *project.Project) (Options, error) {
 	return o, err
 }
 
-func isSoundOnly(output string) bool {
-	return media.Ext(output) == ".wav" || media.Ext(output) == ".m4a"
-}
+var audioFormats = map[string][]string{".wav": {"pcm"}, ".flac": {"flac"}, ".m4a": {"aac", "alac"}}
+
+func isSoundOnly(output string) bool { return audioFormats[media.Ext(output)] != nil }
 
 // compression 检查重编码的设置与输出格式是否相配，返回实际用的设置。
 func (o *Options) compression(p *project.Project, output string) (*compress.Video, *compress.Sound, error) {
@@ -98,17 +96,16 @@ func (o *Options) compression(p *project.Project, output string) (*compress.Vide
 		if len(o.Attach) > 0 {
 			return nil, nil, media.Errorf("%s 只能放一条音轨，不能附带其他音轨", ext[1:])
 		}
-		if ext == ".m4a" && sound == nil {
-			aac := compress.DefaultSound()
-			sound = &aac
+		if len(p.Tracks()) == 0 {
+			return nil, nil, media.Errorf("工程里没有音轨")
 		}
-		if sound != nil && (sound.Codec == "aac") != (ext == ".m4a") {
-			return nil, nil, media.Errorf("只要声音时，AAC 请保存为 .m4a，PCM 请保存为 .wav")
+		if sound != nil && !slices.Contains(audioFormats[ext], sound.Codec) {
+			return nil, nil, media.Errorf("仅音频请将 PCM 保存为 .wav，FLAC 保存为 .flac，ALAC 或 AAC 保存为 .m4a")
 		}
 		return nil, sound, nil
 	}
-	if video != nil && !p.HasVideo() {
-		return nil, nil, media.Errorf("没有视频时，画面是生成的，本来就很小，不需要重编码")
+	if video != nil && !p.HasVideo() && video.Codec != "h264" {
+		return nil, nil, media.Errorf("图片画面只能使用 H.264")
 	}
 	return video, sound, nil
 }
@@ -116,6 +113,9 @@ func (o *Options) compression(p *project.Project, output string) (*compress.Vide
 // mix 检查要导出的音轨，返回混音实际用的音轨和 dB 数；不混音时为空。
 func (o *Options) mix(p *project.Project) ([]project.Gain, error) {
 	tracks := p.Tracks()
+	if len(tracks) == 0 && o.Audio == "original" && len(o.Attach) == 0 && len(o.Mix) == 0 {
+		return nil, nil
+	}
 	named := append([]string{o.Audio}, o.Attach...)
 	for _, g := range o.Mix {
 		named = append(named, g.Track)
@@ -202,16 +202,17 @@ func render(ctx context.Context, p *project.Project, r Request) (err error) {
 	if err != nil {
 		return err
 	}
-	source, err := Source(ctx, p)
-	if err != nil {
-		return err
-	}
-	target := source
-	if video != nil {
-		target = video.Media(source)
-	}
-	codec, ext, soundOnly := target.Video().CodecName, media.Ext(r.Output), isSoundOnly(r.Output)
+	var target *media.Media
+	codec, ext, soundOnly := "", media.Ext(r.Output), isSoundOnly(r.Output)
 	if !soundOnly {
+		target, err = Source(ctx, p)
+		if err != nil {
+			return err
+		}
+		if video != nil {
+			target = video.Media(target)
+		}
+		codec = target.Video().CodecName
 		if err := media.CheckContainer(r.Output, codec); err != nil {
 			return err
 		}
@@ -286,8 +287,11 @@ func render(ctx context.Context, p *project.Project, r Request) (err error) {
 	if err := g.tracks(mix); err != nil {
 		return err
 	}
-	cmd := slices.Concat([]string{"ffmpeg", "-hide_banner", "-v", "error"}, g.inputs,
-		[]string{"-filter_complex", strings.Join(g.filters, ";")}, g.maps)
+	cmd := append([]string{"ffmpeg", "-hide_banner", "-v", "error"}, g.inputs...)
+	if len(g.filters) > 0 {
+		cmd = append(cmd, "-filter_complex", strings.Join(g.filters, ";"))
+	}
+	cmd = append(cmd, g.maps...)
 	// H.265 的空档画面与原片解码参数不同：MKV 让每个关键帧自带参数，MP4/MOV 事后补登说明
 	hevcFill := codec == "hevc" && len(fills) > 0
 	if hevcFill && ext == ".mkv" {

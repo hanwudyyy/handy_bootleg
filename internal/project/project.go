@@ -101,7 +101,7 @@ type Export struct {
 	Format     string          // 空表示没有特意选过；wav 表示只要声音
 	Fast       bool            // 画面需要编码时速度优先
 	Video      *compress.Video // nil 表示原样复制
-	Sound      *compress.Sound // nil 表示无损
+	Sound      *compress.Sound // nil 表示按原声和容器决定
 }
 
 func defaultExport() Export {
@@ -327,87 +327,78 @@ func (p *Project) Sound() string {
 	return "original"
 }
 
-// VideoFormat 是没有特意选过时的视频格式。图片视频多半要拿去发布，用 mp4。
+// VideoFormat 默认用 MOV，原样复制时要能装下原片的视频编码。
 func (p *Project) VideoFormat() string {
-	if p.HasVideo() {
+	clips := p.VideoClips()
+	if len(clips) == 0 || p.Export.Video != nil {
+		return "mov"
+	}
+	c := clips[0]
+	if len(clips) > 1 && !slices.ContainsFunc(clips, func(c *Clip) bool { return !c.Placed }) {
+		c = p.Reference()
+	}
+	if !media.HoldsVideo(".mov", c.Media.Video().CodecName) {
 		return "mkv"
 	}
-	return "mp4"
+	return "mov"
+}
+
+// SoundOnly 表示只导出声音。
+func (p *Project) SoundOnly() bool {
+	return p.Export.Format == "wav" || p.Export.Format == "" && !p.HasVideo()
 }
 
 // Format 是导出格式；wav 表示只要声音。
 func (p *Project) Format() string {
-	switch {
-	case p.Export.Format != "":
+	if p.SoundOnly() {
+		return "wav"
+	}
+	if p.Export.Format != "" {
 		return p.Export.Format
-	case p.HasVideo():
-		return "mkv"
 	}
-	return "wav"
-}
-
-// 导出方式。
-const (
-	Copy      = "copy"   // 无重编码
-	Encode    = "encode" // 重编码
-	SoundOnly = "sound"  // 仅音频
-)
-
-// Methods 是可选的导出方式：画面是生成的就谈不上无重编码，没有声音就不能只导出音频。
-func (p *Project) Methods() (methods []string) {
-	if p.HasVideo() {
-		methods = append(methods, Copy)
-	}
-	methods = append(methods, Encode)
-	if len(p.Tracks()) > 0 {
-		methods = append(methods, SoundOnly)
-	}
-	return methods
-}
-
-// Method 是现在的导出方式。
-func (p *Project) Method() string {
-	switch {
-	case p.Format() == "wav":
-		return SoundOnly
-	case !p.HasVideo() || p.Export.Video != nil || p.Export.Sound != nil:
-		return Encode
-	}
-	return Copy
+	return p.VideoFormat()
 }
 
 // FollowOutput 按输出文件的扩展名改格式；aac 是换成 .m4a 时用的设置，nil 为默认。
 func (p *Project) FollowOutput(output string, aac *compress.Sound) {
 	ext := strings.TrimPrefix(media.Ext(output), ".")
-	isAAC := p.Export.Sound != nil && p.Export.Sound.Codec == "aac"
-	switch {
-	case ext == "m4a" && !isAAC:
-		sound := compress.DefaultSound()
-		if aac != nil {
-			sound = *aac
-			sound.Codec = "aac"
-		}
-		p.Export.Sound = &sound
-	case ext == "wav" && isAAC:
+	if ext != "wav" && ext != "m4a" && ext != "flac" {
+		p.Export.Format = ext
+		return
+	}
+	p.Export.Format = "wav"
+	if ext == p.Extension() {
+		return
+	}
+	if ext == "wav" {
 		p.Export.Sound = nil
+		return
 	}
-	if ext == "m4a" {
-		ext = "wav"
+	sound := compress.DefaultSound()
+	if ext == "flac" {
+		sound.Codec = "flac"
+	} else if aac != nil {
+		sound = *aac
+		sound.Codec = "aac"
 	}
-	p.Export.Format = ext
+	p.Export.Sound = &sound
 }
 
-// CutOnly 表示只有一段视频、没有录音也没调过电平：声音画面都能原样复制。
+// CutOnly 表示只有一段视频、没有录音也没调过电平：可以原样复制声音。
 func (p *Project) CutOnly() bool {
-	return len(p.VideoClips()) == 1 && len(p.MicClips()) == 0 && p.Format() != "wav" &&
-		p.Export.Video == nil && p.Export.Sound == nil &&
+	return len(p.VideoClips()) == 1 && len(p.MicClips()) == 0 &&
 		!slices.ContainsFunc(Originals, func(t string) bool { return !p.Levels[t].IsDefault() })
 }
 
 // Extension 是成片的扩展名，不带点。
 func (p *Project) Extension() string {
-	if p.Format() == "wav" && p.Export.Sound != nil && p.Export.Sound.Codec == "aac" {
-		return "m4a"
+	if p.SoundOnly() && p.Export.Sound != nil {
+		switch p.Export.Sound.Codec {
+		case "aac", "alac":
+			return "m4a"
+		case "flac":
+			return "flac"
+		}
 	}
 	return p.Format()
 }
@@ -425,7 +416,7 @@ func (p *Project) DefaultOutput() string {
 		name = own
 	}
 	suffix := "_synced"
-	if p.CutOnly() {
+	if p.CutOnly() && !p.SoundOnly() && p.Export.Video == nil && p.Export.Sound == nil {
 		suffix = "_cut"
 	}
 	return filepath.Join(filepath.Dir(resolve(p.Path)), name+suffix+"."+p.Extension())

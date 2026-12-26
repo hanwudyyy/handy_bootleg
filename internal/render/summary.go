@@ -3,7 +3,6 @@ package render
 import (
 	"context"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,8 +24,11 @@ func Summary(ctx context.Context, p *project.Project, output string, o Options) 
 	if err := p.Check(); err != nil {
 		return nil, err
 	}
-	if p.CutOnly() {
-		return []Row{{lang.T("总长"), Clock(p.End())}, {lang.T("处理"), lang.T("只裁剪，画面和声音都原样复制")}}, nil
+	if o.copyAll(p, output) {
+		if o.Start >= min(o.End, p.End()) {
+			return nil, outOfRange(p)
+		}
+		return []Row{{lang.T("总长"), Clock(min(o.End, p.End()) - o.Start)}, {lang.T("处理"), lang.T("只裁剪，画面和声音都原样复制")}}, nil
 	}
 	mix, err := o.mix(p)
 	if err != nil {
@@ -45,16 +47,20 @@ func Summary(ctx context.Context, p *project.Project, output string, o Options) 
 		return nil, err
 	}
 	rows := []Row{{lang.T("总长"), Clock(stop - start)}}
-	picture, err := pictureRows(ctx, p, output, o, video, sound, stop)
+	picture, err := pictureRows(ctx, p, output, o, video, stop)
 	if err != nil {
 		return nil, err
 	}
 	rows = append(rows, picture...)
 
 	var peaks, names []string
-	rate := 0
+	if len(p.Tracks()) == 0 {
+		return append(rows, Row{lang.T("大小"), lang.T("约 ") + ShowSize(size.Film)}), nil
+	}
+	encoding := ""
 	for n, track := range append([]string{o.Audio}, o.Attach...) {
-		copied := n > 0 && Copied(p, track, output, sound) != nil
+		copied := Copied(p, track, output, sound, n > 0) != nil
+		chosen := SoundFor(p, track, output, sound, mix, o.Fill)
 		label, peak := title(track), 0.0
 		if track == project.Mix {
 			if peak, err = MixPeak(ctx, p, mix); peak > 0 {
@@ -66,17 +72,13 @@ func Summary(ctx context.Context, p *project.Project, output string, o Options) 
 		if err != nil {
 			return nil, err
 		}
-		if n == 0 {
-			first := track
-			if track == project.Mix {
-				first = mix[0].Track
-			}
-			rate = trackRate(p, first)
+		if n == 0 && !copied {
+			encoding = chosen.Describe(chosen.Rate)
 		}
 		note := ""
 		switch {
 		case peak <= 0.05 || copied:
-		case sound != nil && sound.Float():
+		case chosen.Float():
 			note = lang.T("（超过 0 dB，float 会保留）")
 		default:
 			note = lang.T("（会削顶）")
@@ -90,13 +92,13 @@ func Summary(ctx context.Context, p *project.Project, output string, o Options) 
 		names = append(names, label)
 	}
 	rows = append(rows, Row{lang.T("音轨"), strings.Join(names, lang.T("、"))})
-	if sound != nil {
-		rows = append(rows, Row{lang.T("编码"), sound.Describe(rate)})
+	if encoding != "" {
+		rows = append(rows, Row{lang.T("编码"), encoding})
 	}
 	rows = append(rows, Row{lang.T("峰值"), strings.Join(peaks, lang.T("，"))}, Row{lang.T("无录音"), silence(p, o, mix, stop)})
 
 	text := lang.T("约 ") + ShowSize(size.Film)
-	if video != nil || sound != nil {
+	if video != nil {
 		text += lang.T("（不重编码约 ") + ShowSize(size.Lossless)
 		if size.Film >= size.Lossless {
 			text += lang.T("，不会变小")
@@ -116,12 +118,9 @@ func Summary(ctx context.Context, p *project.Project, output string, o Options) 
 }
 
 func pictureRows(ctx context.Context, p *project.Project, output string, o Options,
-	video *compress.Video, sound *compress.Sound, stop float64) ([]Row, error) {
+	video *compress.Video, stop float64) ([]Row, error) {
 	if isSoundOnly(output) {
 		text := lang.T("只要声音，") + media.Ext(output)[1:]
-		if sound == nil {
-			text += " 24 bit"
-		}
 		return []Row{{lang.T("输出"), text}}, nil
 	}
 	source, err := Source(ctx, p)
@@ -185,8 +184,8 @@ func pictureRows(ctx context.Context, p *project.Project, output string, o Optio
 		how = lang.F("%d 段规格不同需转换（%s），其余不重编码", converted, Clock(turned))
 	}
 	rows := []Row{{lang.T("画面"), lang.F("%d 段，%s，%s", count, shape, how)}}
-	if video != nil && compress.Hardware() {
-		seconds, err := EncodeTime(ctx, p, o.Start, stop, s, o.Fast)
+	if video != nil {
+		seconds, err := EncodeTime(ctx, p, o.Start, stop, video, o.Fast)
 		if err != nil {
 			return nil, err
 		}
@@ -249,16 +248,70 @@ func silence(p *project.Project, o Options, mix []project.Gain, stop float64) st
 	return strings.Join(parts, lang.T("，")) + lang.T("，静音")
 }
 
-// EncodeTime 是画面全部重新编码大约要多少秒；s 是成片的画面规格。
-func EncodeTime(ctx context.Context, p *project.Project, start, stop float64, s *media.Stream, fast bool) (float64, error) {
-	scenes, err := p.Scenes(ctx)
+// Realtime 按参考画面估算编码速度（倍实时）。
+func Realtime(ctx context.Context, p *project.Project, video *compress.Video, fast bool) (float64, error) {
+	source, err := Source(ctx, p)
+	if err != nil {
+		return 0, err
+	}
+	return 1 / secondsPerSecond(source.Video(), video.Media(source).Video(), video, fast), nil
+}
+
+// 以 M5 上的 4K 50p 为基准，解码按原片、编码按成片的像素量换算。
+func secondsPerSecond(source, target *media.Stream, video *compress.Video, fast bool) float64 {
 	pixels := func(s *media.Stream) float64 { return float64(s.Width*s.Height) * s.FrameRate() }
+	const base = 3840 * 2160 * 50
+	if !video.Soft() {
+		return (pixels(source) + 2*pixels(target)) / (3 * base * 1.28) * compress.Speed(true) / compress.Speed(fast)
+	}
+	speed := 0.16
+	if video.Codec == "h264" {
+		speed = 0.41
+	}
+	if target.PixelFormat != "yuv420p" {
+		speed = 0.13
+		if video.Codec == "h264" {
+			speed = 0.30
+		}
+	}
+	// x265 8-bit 缩到 1080p 25p 实测 0.87 倍，据此分离解码用时。
+	const decode = (8/0.87 - 1/0.16) / 7
+	return (pixels(source)*decode + pixels(target)*(1/speed-decode)) / base
+}
+
+// EncodeTime 是画面全部重新编码大约要多少秒。
+func EncodeTime(ctx context.Context, p *project.Project, start, stop float64, video *compress.Video, fast bool) (float64, error) {
+	source, err := Source(ctx, p)
+	if err != nil {
+		return 0, err
+	}
+	target := video.Media(source).Video()
+	scenes, err := p.Scenes(ctx)
 	work := 0.0
 	for _, scene := range scenes {
-		// 实测用时：读原片约占三分之一，编码成片约占三分之二
-		work += (pixels(scene.Clip.Media.Video()) + 2*pixels(s)) / 3 * max(0, min(stop, scene.End)-max(start, scene.Start))
+		work += max(0, min(stop, scene.End)-max(start, scene.Start)) * secondsPerSecond(scene.Clip.Media.Video(), target, video, fast)
 	}
-	return work / compress.Speed(fast), err
+	return work, err
+}
+
+// VideoBitrate 只计画面；流没有标明码率时，用文件总码率扣除声音和附加数据。
+func VideoBitrate(c *project.Clip) (float64, error) {
+	m := c.Media
+	video := m.Video()
+	if rate := video.Bits(); rate != 0 {
+		return rate, nil
+	}
+	info, err := os.Stat(c.File)
+	if err != nil {
+		return 0, err
+	}
+	other := 0.0
+	for i := range m.Streams {
+		if s := &m.Streams[i]; s != video {
+			other += s.Bits()
+		}
+	}
+	return max(0, float64(info.Size())*8/m.Duration-other), nil
 }
 
 // FreeSpace 是 output 所在的盘还能用多少；要覆盖的旧文件会让出来。文件夹不存在时 ok 为假。
@@ -285,13 +338,16 @@ type Size struct {
 func Sizes(ctx context.Context, p *project.Project, output string, o Options) (size Size, err error) {
 	start, stop := o.Start, min(o.End, p.End())
 	seconds := stop - start
-	if p.CutOnly() {
-		m := p.VideoClips()[0].Media
-		info, err := os.Stat(m.Path)
+	if o.copyAll(p, output) {
+		c := p.VideoClips()[0]
+		rate, err := VideoBitrate(c)
 		if err != nil {
 			return size, err
 		}
-		film := float64(info.Size()) * max(0, min(o.End, m.Duration)-start) / m.Duration
+		for _, a := range c.Media.Audio() {
+			rate += a.Bits()
+		}
+		film := rate * max(0, seconds) / 8
 		return Size{film, film, 0}, nil
 	}
 	video, sound, err := o.compression(p, output)
@@ -313,15 +369,11 @@ func Sizes(ctx context.Context, p *project.Project, output string, o Options) (s
 		for _, scene := range scenes {
 			part := 0.0
 			if used := min(stop, scene.End) - max(start, scene.Start); used > 0 {
-				info, err := os.Stat(scene.Clip.File)
+				rate, err := VideoBitrate(scene.Clip)
 				if err != nil {
 					return size, err
 				}
-				own := 0.0
-				for _, a := range scene.Clip.Media.Audio() {
-					own += math.Trunc(a.Bits()) / 8
-				}
-				part = max(0, float64(info.Size())/scene.Clip.Media.Duration-own) * used
+				part = rate / 8 * used
 				differs = differs || scene.Clip.Media.Video().ExtradataHash != reference.ExtradataHash
 			}
 			parts = append(parts, part)
@@ -346,23 +398,23 @@ func Sizes(ctx context.Context, p *project.Project, output string, o Options) (s
 		size.Film = video.Bandwidth(video.Media(source).Video()) * 1e6 / 8 * seconds
 		size.Temporary = size.Film
 	}
+	if len(p.Tracks()) == 0 {
+		return size, nil
+	}
+	audioSize := func(track string, saved *compress.Sound, attached bool) float64 {
+		if c := Copied(p, track, output, saved, attached); c != nil && c.Sound().Bits() != 0 {
+			return c.Sound().Bits() * seconds / 8
+		}
+		chosen := SoundFor(p, track, output, saved, mix, o.Fill)
+		return float64(chosen.Bits(chosen.Rate)) * seconds / 8
+	}
 	for n, track := range append([]string{o.Audio}, o.Attach...) {
-		if c := Copied(p, track, output, sound); n > 0 && c != nil {
-			same := math.Trunc(c.Sound().Bits()) / 8 * seconds
-			size.Lossless += same
-			size.Film += same
-			continue
-		}
-		if track == project.Mix {
-			track = mix[0].Track
-		}
-		rate := trackRate(p, track)
-		plain := float64(rate*2*3) * seconds // 双声道 24 bit 未压缩时的大小
-		size.Lossless += plain
+		original := audioSize(track, nil, n > 0)
+		size.Lossless += original
 		if sound != nil {
-			plain = float64(sound.Bits(rate)) / 8 * seconds
+			original = audioSize(track, sound, n > 0)
 		}
-		size.Film += plain
+		size.Film += original
 	}
 	return size, nil
 }

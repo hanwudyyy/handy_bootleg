@@ -16,7 +16,6 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"handy_bootleg/internal/compress"
 	"handy_bootleg/internal/desktop"
 	"handy_bootleg/internal/footage"
 	"handy_bootleg/internal/lang"
@@ -119,15 +118,15 @@ func TestWholeFlow(t *testing.T) {
 		u.neat()
 
 		u.press("tab")
-		u.check(u.focus == "method" && u.p.Method() == project.Copy, "没有停在导出方式")
-		u.check(u.find("vcodec").value == "复制" && strings.Contains(u.find("vcodec").note, "160×120"), "视频参数不对")
+		u.check(u.focus == "options" && u.options.current().id == "vcodec", "没有停在视频编码")
+		u.check(u.find("vcodec").value == "无重编码" && u.find("vheight").value == "160×120", "视频参数不对")
 		u.change("audio", title(loud))
 		u.change("attach", "原声")
-		u.check(u.find("peak").value == "-1.0 dBFS" && u.find("acodec").value == "FLAC", "音频参数不对")
+		u.check(u.find("peak") == nil && u.find("acodec").value == "PCM", "音频参数不对")
 		u.neat()
 		u.press("f6")
 		u.wait()
-		out := filepath.Join(d, "A_synced.mkv")
+		out := filepath.Join(d, "A_synced.mov")
 		u.check(slices.Equal(u.outputs, []string{out}) && u.focus == "reveal", "没有导出")
 		made := probe(t, out)
 		u.check(len(made.Audio()) == 2 && abs(made.Duration-60) < 0.1, "成片不对：%g 秒", made.Duration)
@@ -196,7 +195,15 @@ func TestCutOnly(t *testing.T) {
 			u := sit(t, 110, 32)
 			u.align(d, name+".mp4")
 			u.check(u.page == exportPage, "没有录音，应当直接到导出页")
-			u.check((u.find("acodec") != nil) == (name == "A"), "音频参数不对")
+			u.press("enter")
+			u.sees("无重编码", "H.265", "H.264")
+			u.check(strings.Contains(u.text(), "不输出") == (name == "A"), "无声视频不能只导出音频")
+			u.press("esc")
+			if name == "A" {
+				u.check(u.find("acodec").value == "无重编码", "应原样复制声音")
+			} else {
+				u.check(u.find("acodec") == nil && u.setOutput(filepath.Join(d, "silent.wav")) != nil, "无声视频不能输出 WAV")
+			}
 			u.press("f6")
 			u.check(u.job == nil && strings.Contains(u.last(), "未设定范围"), "没填范围只提示")
 			for page := range pages {
@@ -206,7 +213,7 @@ func TestCutOnly(t *testing.T) {
 			u.typeIn("range", "- 10")
 			u.press("f6")
 			u.wait()
-			out := filepath.Join(d, name+"_cut.mkv")
+			out := filepath.Join(d, name+"_cut.mov")
 			u.check(slices.Equal(u.outputs, []string{out}) && abs(probe(t, out).Duration-10) < 0.5, "没有裁剪好：%g 秒", probe(t, out).Duration)
 		})
 	}
@@ -221,8 +228,11 @@ func TestRecordingsOnly(t *testing.T) {
 	u.wait()
 	u.check(strings.Contains(u.last(), "无法试听对齐"), "没有原声可以比")
 	u.press("f6")
-	u.check(u.p.Method() == project.SoundOnly && u.find("vcodec") == nil && u.find("format").value == "WAV", "应当是仅音频")
+	u.check(u.p.SoundOnly() && u.find("vcodec").value == "不输出" && u.find("format").value == "WAV", "应当是仅音频")
+	u.press("enter")
+	u.sees("H.264", "不输出")
 	u.check(!strings.Contains(u.text(), "无重编码"), "没有视频时没有无重编码")
+	u.press("esc")
 	u.press("f6")
 	u.wait()
 	u.check(filepath.Base(u.outputs[0]) == "1a_synced.wav", "导出了 %v", u.outputs)
@@ -245,8 +255,8 @@ func TestRecordingsOnly(t *testing.T) {
 	u.neat()
 
 	u.goTo(exportPage)
-	u.method("重编码")
-	u.check(u.find("pictures").value == "2 段，图片 1 张" && u.p.Format() == "mp4", "画面是 %s", u.find("pictures").value)
+	u.change("vcodec", "H.264")
+	u.check(u.find("pictures").value == "2 段，图片 1 张" && u.p.Format() == "mov", "画面是 %s", u.find("pictures").value)
 	u.check(u.find("size").value == "1920×1080", "分辨率不对")
 	u.change("size", "照片原尺寸")
 	u.check(u.p.Size == "photo", "没有改成照片原尺寸")
@@ -322,13 +332,13 @@ func TestExportSettingsAreRemembered(t *testing.T) {
 	u.check(u.target() == filepath.Join(d, "A_synced.mp4"), "路径是 %s", u.target())
 }
 
-func TestEachMethodListsItsParameters(t *testing.T) {
+func TestExportParameters(t *testing.T) {
 	eachSize(t, func(t *testing.T, width, height int) {
 		d := files(t)
 		u := sit(t, width, height)
 		u.align(d, "A.mp4", "1a.wav")
 		u.goTo(exportPage)
-		u.sees("无重编码", "重编码", "仅音频", "可用", "A_synced.mkv")
+		u.sees("无重编码", "可用", "A_synced.mov")
 		values := func(want string, ids ...string) {
 			t.Helper()
 			var got []string
@@ -337,32 +347,34 @@ func TestEachMethodListsItsParameters(t *testing.T) {
 			}
 			u.check(strings.Join(got, " ") == want, "参数是 %s", strings.Join(got, " "))
 		}
-		values("复制 FLAC MKV", "vcodec", "acodec", "format")
-		u.check(!u.find("vcodec").usable() && !u.find("acodec").usable() && u.find("vrate") == nil && u.find("fast") == nil, "无重编码没有可改的编码")
-		u.method("重编码")
-		values("H.264 160×120 AAC 256 kbps 48 kHz MP4", "vcodec", "vheight", "acodec", "akbps", "arate", "format")
-		u.check(!u.find("vheight").usable(), "原片比 720p 小，没有别的分辨率")
-		if compress.Hardware() {
-			u.change("fast", "标准")
-			u.check(!load(t, u.p.Path).Export.Fast, "编码速度没有存下来")
+		values("无重编码 8-bit 4:2:0 160×120 25p PCM 16-bit 48 kHz MOV", "vcodec", "vdepth", "vheight", "vfps", "acodec", "adepth", "arate", "format")
+		u.check(u.find("vcodec").note == "源 H.264" && u.find("adepth").note == "同源" && u.find("arate").note == "同源", "来源标注不对")
+		u.check(u.find("peak") == nil && u.find("fast") == nil && u.find("abits") == nil, "仍有旧参数")
+		u.check(len(u.options.owner) == len(u.options.items)+pick(height >= 26, 2, 0), "组间空行不对")
+		u.press("down")
+		u.check(u.options.current().id == "audio", "没有跳过固定行")
+		u.press("up", "right")
+		values("H.265 PCM", "vcodec", "acodec")
+		u.check(u.p.Export.Sound == nil && u.find("vrate").usable() && !u.find("vheight").usable() && !u.find("vfps").usable() && u.find("vfps").note == "同源", "重编码参数不对")
+		u.change("format", "MKV")
+		u.change("attach", "原声")
+		u.change("vcodec", "不输出")
+		u.check(u.find("vdepth") == nil && u.find("attach") == nil && len(u.options_().Attach) == 0 && u.options_().Video == nil, "仍然输出视频或附带音轨")
+		u.check(!u.find("format").usable() && u.find("format").value == "WAV", "容器应固定为 WAV")
+		for _, item := range [][2]string{{"FLAC", "flac"}, {"ALAC", "m4a"}, {"AAC", "m4a"}} {
+			u.change("acodec", item[0])
+			u.check(filepath.Ext(u.target()) == "."+item[1] && u.find("format").value == strings.ToUpper(item[1]), "路径是 %s", u.target())
 		}
-		u.change("acodec", "PCM")
-		u.change("adepth", "16-bit")
-		u.neat()
-		u.method("仅音频")
-		values("PCM 24-bit 48 kHz WAV", "acodec", "adepth", "arate", "format")
-		u.change("adepth", "32-bit float")
-		values("3072 kbps", "abits")
-		u.change("acodec", "AAC")
-		values("M4A", "format")
-		u.method("重编码") // 改过的参数还在
-		values("PCM 16-bit", "acodec", "adepth")
-		u.change("acodec", "ALAC")
-		u.check(u.p.Method() == project.Encode && u.p.Export.Sound == nil, "只重编码视频")
-		u.change("vcodec", "复制")
-		u.check(u.p.Method() == project.Copy && u.focus == "options", "两项都不动就是无重编码")
+		u.change("akbps", "192 kbps")
+		u.change("vcodec", "H.264")
+		values("MKV 原声 AAC 192 kbps", "format", "attach", "acodec", "akbps")
+		u.check(u.find("vcodec").note == "同源", "H.264 应同源")
+		u.change("acodec", "FLAC")
 		u.change("format", "MOV")
-		u.check(u.p.Method() == project.Copy && u.find("acodec").value == "ALAC", "只换容器仍然是无重编码")
+		values("ALAC", "acodec")
+		u.change("acodec", "AAC")
+		values("192 kbps", "akbps")
+		u.neat()
 	})
 }
 
@@ -371,7 +383,7 @@ func TestBitrate(t *testing.T) {
 	u := sit(t, 110, 32)
 	u.align(d, "A.mp4", "1a.wav")
 	u.goTo(exportPage)
-	u.method("重编码")
+	u.change("vcodec", "H.264")
 	u.typeIn("vrate", "7.5")
 	for _, bad := range []string{"abc", "0"} {
 		u.typeIn("vrate", bad)
@@ -505,7 +517,7 @@ func TestPicker(t *testing.T) {
 
 func TestOverwriteAsksFirst(t *testing.T) {
 	d := files(t)
-	out, path := filepath.Join(d, "A_synced.mkv"), filepath.Join(d, "A.toml")
+	out, path := filepath.Join(d, "A_synced.mov"), filepath.Join(d, "A.toml")
 	os.WriteFile(out, []byte("keep"), 0o644)
 	os.WriteFile(path, []byte("keep"), 0o644)
 	kept := func(path string) bool { text, _ := os.ReadFile(path); return string(text) == "keep" }
@@ -551,7 +563,7 @@ func TestPlaceIsAskedOnce(t *testing.T) {
 		u.typeIn("range", "- 0:05")
 		u.press("f6")
 		u.wait()
-		u.check(slices.Equal(u.outputs, []string{filepath.Join(home, "A_synced.mkv")}), "导出到 %v", u.outputs)
+		u.check(slices.Equal(u.outputs, []string{filepath.Join(home, "A_synced.mov")}), "导出到 %v", u.outputs)
 		after, _ := os.ReadDir(d)
 		u.check(len(after) == len(before), "素材文件夹里多了东西")
 	})
@@ -664,7 +676,7 @@ func TestMainCameraAndSingleCamera(t *testing.T) {
 	u.wait()
 	u.check(names(u.p.Videos[0]) == "B.mp4" && names(u.p.Videos[2]) == "P.mp4", "没有移动")
 	u.sees("视频 3")
-	u.check(filepath.Base(u.p.DefaultOutput()) == "B_synced.mkv", "名字跟着视频 1")
+	u.check(filepath.Base(u.p.DefaultOutput()) == "B_synced.mov", "名字跟着视频 1")
 
 	u = sit(t, 110, 32)
 	u.align(d, "A.mp4", "2.wav")
@@ -838,7 +850,7 @@ func TestUndo(t *testing.T) {
 		u.drop(d, "poster.png")
 		changed()
 		u.goTo(exportPage)
-		u.method("重编码")
+		u.change("vcodec", "H.264")
 		changed()
 		u.typeIn("range", "- 0:30")
 		changed()
@@ -860,7 +872,7 @@ func TestUndo(t *testing.T) {
 		undo()
 		u.check(strings.Contains(u.last(), "没有可撤销") && saved() == states[0], "多撤销了")
 		u.goTo(exportPage)
-		u.check(u.find("range").note == "全长" && u.find("attach").value == "无" && u.p.Method() == project.Copy, "导出页没有跟着回去")
+		u.check(u.find("range").value == "0:00–"+brief(u.p.End(), 0) && u.find("attach").value == "无" && u.p.Export.Video == nil, "导出页没有跟着回去")
 	})
 }
 
@@ -874,11 +886,11 @@ func TestUndoWhileTypingAndAcrossProjects(t *testing.T) {
 	u.reach("range")
 	u.press("enter", "9", "ctrl+z") // 还没生效的文字：只取消编辑
 	u.check(len(u.dialogs) == 0 && u.p.Text() == text, "撤销了别的")
-	u.method("重编码")
+	u.change("vcodec", "H.264")
 	u.change("format", "MOV")
 	u.press("ctrl+z")
 	u.wait()
-	u.check(filepath.Base(u.target()) == "名字.mp4" && u.p.Export.Video != nil, "路径是 %s", u.target())
+	u.check(filepath.Base(u.target()) == "名字.mkv" && u.p.Export.Video != nil, "路径是 %s", u.target())
 	u.drop(d, "2.wav") // 加进来还没对齐的文件也能撤销
 	u.check(len(u.p.Files()) == 3 && !u.ready, "没有加进来")
 	u.press("ctrl+z")
@@ -946,7 +958,7 @@ func TestFailedAndFinishedExport(t *testing.T) {
 	u.press("f6")
 	u.wait()
 	u.sees("在访达中显示", "导出完成")
-	u.check(strings.Contains(last(), "导出完成：A_synced.mkv") && u.focus == "reveal", "通知是 %v", calls)
+	u.check(strings.Contains(last(), "导出完成：A_synced.mov") && u.focus == "reveal", "通知是 %v", calls)
 	u.press("enter")
 	u.check(last() == "open -R "+u.outputs[0], "打开的是 %s", last())
 	_, err := os.Stat(filepath.Join(d, ".bootleg-tmp"))
@@ -1021,11 +1033,12 @@ func TestEachColorHasOneMeaning(t *testing.T) {
 			is("✓ ", "mint", "")
 			is("> ", "orchid", "")
 			u.goTo(exportPage)
-			is("无重编码", "", "orchid")
-			u.method("重编码")
+			is("无重编码", "mint", "")
+			is("← ", "line", "")
+			u.change("vcodec", "H.264")
 			u.reach("vcodec")
 			is("← ", "orchid", "")
-			is(" →", "line", "") // 已经是最后一项
+			is(" →", "orchid", "")
 			is("H.264", "mint", "")
 			for page := range pages {
 				u.goTo(page)
@@ -1115,11 +1128,11 @@ func TestEnglish(t *testing.T) {
 		u.press("esc", "n", "enter")
 		look("空档")
 		u.press("esc", "tab")
-		for _, method := range u.p.Methods() {
-			u.useMethod(method)
-			look("导出 " + method)
+		for _, codec := range []string{"", "h265", "h264", "off"} {
+			u.setVideo(codec)
+			look("导出 " + codec)
 		}
-		u.useMethod(project.Encode)
+		u.setVideo("h264")
 		u.reach("range")
 		u.press("enter")
 		look("范围")
@@ -1157,8 +1170,9 @@ func TestMouse(t *testing.T) {
 	u.press("esc")
 	click(40, 1)
 	u.check(u.page == exportPage, "在第 %d 页", u.page)
-	click(14, 3)
-	u.check(u.p.Method() == project.Encode && u.focus == "method", "没有换导出方式")
+	click(14, 4)
+	u.pick("H.265")
+	u.check(u.p.Export.Video.Codec == "h265" && u.focus == "options", "没有换视频编码")
 	click(26, 1)
 	click(50, 10)
 	u.check(u.page == levelPage && u.focus == "waves" && u.cursor > 10, "光标在 %g", u.cursor)
@@ -1173,7 +1187,7 @@ func TestEveryControlIsReachable(t *testing.T) {
 		for page := range pages {
 			u.goTo(page)
 			if page == exportPage {
-				u.method("重编码")
+				u.change("vcodec", "H.264")
 				u.change("audio", "混音")
 			}
 			for range 40 {

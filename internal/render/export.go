@@ -13,7 +13,11 @@ import (
 	"handy_bootleg/internal/project"
 )
 
-// Export 导出工程。只有一段视频时等于裁剪，声音画面都原样复制。
+func (o Options) copyAll(p *project.Project, output string) bool {
+	return p.CutOnly() && !isSoundOnly(output) && o.Video == nil && o.Sound == nil
+}
+
+// Export 导出工程。单段视频且声画都原样复制时走裁剪流程。
 func Export(ctx context.Context, p *project.Project, r Request) error {
 	if !r.DryRun && !r.Force {
 		if short, err := Shortage(ctx, p, r.Output, r.Options); err != nil {
@@ -22,7 +26,7 @@ func Export(ctx context.Context, p *project.Project, r Request) error {
 			return media.Errorf("%s。确定要继续请加 --force", short)
 		}
 	}
-	if !p.CutOnly() {
+	if !r.copyAll(p, r.Output) {
 		return render(ctx, p, r)
 	}
 	if r.Start == 0 && math.IsInf(r.End, 1) {

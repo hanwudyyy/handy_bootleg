@@ -88,20 +88,27 @@ func (j *job) compressed(video *compress.Video, start, stop float64) (entries []
 	encoder, fps := video.Encoder(s, j.Fast), s.FrameRate()
 	j.logf("重编码  画面 %s %dx%d，约 %s Mbps", s.CodecName, s.Width, s.Height, number.Short(video.Bandwidth(s)))
 	for i, x := range parts {
+		// 在同一条时间线上取整，避免逐段舍入积累误差。
+		first, last := number.Int((x.start-start)*fps), number.Int((x.end-start)*fps)
+		frames := last - first
+		if frames <= 0 {
+			continue
+		}
+		zero := start + float64(first)/fps
 		step, path := lang.F("压缩 %d/%d", i+1, len(parts)), filepath.Join(j.tmp, fmt.Sprintf("part%d.mp4", i+1))
 		if x.clip != nil {
-			err := j.convert(x.clip, x.start-x.clip.Zero(), x.end-x.start, path, encoder, step+" "+x.clip.Name())
+			err := j.convert(x.clip, x.start-x.clip.Zero(), float64(frames)/fps, path, encoder, step+" "+x.clip.Name())
 			if err != nil {
 				return nil, err
 			}
-			entries = append(entries, entry{x.start, path})
+			entries = append(entries, entry{zero, path})
 			continue
 		}
 		if x.picture != "" && !isFile(x.picture) {
 			return nil, media.Errorf("找不到空档图片：%s", x.picture)
 		}
 		j.logf("空档    %s 起（%.1f 秒）：%s", Clock(x.start), x.end-x.start, name(x.picture))
-		frames, size := max(1, number.Int((x.end-x.start)*fps)), number.Int(fillSeconds*fps)
+		size := number.Int(fillSeconds * fps)
 		for offset := 0; offset < frames; offset += size {
 			count := min(size, frames-offset)
 			path := filepath.Join(j.tmp, fmt.Sprintf("part%d-%d.mp4", i+1, count))
@@ -110,7 +117,7 @@ func (j *job) compressed(video *compress.Video, start, stop float64) (entries []
 					return nil, err
 				}
 			}
-			entries = append(entries, entry{x.start + float64(offset)/fps, path})
+			entries = append(entries, entry{zero + float64(offset)/fps, path})
 		}
 	}
 	if len(entries) == 0 {
@@ -362,7 +369,7 @@ func (j *job) convert(clip *project.Clip, start, duration float64, output string
 	if start > lead {
 		source = append(source, "-ss", number.Fixed(start-lead, 6))
 	}
-	chain := fmt.Sprintf("trim=start=%.6f,setpts=PTS-%.6f/TB,fps=%s:start_time=0,scale=iw*sar:ih,setsar=1,%s",
+	chain := fmt.Sprintf("trim=start=%.6f,setpts=PTS-%.6f/TB,fps=%s:start_time=0,tpad=stop_mode=clone:stop=1,scale=iw*sar:ih,setsar=1,%s",
 		max(0, lead-0.001), lead, s.FrameRateText, fit(s))
 	cmd := encode(s, append(source, "-i", clip.File), chain, output, encoder, 2, color, "")
 	frames := max(1, number.Int(duration*s.FrameRate()))

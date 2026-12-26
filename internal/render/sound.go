@@ -38,6 +38,9 @@ func (g *graph) filter(format string, args ...any) {
 
 // tracks 添加全部要导出的音轨，第一条为默认。
 func (g *graph) tracks(mix []project.Gain) error {
+	if len(g.p.Tracks()) == 0 {
+		return nil
+	}
 	ext := media.Ext(g.Output)
 	for n, track := range append([]string{g.Audio}, g.Attach...) {
 		disposition := "default"
@@ -46,7 +49,7 @@ func (g *graph) tracks(mix []project.Gain) error {
 		}
 		about := []string{fmt.Sprintf("-metadata:s:a:%d", n), "title=" + title(track),
 			fmt.Sprintf("-disposition:a:%d", n), disposition}
-		if clip := Copied(g.p, track, g.Output, g.sound); n > 0 && clip != nil {
+		if clip := Copied(g.p, track, g.Output, g.sound, n > 0); clip != nil {
 			input, seek := g.next(), clip.ToFile(g.start)
 			if late := clip.Media.AudioStart() - seek; strings.Contains(clip.Media.Format, "mpegts") && late > 0 {
 				g.inputs = append(g.inputs, "-itsoffset", number.Fixed(late, 6)) // 只取声音时，ffmpeg 会把 0 秒改到声音的起点
@@ -58,49 +61,35 @@ func (g *graph) tracks(mix []project.Gain) error {
 			}
 			continue
 		}
-		label, rate, sixteen := fmt.Sprintf("out%d", n), 0, false
+		chosen := SoundFor(g.p, track, g.Output, g.sound, mix, g.Fill)
+		label := fmt.Sprintf("out%d", n)
 		if track == project.Mix {
-			rate = trackRate(g.p, mix[0].Track)
+			rate := trackRate(g.p, mix[0].Track)
 			if err := g.mixed(mix, rate, label); err != nil {
 				return err
 			}
 		} else {
-			rate = trackRate(g.p, track)
+			rate := trackRate(g.p, track)
 			g.track(track, g.start, g.stop, rate, g.Fill, label, false)
-			sixteen = SixteenBit(g.p, track, rate, g.Fill)
-			if g.sound == nil || !g.sound.Float() {
+			if !chosen.Float() {
 				if err := g.warnOverload(track); err != nil {
 					return err
 				}
 			}
 		}
-		if g.sound != nil {
-			g.filter("[%s]%s[small%d]", label, g.sound.Filter(rate), n)
+		// 未处理的 16 bit 原声无需再加抖动。
+		if chosen.Depth != 16 || chosen.Codec == "aac" || track == project.Mix || !SixteenBit(g.p, track, chosen.Rate, g.Fill) {
+			g.filter("[%s]%s[small%d]", label, chosen.Filter(chosen.Rate), n)
 			label = fmt.Sprintf("small%d", n)
 		}
 		g.maps = append(g.maps, "-map", "["+label+"]", fmt.Sprintf("-c:a:%d", n))
-		if isSoundOnly(g.Output) {
-			if g.sound != nil {
-				g.maps = append(g.maps, g.sound.Encoder(n)...)
-			} else {
-				g.maps = append(g.maps, "pcm_s24le")
-			}
-			if ext == ".wav" {
-				g.maps = append(g.maps, "-rf64", "auto") // 超过 4 GB 时自动换用 RF64
-			}
-			return nil
+		g.maps = append(g.maps, chosen.Encoder(n)...)
+		if ext == ".wav" {
+			g.maps = append(g.maps, "-rf64", "auto")
 		}
-		encoder := []string{"alac", fmt.Sprintf("-sample_fmt:a:%d", n), "s32p"}
-		if ext == ".mkv" {
-			encoder = []string{"flac", encoder[1], "s32"}
+		if !isSoundOnly(g.Output) {
+			g.maps = append(g.maps, about...)
 		}
-		if sixteen {
-			encoder[2] = strings.Replace(encoder[2], "32", "16", 1)
-		}
-		if g.sound != nil {
-			encoder = g.sound.Encoder(n)
-		}
-		g.maps = slices.Concat(g.maps, encoder, about)
 	}
 	return nil
 }
@@ -280,8 +269,22 @@ func MixPeak(ctx context.Context, p *project.Project, mix []project.Gain) (float
 	return project.DB(top), nil
 }
 
-// Copied 是附带的原声能原样复制时，它的文件：只有一段视频，没调过电平，也没有选 AAC 或 16、24 bit PCM。
-func Copied(p *project.Project, track, output string, sound *compress.Sound) *project.Clip {
+// SoundFor 是这条音轨实际使用的编码参数。
+func SoundFor(p *project.Project, track, output string, sound *compress.Sound, mix []project.Gain, fill bool) compress.Sound {
+	first := track
+	if track == project.Mix {
+		first = mix[0].Track
+	}
+	source := p.Clips(first)[0].Sound()
+	touched := track == project.Mix || !SixteenBit(p, track, source.Rate(), fill)
+	return compress.SoundFor(sound, source, media.Ext(output), touched)
+}
+
+// Copied 在原声可复制时返回文件。主音轨只在单片未指定声音设置时复制。
+func Copied(p *project.Project, track, output string, sound *compress.Sound, attached bool) *project.Clip {
+	if isSoundOnly(output) || !attached && (!p.CutOnly() || sound != nil) {
+		return nil
+	}
 	if project.IsOriginal(track) && len(p.VideoClips()) == 1 && p.Levels[track].IsDefault() && (sound == nil || sound.Float()) {
 		if c := p.Clips(track)[0]; media.HoldsAudio(media.Ext(output), c.Sound().CodecName) {
 			return c
@@ -293,13 +296,13 @@ func Copied(p *project.Project, track, output string, sound *compress.Sound) *pr
 // SixteenBit 表示全部来源都是 16 bit 且没有任何处理，输出也用 16 bit。
 func SixteenBit(p *project.Project, track string, rate int, fill bool) bool {
 	return !fill && p.Levels[track].IsDefault() && !slices.ContainsFunc(p.Clips(track), func(c *project.Clip) bool {
-		return !strings.HasPrefix(c.Sound().SampleFormat, "s16") || c.Drift != 0 || c.Sound().Rate() != rate
+		return !strings.HasPrefix(c.Sound().CodecName, "pcm_s16") || c.Drift != 0 || c.Sound().Rate() != rate
 	})
 }
 
 // warnOverload 提醒会削掉的部分：浮点录音和 AAC、MP3 解码后可以超过 0 dB，但导出为浮点以外的格式时会削掉。
 func (g *graph) warnOverload(track string) error {
-	if !slices.ContainsFunc(g.p.Clips(track), func(c *project.Clip) bool {
+	if g.p.Levels[track].IsDefault() && !slices.ContainsFunc(g.p.Clips(track), func(c *project.Clip) bool {
 		return strings.HasPrefix(c.Sound().SampleFormat, "flt") || strings.HasPrefix(c.Sound().SampleFormat, "dbl")
 	}) {
 		return nil

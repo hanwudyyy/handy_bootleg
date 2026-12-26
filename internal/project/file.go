@@ -125,7 +125,8 @@ func (p *Project) Text() string {
 			if v.Rate == "" {
 				rate = decimal(v.Mbps)
 			}
-			video = fmt.Sprintf("codec = %s, rate = %s, height = %d", quote(v.Codec), rate, v.Height)
+			video = fmt.Sprintf("codec = %s, rate = %s, height = %d, depth = %s, half = %t, software = %t",
+				quote(v.Codec), rate, v.Height, quote(v.Depth), v.Half, v.Software)
 		}
 		if s := e.Sound; s != nil {
 			sound = fmt.Sprintf("codec = %s, kbps = %d, depth = %d, rate = %d", quote(s.Codec), s.KBPS, s.Depth, s.Rate)
@@ -164,9 +165,11 @@ type (
 		Fill                      bool
 		Fast                      *bool
 		Video                     *struct {
-			Codec  *string
-			Rate   any
-			Height int
+			Codec          *string
+			Rate           any
+			Height         int
+			Depth          string
+			Half, Software bool
 		}
 		Sound *struct {
 			Codec             *string
@@ -355,6 +358,7 @@ func (f *fileExport) apply(e *Export, meta toml.MetaData) error {
 	if v := f.Video; v != nil && isFilled(meta, "video") {
 		video := compress.DefaultVideo()
 		video.Codec, video.Height = or(v.Codec, video.Codec), v.Height
+		video.Depth, video.Half, video.Software = v.Depth, v.Half, v.Software
 		switch rate := v.Rate.(type) {
 		case nil:
 		case string:

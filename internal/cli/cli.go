@@ -282,7 +282,7 @@ func (a *app) sync() *command {
 	force := false
 	c.place("VIDEO", "视频文件", one(&s.Video, text))
 	c.place("AUDIO", "录音文件", one(&s.Audio, text))
-	w.add(c, "输出路径（.mkv / .mp4 / .mov）", "原视频")
+	w.add(c, "输出路径，默认 .mov；.wav、.flac、.m4a 只要声音", "原视频")
 	c.option("--offset", "MS", "手动指定偏移（毫秒）；正值 = 录音比视频晚开始", given(&s.Offset, decimal))
 	c.toggle("--fix-drift", "漂移现在总会修正，保留这个参数只为兼容以前的命令", &s.FixDrift)
 	c.toggle("--keep-original", "保留原声为第二音轨", &s.KeepOriginal)
@@ -340,7 +340,7 @@ func (a *app) export() *command {
 	s.add(c)
 	c.option("--attach", "TRACK", "附带的其他音轨，可在播放器里切换；none 为不附带", all(&attach)).several().
 		only(append(slices.Clone(project.AllTracks), "none")...)
-	w.add(c, "输出路径，默认在工程旁边（.mkv / .mp4 / .mov；.wav、.m4a 只要声音）", "时间线")
+	w.add(c, "输出路径，默认在工程旁边（.mov / .mkv / .mp4；.wav、.flac、.m4a 只要声音）", "时间线")
 	c.toggle("--force", "磁盘空间不够时仍然继续", &force)
 	e.add(c)
 	c.run = func(ctx context.Context) error {

@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestTabGoesRoundAndKeepsThePlace(t *testing.T) {
+func TestTabGoesRoundToFirstExportParameter(t *testing.T) {
 	d, u := files(t), sit(t, 100, 32)
 	u.press("shift+tab", "tab")
 	u.check(u.page == filesPage && u.focus == "files", "空工程换了页或丢了焦点")
@@ -17,19 +17,19 @@ func TestTabGoesRoundAndKeepsThePlace(t *testing.T) {
 	u.press("tab")
 	u.check(u.page == filesPage, "没有回到第一页：%d", u.page)
 	u.press("shift+tab")
-	u.check(u.focus == "options" && u.options.current().id == "range", "焦点没有回到原处：%s", u.focus)
-	u.focus = "method"
+	u.check(u.focus == "options" && u.options.current().id == "vcodec", "焦点没有回到编码：%s", u.focus)
+
 	u.press("up") // 最上面再往上是最下面的按钮
 	u.check(u.focus == "export", "没有绕到按钮：%s", u.focus)
 	u.press("down")
-	u.check(u.focus == "method", "没有绕回来：%s", u.focus)
+	u.check(u.focus == "options" && u.options.current().id == "vcodec", "没有绕回来：%s", u.focus)
 }
 
 func TestTypingNumbers(t *testing.T) {
 	d, u := files(t), sit(t, 100, 32)
 	u.align(d, "A.mp4", "B.mp4", "2.wav")
 	u.goTo(exportPage)
-	u.method("重编码")
+	u.change("vcodec", "H.264")
 	u.reach("vrate")
 	u.sees("0–9 输入")
 	is := func(want string) {

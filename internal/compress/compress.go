@@ -4,7 +4,9 @@ package compress
 import (
 	"fmt"
 	"math"
+	"math/big"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,17 +50,47 @@ func Hardware() bool { return has("hevc_videotoolbox") }
 
 // Video 是画面的设置。
 type Video struct {
-	Codec  string  // h265 或 h264
-	Rate   string  // high、mid、low；用 Mbps 指定时为空
-	Mbps   float64 // 直接指定的码率
-	Height int     // 短边的像素数，0 为原尺寸；比原片大时不放大
+	Codec          string  // h265 或 h264
+	Rate           string  // high、mid、low；用 Mbps 指定时为空
+	Mbps           float64 // 直接指定的码率
+	Depth          string  // VideoDepths 里的一项，空为最接近原片的规格
+	Half, Software bool    // 帧率减半；用软件编码
+	Height         int     // 短边的像素数，0 为原尺寸；比原片大时不放大
+}
+
+// VideoDepths 是位深和色度采样，从高到低。
+var VideoDepths = []string{"422-10", "420-10", "420-8"}
+var highDepth = regexp.MustCompile(`(10|12|14|16)(le|be)?$`)
+
+// Soft 表示用软件编码：选了它，或没有硬件编码器。
+func (v Video) Soft() bool { return v.Software || !Hardware() }
+
+// Depths 是可选的位深：不高于原片，编码器也支持。
+func (v Video) Depths(s *media.Stream) []string {
+	pix := s.PixelFormat
+	if v.Codec == "h264" && !v.Soft() || !highDepth.MatchString(pix) {
+		return VideoDepths[2:]
+	}
+	if strings.HasPrefix(pix, "yuv420") || strings.HasPrefix(pix, "yuva420") || strings.HasPrefix(pix, "p0") {
+		return VideoDepths[1:]
+	}
+	return VideoDepths
+}
+
+// PickedDepth 是实际用的位深。
+func (v Video) PickedDepth(s *media.Stream) string {
+	choices := v.Depths(s)
+	if slices.Contains(choices, v.Depth) {
+		return v.Depth
+	}
+	return choices[0]
 }
 
 // DefaultVideo 是没有特意选过时的设置。
 func DefaultVideo() Video { return Video{Codec: "h265", Rate: "mid"} }
 
 func (v Video) Check() error {
-	if names[v.Codec] == "" || v.Height != 0 && !slices.Contains(Heights, v.Height) {
+	if v.Depth != "" && !slices.Contains(VideoDepths, v.Depth) || names[v.Codec] == "" || v.Height != 0 && !slices.Contains(Heights, v.Height) {
 		return media.Errorf("视频重编码的设置无效")
 	}
 	if rates[v.Rate] == 0 && !(v.Rate == "" && v.Mbps >= 0.1 && v.Mbps <= 500) {
@@ -103,19 +135,29 @@ func (v Video) Media(source *media.Media) *media.Media {
 	if out.ColorRange == "" {
 		out.ColorRange = "tv"
 	}
-	fps, _, _ := strings.Cut(s.FrameRateText, "/")
-	unit, _ := strconv.Atoi(fps)
-	out.TimeBase = fmt.Sprintf("1/%d", unit*int(math.Ceil(10000/float64(unit))))
-	if v.Codec == "h265" && slices.ContainsFunc([]string{"10", "12", "16"}, func(x string) bool {
-		return strings.Contains(s.PixelFormat, x)
-	}) {
-		out.PixelFormat = "yuv420p10le"
-		if Hardware() {
-			out.PixelFormat = "p010le"
+	fps, _ := new(big.Rat).SetString(s.FrameRateText)
+	if fps != nil && fps.Sign() > 0 {
+		if v.Half && fps.Cmp(big.NewRat(47, 1)) >= 0 {
+			fps.Quo(fps, big.NewRat(2, 1))
+		}
+		unit := fps.Num().Int64()
+		out.FrameRateText = fmt.Sprintf("%d/%d", unit, fps.Denom())
+		out.TimeBase = fmt.Sprintf("1/%d", unit*((9999+unit)/unit))
+	}
+	depth := v.PickedDepth(s)
+	switch depth {
+	case "422-10":
+		out.PixelFormat = "p210le"
+		if v.Soft() {
+			out.PixelFormat = "yuv422p10le"
+		}
+	case "420-10":
+		out.PixelFormat = "p010le"
+		if v.Soft() {
+			out.PixelFormat = "yuv420p10le"
 		}
 	}
-	if v.Codec == "h264" && (s.ColorTransfer == "arib-std-b67" || s.ColorTransfer == "smpte2084") {
-		// H.264 只用 8 bit，HDR 转成普通画面
+	if depth == "420-8" && (s.ColorTransfer == "arib-std-b67" || s.ColorTransfer == "smpte2084") {
 		out.ColorSpace, out.ColorPrimaries, out.ColorTransfer = "bt709", "bt709", "bt709"
 	}
 	return &media.Media{Path: lang.T("成片.mp4"), Format: "mp4", Streams: []media.Stream{out}}
@@ -125,12 +167,10 @@ func (v Video) Media(source *media.Media) *media.Media {
 func (v Video) Encoder(s *media.Stream, fast bool) []string {
 	rate := []string{"-b:v", strconv.Itoa(number.Int(v.Bandwidth(s) * 1e6))}
 	switch {
-	case Hardware():
-		profile := "main"
+	case !v.Soft():
+		profile := map[string]string{"422-10": "main42210", "420-10": "main10", "420-8": "main"}[v.PickedDepth(s)]
 		if v.Codec == "h264" {
 			profile = "high"
-		} else if strings.Contains(s.PixelFormat, "10") {
-			profile = "main10"
 		}
 		args := []string{names[v.Codec] + "_videotoolbox", "-allow_sw", "1", "-profile:v", profile, "-bf", "0"}
 		if fast {
@@ -146,21 +186,59 @@ func (v Video) Encoder(s *media.Stream, fast bool) []string {
 
 // Sound 是声音的设置。
 type Sound struct {
-	Codec string // aac 或 pcm
+	Codec string // aac、pcm、flac 或 alac
 	KBPS  int    // AAC 用
-	Depth int    // PCM 用
+	Depth int    // 0 按原声和处理方式决定
 	Rate  int    // 采样率，0 为原样；比录音高时不提高
 }
 
 // DefaultSound 是没有特意选过时的设置。
-func DefaultSound() Sound { return Sound{Codec: "aac", KBPS: 256, Depth: 24} }
+func DefaultSound() Sound { return Sound{Codec: "aac", KBPS: 256} }
 
 func (s Sound) Check() error {
-	if s.Codec != "aac" && s.Codec != "pcm" || !slices.Contains(KBPS, s.KBPS) || !slices.Contains(Depths, s.Depth) ||
-		s.Rate != 0 && !slices.Contains(SampleRates, s.Rate) {
+	if !slices.Contains([]string{"aac", "pcm", "flac", "alac"}, s.Codec) || !slices.Contains(KBPS, s.KBPS) || s.Depth != 0 && !slices.Contains(Depths, s.Depth) || s.Rate < 0 {
 		return media.Errorf("音频重编码的设置无效")
 	}
+	if s.Depth == 32 && (s.Codec == "alac" || s.Codec == "flac") {
+		return media.Errorf("%s 只支持 16-bit 或 24-bit", strings.ToUpper(s.Codec))
+	}
 	return nil
+}
+
+// SoundFor 根据工程设置、原声和容器确定这条音轨的编码参数。
+func SoundFor(saved *Sound, source *media.Stream, ext string, touched bool) Sound {
+	s := DefaultSound()
+	name := source.CodecName
+	if saved != nil {
+		s = *saved
+	} else {
+		s.Codec = "pcm"
+		if ext == ".flac" {
+			s.Codec = "flac"
+		} else if ext == ".m4a" {
+			s.Codec = "aac"
+		} else if !strings.HasPrefix(name, "pcm_") && media.IsVideoContainer(ext) {
+			s.Codec = "alac"
+		}
+	}
+	if s.Codec == "flac" || s.Codec == "alac" {
+		switch ext {
+		case ".mkv":
+			s.Codec = "flac"
+		case ".mov", ".mp4":
+			s.Codec = "alac"
+		}
+	}
+	s.Rate = s.SampleRate(source.Rate())
+	if s.Depth == 0 {
+		s.Depth = 24
+		if strings.HasPrefix(name, "pcm_f") && s.Codec == "pcm" {
+			s.Depth = 32
+		} else if strings.HasPrefix(name, "pcm_s16") && !touched && s.Rate == source.Rate() {
+			s.Depth = 16
+		}
+	}
+	return s
 }
 
 // SampleRate 是成片的采样率；source 是录音的。
@@ -188,6 +266,9 @@ func (s Sound) Describe(source int) string {
 	if s.Codec == "aac" {
 		return lang.F("AAC %d kbps，%s kHz", s.KBPS, rate)
 	}
+	if s.Codec != "pcm" {
+		return lang.F("%s %d bit，%s kHz", strings.ToUpper(s.Codec), s.Depth, rate)
+	}
 	float := ""
 	if s.Float() {
 		float = " float"
@@ -202,7 +283,7 @@ func (s Sound) Float() bool { return s.Codec == "pcm" && s.Depth == 32 }
 func (s Sound) Filter(source int) string {
 	form := "s16:dither_method=triangular" // 降到 16 bit 时加抖动，轻的地方才不会有颗粒声
 	switch {
-	case s.Codec == "pcm" && s.Depth == 24:
+	case s.Codec != "aac" && s.Depth == 24:
 		form = "s32"
 	case s.Float():
 		form = "flt"
@@ -219,6 +300,16 @@ func (s Sound) Encoder(n int) []string {
 	}
 	if s.Codec == "pcm" {
 		return []string{fmt.Sprintf("pcm_s%dle", s.Depth)}
+	}
+	if s.Codec == "flac" || s.Codec == "alac" {
+		form := "s32"
+		if s.Depth == 16 {
+			form = "s16"
+		}
+		if s.Codec == "alac" {
+			form += "p"
+		}
+		return []string{s.Codec, fmt.Sprintf("-sample_fmt:a:%d", n), form}
 	}
 	encoder := "aac"
 	if has("aac_at") {

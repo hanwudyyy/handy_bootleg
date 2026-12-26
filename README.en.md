@@ -76,7 +76,7 @@ There are four pages; switch with Tab / Shift+Tab. Everything can be done from t
    For files that could not be matched, set the start position or remove them before continuing. When no files have been added, this page lists recent projects and settings.
 2. **Levels**: waveforms of the left and right channels, with clipping in red. Gain, balance and declipping are adjusted below.
 3. **Timeline**: where the video and each mic start and end. Drag an image into a gap; switch between videos when there are several; set the pictures when there is no video.
-4. **Export**: choose No re-encoding, Re-encode or Audio only; all parameters are listed below. Grey ones describe the source or are determined by it and cannot be changed.
+4. **Export**: three groups, Video, Audio and Container. Video can be No re-encoding, H.265, H.264 or Off (audio only); audio keeps the format of the source by default. Grey parameters describe the source and cannot be changed.
 
 | Key | Action |
 |---|---|
@@ -112,7 +112,7 @@ Existing output files are not overwritten unless `-y` is given. With `--dry-run`
 
 ```bash
 bootleg info show.mp4 recorder.wav
-bootleg sync show.mp4 recorder.wav                       # writes show_synced.mkv
+bootleg sync show.mp4 recorder.wav                       # writes show_synced.mov
 bootleg sync show.mp4 recorder.wav --keep-original       # keep the original sound as a second track
 bootleg sync show.mp4 recorder.wav --offset -1500        # set the offset manually (ms); negative: the recording starts first
 bootleg cut show.mp4 --start 00:03:10 --end 01:45:00
@@ -157,25 +157,31 @@ A copied export is as large as the source. To upload or share, reduce the size w
 ```bash
 bootleg export show.toml -o small.mp4 --video-bitrate mid --audio-bitrate 256
 bootleg export show.toml -o small.mp4 --video-codec h264 --video-bitrate 12 --video-height 1080
+bootleg export show.toml -o small.mov --video-codec h265 --video-fps half --video-encoder software
 bootleg export show.toml -o show.wav --audio-depth 16 --audio-rate 44100
+bootleg export show.toml -o show.flac
 bootleg export show.toml -o show.m4a --audio-bitrate 320
 ```
 
-- Video: H.265 or H.264; the bitrate is `high`, `mid`, `low` or a number in Mbps; the resolution can only be reduced. The command line defaults to H.265, the interface to H.264.
-- Audio: AAC or PCM; the sample rate can only be reduced. 32-bit float keeps everything above 0 dB; 24-bit and 16-bit clip it.
-- If the project has re-encoding saved and you want a plain copy this time, use `--video-codec copy --audio-codec lossless`.
+- Video: H.265 or H.264; the bitrate is `high`, `mid`, `low` or a number in Mbps; resolution and bit depth can only be reduced, and the frame rate can be halved. The command line uses H.265 when only other options are given.
+- Hardware encoding by default. Software encoding (`--video-encoder software`) is much slower: on an M5 with a 4K 50 fps 4:2:2 10-bit source, hardware runs at about 1.3× real time, x264 at 0.3 to 0.4× and x265 at 0.13×.
+- Hardware H.264 supports 8-bit 4:2:0 only. HDR sources become standard dynamic range in 8-bit.
+- Audio: PCM, FLAC, ALAC or AAC; the sample rate can only be reduced. 32-bit float (PCM only) keeps everything above 0 dB; 24-bit and 16-bit clip it.
+- If the project has re-encoding saved and you want a plain copy this time, use `--video-codec copy --audio-codec source`.
 
 ### Output formats
 
-| Container | Codec of external recordings | Notes |
-|---|---|---|
-| `.mkv` (default) | FLAC | Accepts almost every codec |
-| `.mov` | ALAC | Suited to QuickTime and ProRes |
-| `.mp4` | ALAC | Does not support ProRes and some other codecs |
-| `.wav` | 24-bit PCM | Audio only; RF64 is used above 4 GB |
-| `.m4a` | AAC | Audio only |
+| Container | PCM source | Lossless compression | Notes |
+|---|---|---|---|
+| `.mov` (default) | PCM | ALAC | Suited to QuickTime and ProRes |
+| `.mkv` | PCM | FLAC | Accepts almost every codec; QuickTime cannot open it |
+| `.mp4` | PCM | ALAC | Does not support ProRes and some other codecs; some players cannot play PCM in it |
+| `.wav` | PCM | | Audio only; RF64 is used above 4 GB |
+| `.flac` | | FLAC | Audio only |
+| `.m4a` | | ALAC | Audio only; can also hold AAC |
 
-If AAC or PCM is selected, that is used instead. `sync` uses 32-bit float PCM by default when the recording is 32-bit float.
+Audio keeps the format of the source by default: 32-bit float, 24-bit and the sample rate are preserved. A 16-bit source that has been processed (gain, drift correction and so on) is stored as 24-bit.
+For AAC, MP3, FLAC and similar sources, exports with video use lossless compression and audio-only exports use 24-bit WAV. If the source video cannot be stored in MOV, MKV is used by default.
 
 ## Where files go
 

@@ -71,14 +71,17 @@ func TestEncodingIsInferred(t *testing.T) {
 		return p, e.apply(p)
 	}
 	p, err := apply(false, "--video-bitrate 12 --audio-bitrate 320")
-	if err != nil || p.Export.Video.Codec != "h265" || p.Export.Video.Mbps != 12 || p.Export.Sound.Codec != "aac" || p.Export.Sound.KBPS != 320 {
+	if err != nil || p.Export.Video.Codec != "h264" || p.Export.Video.Mbps != 12 || p.Export.Sound.Codec != "aac" || p.Export.Sound.KBPS != 320 {
 		t.Errorf("%+v %+v %v", p.Export.Video, p.Export.Sound, err)
 	}
 	if p, err := apply(true, "--audio-rate 44100"); err != nil || p.Export.Sound.Codec != "pcm" || p.Export.Sound.Rate != 44100 {
 		t.Errorf("%+v %v", p.Export.Sound, err)
 	}
+	if p, err := apply(true, "--audio-codec source"); err != nil || p.Export.Sound != nil {
+		t.Errorf("%+v %v", p.Export.Sound, err)
+	}
 	for _, line := range []string{"--audio-rate 44100", "--audio-codec pcm --audio-bitrate 128", "--audio-codec aac --audio-depth 24",
-		"--video-codec copy --video-height 720", "--audio-codec lossless --audio-rate 48000"} {
+		"--video-codec copy --video-height 720", "--audio-codec lossless --audio-bitrate 128", "--audio-codec source --audio-rate 48000"} {
 		if _, err := apply(false, line); err == nil {
 			t.Errorf("应当报错：%s", line)
 		}
@@ -142,7 +145,7 @@ func TestWholeWorkflow(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	contains(run(0, "sync A.mp4 mic.wav --end 5 -y"), "置信度  高", "偏移    -8000.0 ms", "A_synced.mkv")
+	contains(run(0, "sync A.mp4 mic.wav --end 5 -y"), "置信度  高", "偏移    -8000.0 ms", "A_synced.mov")
 	contains(run(0, "cut A.mp4 --start 5"), "起点    4.000 秒", "A_cut.mp4")
 	contains(run(0, "info A.mp4"), "160x120", "48000 Hz, 2 声道")
 	contains(run(1, "info none.mp4"), "文件不存在")

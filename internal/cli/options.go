@@ -82,12 +82,12 @@ func (s *sound) options(p *project.Project) (render.Options, error) {
 
 // encoding 是 sync 和 export 共有的重编码参数。
 type encoding struct {
-	video              *string
-	rate               *bitrate
-	height             *int
-	speed              *string
-	sound              *string
-	kbps, depth, hertz *int
+	video                           *string
+	rate                            *bitrate
+	height                          *int
+	speed, videoDepth, fps, encoder *string
+	sound                           *string
+	kbps, depth, hertz              *int
 }
 
 // bitrate 是 high、mid、low，或直接给出的 Mbps 数。
@@ -112,54 +112,89 @@ func (e *encoding) add(c *command) {
 	c.option("--video-codec", "CODEC", "copy 为原样复制", given(&e.video, text)).only("h265", "h264", "copy")
 	c.option("--video-bitrate", "RATE", "high、mid（默认）、low，按画面大小换算；或 Mbps 数，如 12", given(&e.rate, readBitrate))
 	c.option("--video-height", "N", "缩小到 4K、1080p 或 720p", given(&e.height, integer)).only(numbers(compress.Heights)...)
+	c.option("--video-depth", "DEPTH", "位深和色度采样，默认尽量与源相同", given(&e.videoDepth, text)).only(compress.VideoDepths...)
+	c.option("--video-fps", "FPS", "原帧率，或在原片至少 47 fps 时减半", given(&e.fps, text)).only("source", "half")
+	c.option("--video-encoder", "ENCODER", "默认优先使用硬件编码", given(&e.encoder, text)).only("hardware", "software")
 	c.option("--video-speed", "SPEED", "画面需要编码时：fast（默认）速度优先，standard 为编码器的标准设置", given(&e.speed, text)).only("fast", "standard")
 	c.group = "音频重编码"
-	c.option("--audio-codec", "CODEC", "lossless 为无损", given(&e.sound, text)).only("aac", "pcm", "lossless")
+	c.option("--audio-codec", "CODEC", "lossless 按容器选择 FLAC 或 ALAC；source 与源同规格，不用工程里保存的设置", given(&e.sound, text)).only("pcm", "flac", "alac", "aac", "lossless", "source")
 	c.option("--audio-bitrate", "KBPS", "AAC 的 kbps，默认 256", given(&e.kbps, integer)).only(numbers(compress.KBPS)...)
-	c.option("--audio-depth", "BITS", "PCM 的位深，默认 24；32 为浮点，超过 0 dB 也不会削顶", given(&e.depth, integer)).only(numbers(compress.Depths)...)
+	c.option("--audio-depth", "BITS", "PCM、FLAC、ALAC 的位深；仅 PCM 支持 32 位浮点", given(&e.depth, integer)).only(numbers(compress.Depths)...)
 	c.option("--audio-rate", "HZ", "采样率，只降不升", given(&e.hertz, integer)).only(numbers(compress.SampleRates)...)
 }
 
 // apply 把重编码的参数并进 p.Export；没给编码时从其他参数推断。
 func (e *encoding) apply(p *project.Project) error {
 	codec := or(e.sound, "")
-	if e.kbps != nil && (e.depth != nil || codec == "pcm") {
-		return media.Errorf("--audio-bitrate 只用于 AAC，PCM 请用 --audio-depth")
+	if e.kbps != nil && (e.depth != nil || codec != "" && codec != "aac") {
+		return media.Errorf("--audio-bitrate 只用于 AAC")
 	}
 	if codec == "aac" && e.depth != nil {
-		return media.Errorf("--audio-depth 只用于 PCM，AAC 请用 --audio-bitrate")
+		return media.Errorf("--audio-depth 只用于 PCM、FLAC、ALAC")
 	}
 	copied := or(e.video, "") == "copy"
-	if copied && (e.rate != nil || e.height != nil) || codec == "lossless" && (e.kbps != nil || e.depth != nil || e.hertz != nil) {
-		return media.Errorf("copy、lossless 不能与其他重编码参数一起使用")
+	videoOptions := e.rate != nil || e.height != nil || e.videoDepth != nil || e.fps != nil || e.encoder != nil
+	if copied && videoOptions {
+		return media.Errorf("copy 不能与其他视频重编码参数一起使用")
+	}
+	if codec == "source" && (e.kbps != nil || e.depth != nil || e.hertz != nil) {
+		return media.Errorf("source 不能与其他音频重编码参数一起使用")
 	}
 	saved := &p.Export
 	if e.speed != nil {
 		saved.Fast = *e.speed == "fast"
 	}
 	if copied {
+		if !p.HasVideo() {
+			return media.Errorf("图片画面只能使用 H.264")
+		}
 		saved.Video = nil
-	} else if e.video != nil || e.rate != nil || e.height != nil {
+	} else if e.video != nil || videoOptions {
 		v := or(saved.Video, compress.DefaultVideo())
+		if saved.Video == nil && !p.HasVideo() {
+			v.Codec = "h264"
+		}
+		v.Depth = or(e.videoDepth, v.Depth)
+		if e.fps != nil {
+			v.Half = *e.fps == "half"
+		}
+		if e.encoder != nil {
+			v.Software = *e.encoder == "software"
+		}
 		v.Codec, v.Height = or(e.video, v.Codec), or(e.height, v.Height)
 		if e.rate != nil {
 			v.Rate, v.Mbps = e.rate.name, e.rate.mbps
 		}
 		saved.Video = &v
 	}
-	if codec == "lossless" {
+	if codec == "source" {
 		saved.Sound = nil
 	} else if e.sound != nil || e.kbps != nil || e.depth != nil || e.hertz != nil {
 		s := or(saved.Sound, compress.DefaultSound())
+		if saved.Sound == nil {
+			s.Codec = ""
+			if p.SoundOnly() {
+				s.Codec = "pcm"
+			}
+		}
 		switch {
+		case codec == "lossless":
+			s.Codec = "flac"
+			switch p.Extension() {
+			case "mov", "mp4", "m4a":
+				s.Codec = "alac"
+			}
 		case codec != "":
 			s.Codec = codec
 		case e.kbps != nil:
 			s.Codec = "aac"
-		case e.depth != nil || saved.Sound == nil && p.Format() == "wav":
+		case e.depth != nil && s.Codec != "alac" && s.Codec != "flac":
 			s.Codec = "pcm"
-		case saved.Sound == nil:
+		case s.Codec == "":
 			return media.Errorf("--audio-rate 需要与 --audio-codec 一起使用")
+		}
+		if (s.Codec == "flac" || s.Codec == "alac") && s.Depth == 32 {
+			s.Depth = 0
 		}
 		s.KBPS, s.Depth, s.Rate = or(e.kbps, s.KBPS), or(e.depth, s.Depth), or(e.hertz, s.Rate)
 		saved.Sound = &s

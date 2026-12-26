@@ -114,7 +114,7 @@ func clipDetail(c *project.Clip) string {
 		parts = append(parts, lang.F("起始 %s", brief(c.Position, 3)))
 	}
 	if c.IsVideo() {
-		parts = append(parts, videoFormat(c))
+		parts = append(parts, videoFormat(c)...)
 	} else {
 		parts = append(parts, soundFormat(c.Sound())...)
 	}
@@ -248,6 +248,9 @@ func (m *model) open(path string) {
 		return
 	}
 	m.p, m.clip, m.history, m.output = p, nil, nil, ""
+	clear(m.videos)
+	clear(m.sounds)
+	m.container = ""
 	settings.Remember(path)
 	m.settle(lang.F("已打开 %s", filepath.Base(path)), "secondary")
 }
@@ -369,6 +372,10 @@ func (m *model) settle(message, tone string) {
 }
 
 func (m *model) settled(message, tone string) {
+	if m.p.SoundOnly() && len(m.p.Tracks()) == 0 { // 移出了最后一条录音，只剩无声视频
+		m.p.Export.Format = m.container
+		m.renameOutput()
+	}
 	for _, t := range m.p.Tracks() {
 		if len(m.p.Levels[t].Auto) > 0 {
 			if err := m.p.Adjust(background, t, project.Adjustment{}); err != nil {
@@ -394,13 +401,20 @@ func (m *model) settled(message, tone string) {
 
 func (m *model) save() {
 	text := m.p.Text()
-	if n := len(m.history); n == 0 || m.history[n-1] != text {
-		if n > 1 && m.stepping != "" && m.stepping == m.stepped {
-			m.history = m.history[:n-1]
-		}
-		m.history = append(slices.Clone(m.history[max(0, len(m.history)-99):]), text)
-	}
+	n := len(m.history)
+	merge := n > 1 && m.stepping != "" && m.stepping == m.stepped
 	m.stepped = m.stepping
+	if n == 0 || m.history[n-1] != text {
+		if merge && m.history[n-2] == text { // 连续调整又回到了原值
+			m.history = m.history[:n-1]
+			m.stepped = ""
+		} else {
+			if merge {
+				n--
+			}
+			m.history = append(slices.Clone(m.history[max(0, n-99):n]), text)
+		}
+	}
 	if err := m.p.Save(); err != nil {
 		m.fail(err)
 	}

@@ -222,6 +222,9 @@ func (u *user) change(id, value string) {
 			if u.find(id).value == value {
 				return
 			}
+			if r := u.find(id); k == "left" && r.first || k == "right" && r.last {
+				break
+			}
 			u.press(k)
 		}
 	}
@@ -274,19 +277,6 @@ func (u *user) fileMenu(name, item string) {
 	}
 	u.press("enter")
 	u.pick(item)
-}
-
-func (u *user) method(name string) {
-	u.Helper()
-	u.focus = "method"
-	u.press("left", "left")
-	for range 3 {
-		if methodNames[u.p.Method()] == name {
-			return
-		}
-		u.press("right")
-	}
-	u.Fatalf("没有 %s", name)
 }
 
 func (u *user) text() string { return ansi.Strip(u.View().Content) }

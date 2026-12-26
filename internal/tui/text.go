@@ -15,6 +15,7 @@ import (
 	"handy_bootleg/internal/media"
 	"handy_bootleg/internal/number"
 	"handy_bootleg/internal/project"
+	"handy_bootleg/internal/render"
 )
 
 var codecs = map[string]string{"h264": "H.264", "hevc": "H.265", "prores": "ProRes", "mjpeg": "MJPEG", "av1": "AV1", "vp9": "VP9",
@@ -103,7 +104,7 @@ func stem(path string) string {
 }
 
 // videoFormat 是编码、尺寸、帧率、码率。
-func videoFormat(c *project.Clip) string {
+func videoFormat(c *project.Clip) []string {
 	s := c.Media.Video()
 	width, height := s.Width, s.Height
 	if r := s.Rotation(); r == 90 || r == 270 {
@@ -113,16 +114,18 @@ func videoFormat(c *project.Clip) string {
 	if s.FieldOrder != "" && s.FieldOrder != "progressive" && s.FieldOrder != "unknown" {
 		rate, scan = rate*2, "i"
 	}
-	return fmt.Sprintf("%s · %d×%d · %s%s · %s Mbps", codecName(s.CodecName), width, height,
-		number.Short(number.Round(rate, 2)), scan, three(bitrate(c)))
+	bits, _ := render.VideoBitrate(c)
+	return []string{codecName(s.CodecName), fmt.Sprintf("%d×%d", width, height), number.Short(number.Round(rate, 2)) + scan, three(bits/1e6) + " Mbps"}
 }
 
-func bitrate(c *project.Clip) float64 {
-	info, err := os.Stat(c.File)
-	if err != nil {
-		return 0
+func videoDepth(format string) string {
+	if format == "p210le" || format == "p010le" {
+		return "10-bit " + pick(format == "p210le", "4:2:2", "4:2:0")
 	}
-	return float64(info.Size()) * 8e-6 / c.Media.Duration
+	if m := pixels.FindStringSubmatch(format); m != nil {
+		return fmt.Sprintf("%s-bit %s:%s:%s", or(m[4], "8"), m[1], m[2], m[3])
+	}
+	return format
 }
 
 // soundFormat 是编码、位深、采样率。
@@ -149,7 +152,7 @@ func soundFormat(s *media.Stream) []string {
 }
 
 var (
-	pixels = regexp.MustCompile(`^yuvj?(\d)(\d)(\d)p(\d*)`)
+	pixels = regexp.MustCompile(`^yuva?j?(\d)(\d)(\d)p(\d*)`)
 	size   = regexp.MustCompile(`^(\d+)x(\d+)$`)
 )
 

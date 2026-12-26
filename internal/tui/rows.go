@@ -33,12 +33,13 @@ func (r *row) usable() bool { return r.id != "" && (r.change != nil || r.enter !
 
 // rows 是上下选择的列表：←→ 改值，回车编辑。
 type rows struct {
-	files  bool // 文件列表：名称在左、时长在右，选中时下面多一行说明
-	items  []row
-	at     int
-	follow bool // 选中的行变了，要滚进来
-	view   viewport.Model
-	owner  []int // 画出来的每一行属于哪一项，-1 为小标题
+	export, compact bool // 导出页对齐注释，窗口矮时省去组间空行
+	files           bool // 文件列表：名称在左、时长在右，选中时下面多一行说明
+	items           []row
+	at              int
+	follow          bool // 选中的行变了，要滚进来
+	view            viewport.Model
+	owner           []int // 画出来的每一行属于哪一项，-1 为小标题
 }
 
 // show 换内容；选中的还是原来那一行，它不在了就选最近的。
@@ -100,7 +101,7 @@ func (r *rows) edge(last bool) {
 func (r *rows) height() (n int) {
 	for i := range r.items {
 		n++
-		if r.items[i].id == "" && i > 0 || r.files && i == r.at && r.items[i].note != "" {
+		if r.items[i].id == "" && i > 0 && !r.compact || r.files && i == r.at && r.items[i].note != "" {
 			n++
 		}
 	}
@@ -138,7 +139,7 @@ func (r *rows) draw(t *theme, focused bool, width, height int) string {
 		}
 		switch {
 		case x.id == "":
-			if i > 0 {
+			if i > 0 && !r.compact {
 				add(-1, "")
 			}
 			add(-1, bar+t.paint("bold "+or(x.tone, "lavender"), x.label))
@@ -162,10 +163,20 @@ func (r *rows) draw(t *theme, focused bool, width, height int) string {
 			mark := map[string]string{"on": t.paint("mint", "✓ "), "off": t.paint("muted", "• ")}[x.check]
 			note, value := x.note, x.value
 			if x.tail {
-				value = tail(value, inner-indent-labelWidth()-4)
+				room := inner - indent - labelWidth() - 2
+				if ansi.StringWidth(value) > room {
+					value = tail(value, room)
+					if i := strings.IndexByte(value, '/'); i >= 0 {
+						value = "…" + value[i:]
+					}
+				}
 			}
 			if note != "" && x.value != "" {
-				note = "  " + note
+				gap := 2
+				if r.export {
+					gap = max(gap, 20-ansi.StringWidth(mark+value+right))
+				}
+				note = strings.Repeat(" ", gap) + note
 			}
 			add(i, bar+pointer+t.paint(pick(now, "text", "secondary"), fit(x.label, labelWidth()))+left+mark+
 				t.paint(or(x.tone, pick(now, "mint", pick(x.usable(), "text", "secondary"))), value)+right+

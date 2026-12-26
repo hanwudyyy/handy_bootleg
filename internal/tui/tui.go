@@ -95,15 +95,15 @@ type model struct {
 	view          [2]float64    // 时间线和波形显示的范围
 	cursor        float64
 
-	output     string            // 用户自己填的导出路径
-	video      compress.Video    // 重编码最近一次的参数
-	sound      compress.Sound    //
-	containers map[string]string // 各导出方式最近用的容器
-	estimate   string
-	outputs    []string
+	output    string                    // 用户自己填的导出路径
+	videos    map[string]compress.Video // 各编码上一次的参数
+	sounds    map[string]compress.Sound
+	container string // 只输出音频前的容器
+	estimate  string
+	outputs   []string
 
 	files, level, options rows
-	tracks, methods       segment
+	tracks                segment
 	dialogs               []dialog
 
 	message, tone string
@@ -127,8 +127,8 @@ type model struct {
 
 func newModel() *model {
 	m := &model{p: project.New(""), track: "mic1", view: [2]float64{0, 1}, landing: -1, focus: "files", width: 80, height: 24,
-		video: compress.DefaultVideo(), sound: compress.DefaultSound(), containers: map[string]string{project.Encode: "mp4"}}
-	m.video.Codec = "h264"
+		videos: map[string]compress.Video{}, sounds: map[string]compress.Sound{}}
+	m.options.export = true
 	m.files.files = true
 	m.showAppearance()
 	m.refresh()
@@ -332,7 +332,7 @@ func (m *model) chain() []string {
 	case timePage:
 		return []string{"timeline"}
 	case exportPage:
-		return append([]string{"method", "options", "export"}, pick(m.canReveal(), []string{"reveal"}, nil)...)
+		return append([]string{"options", "export"}, pick(m.canReveal(), []string{"reveal"}, nil)...)
 	}
 	return append([]string{"files"}, pick(m.canAlign(), []string{"align"}, nil)...)
 }
@@ -366,9 +366,8 @@ func (m *model) move(step int) {
 // side 是 ←→：改当前项，移动光标，或在按钮之间移动。
 func (m *model) side(step int) {
 	switch m.focus {
-	case "track", "method":
-		s := pick(m.focus == "track", &m.tracks, &m.methods)
-		if value := s.step(step); value != "" {
+	case "track":
+		if value := m.tracks.step(step); value != "" {
 			m.switched(value)
 		}
 	case "waves", "timeline":
@@ -419,15 +418,11 @@ func (m *model) selected() {
 	}
 }
 
-// switched 换音轨或导出方式。
+// switched 换音轨。
 func (m *model) switched(value string) {
 	m.stepped = ""
-	if m.focus == "track" {
-		m.track = value
-		m.showLevel()
-	} else {
-		m.useMethod(value)
-	}
+	m.track = value
+	m.showLevel()
 }
 
 // ---- 换页 ----
@@ -435,7 +430,9 @@ func (m *model) switched(value string) {
 // turn 到下一页或上一页，首尾相接；焦点回到上次离开时的地方。
 func (m *model) turn(step int) {
 	m.message = ""
-	m.places[m.page] = m.focus
+	if m.page != exportPage {
+		m.places[m.page] = m.focus
+	}
 	m.goTo((m.page + step + len(pages)) % len(pages))
 	if place := m.places[m.page]; slices.Contains(m.chain(), place) {
 		m.focus = place
@@ -451,11 +448,14 @@ func (m *model) goTo(page int) {
 	m.page = page
 	m.refresh()
 	m.home()
+	if page == exportPage {
+		m.options.edge(false)
+	}
 }
 
 // home 回到这一页的主要部分。
 func (m *model) home() {
-	m.focus = []string{pick(m.canAlign() && m.problem == "", "align", "files"), "level", "timeline", "method"}[m.page]
+	m.focus = []string{pick(m.canAlign() && m.problem == "", "align", "files"), "level", "timeline", "options"}[m.page]
 }
 
 // ---- 鼠标 ----
@@ -474,8 +474,8 @@ func (m *model) click(x, y int) {
 	switch id {
 	case "align", "export", "reveal":
 		m.enter()
-	case "track", "method":
-		if value := pick(id == "track", &m.tracks, &m.methods).under(dx); value != "" {
+	case "track":
+		if value := m.tracks.under(dx); value != "" {
 			m.switched(value)
 		}
 	case "waves", "timeline":
@@ -600,8 +600,8 @@ func (m *model) layers() (out []*lipgloss.Layer) {
 		add("timeline", lines, 0, top)
 		add("", m.drawScene(width), 0, top+lipgloss.Height(lines)+1)
 	case exportPage:
-		add("method", m.methods.draw(t, m.focus == "method", width, ""), 0, top)
-		add("options", m.options.draw(t, m.focus == "options", width, height-4), 0, top+2)
+		m.options.compact = m.height < 26
+		add("options", m.options.draw(t, m.focus == "options", width, height-2), 0, top)
 		names := []string{"export", lang.T("导出")}
 		if m.canReveal() {
 			names = append(names, "reveal", lang.T("在访达中显示"))

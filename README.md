@@ -75,7 +75,7 @@ bootleg
    没有匹配上的文件，填写起始位置或移出工程后才能继续。还没有素材时，这一页列出最近工程和设置。
 2. **电平**：左右声道波形，削波处为红色。下面调整增益、声道平衡和削波修复。
 3. **时间线**：画面和各个机位的起止。空档里可以拖入图片；有几路视频时在这里切换；没有视频时在这里配图。
-4. **导出**：选择无重编码、重编码或仅音频，下面列出它的全部参数。灰色的是源参数，或由素材决定、不能改。
+4. **导出**：分为视频、音频、容器三组。视频可选无重编码、H.265、H.264 或不输出（只导出声音）；音频默认与源同规格。灰色的是源参数，不能改。
 
 | 按键 | 作用 |
 |---|---|
@@ -111,7 +111,7 @@ F1 按键、F2 / F3 换页、F4 预览、F5 对齐、F6 导出（先到导出页
 
 ```bash
 bootleg info show.mp4 recorder.wav
-bootleg sync show.mp4 recorder.wav                       # 输出 show_synced.mkv
+bootleg sync show.mp4 recorder.wav                       # 输出 show_synced.mov
 bootleg sync show.mp4 recorder.wav --keep-original       # 保留原声为第二音轨
 bootleg sync show.mp4 recorder.wav --offset -1500        # 手动指定偏移（毫秒）；负值为录音先开始
 bootleg cut show.mp4 --start 00:03:10 --end 01:45:00
@@ -156,25 +156,31 @@ bootleg export live.toml -o live.mp4
 ```bash
 bootleg export show.toml -o small.mp4 --video-bitrate mid --audio-bitrate 256
 bootleg export show.toml -o small.mp4 --video-codec h264 --video-bitrate 12 --video-height 1080
+bootleg export show.toml -o small.mov --video-codec h265 --video-fps half --video-encoder software
 bootleg export show.toml -o show.wav --audio-depth 16 --audio-rate 44100
+bootleg export show.toml -o show.flac
 bootleg export show.toml -o show.m4a --audio-bitrate 320
 ```
 
-- 视频：H.265 或 H.264，码率写 `high`、`mid`、`low` 或 Mbps 数，分辨率只缩小不放大。命令行默认 H.265，界面默认 H.264。
-- 音频：AAC 或 PCM，采样率只降不升。32 bit float 超过 0 dB 也完整保留，24 bit 和 16 bit 会削平。
-- 工程里保存了重编码、这次想原样导出时，用 `--video-codec copy --audio-codec lossless`。
+- 视频：H.265 或 H.264，码率写 `high`、`mid`、`low` 或 Mbps 数，分辨率、位深只降不升，帧率可以减半。命令行只写了其他参数时用 H.265。
+- 默认用硬件编码。软件编码（`--video-encoder software`）慢得多：M5 上 4K 50 帧 4:2:2 10 bit 的原片，硬件约 1.3 倍实时，x264 约 0.3 到 0.4 倍，x265 约 0.13 倍。
+- 硬件编码的 H.264 只有 8-bit 4:2:0。HDR 的原片输出 8 bit 时转成普通画面。
+- 音频：PCM、FLAC、ALAC 或 AAC，采样率只降不升。32 bit float（只有 PCM）超过 0 dB 也完整保留，24 bit 和 16 bit 会削平。
+- 工程里保存了重编码、这次想原样导出时，用 `--video-codec copy --audio-codec source`。
 
 ### 输出格式
 
-| 容器 | 外部录音编码 | 说明 |
-|---|---|---|
-| `.mkv`（默认） | FLAC | 兼容几乎所有编码 |
-| `.mov` | ALAC | 适合 QuickTime、ProRes |
-| `.mp4` | ALAC | 不支持 ProRes 等编码 |
-| `.wav` | 24 bit PCM | 只有声音；超过 4 GB 时自动用 RF64 |
-| `.m4a` | AAC | 只有声音 |
+| 容器 | 源是 PCM 时 | 无损压缩 | 说明 |
+|---|---|---|---|
+| `.mov`（默认） | PCM | ALAC | 适合 QuickTime、ProRes |
+| `.mkv` | PCM | FLAC | 兼容几乎所有编码；QuickTime 不能打开 |
+| `.mp4` | PCM | ALAC | 不支持 ProRes 等编码；PCM 音轨有些播放器不能播放 |
+| `.wav` | PCM | | 只有声音；超过 4 GB 时自动用 RF64 |
+| `.flac` | | FLAC | 只有声音 |
+| `.m4a` | | ALAC | 只有声音；也可以是 AAC |
 
-选了 AAC 或 PCM 时改用所选的；`sync` 遇到 32 bit float 录音时默认用 32 bit float PCM。
+音频默认与源同规格：32 bit float、24 bit 和采样率都保持；16 bit 的源做过增益、漂移修正等处理时存为 24 bit。
+源是 AAC、MP3、FLAC 等时，有画面用无损压缩，只有声音用 24 bit WAV。原片的编码不能放进 MOV 时，默认改用 MKV。
 
 ## 文件放在哪里
 
