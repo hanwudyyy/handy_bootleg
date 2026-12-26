@@ -1,0 +1,109 @@
+"""导出设置只用流信息来推算，不启动编码器。"""
+
+import pytest
+
+from bootleg import compress
+from bootleg.compress import Sound, Video, sound_for
+from bootleg.ffmpeg import BootlegError, Media
+
+
+def source(pixels="yuv422p10le", fps="50/1"):
+    return Media("x", "mov", 1, 0, [{
+        "codec_type": "video", "disposition": {"attached_pic": 0}, "codec_name": "hevc",
+        "width": 3840, "height": 2160, "avg_frame_rate": fps, "pix_fmt": pixels,
+        "color_transfer": "smpte2084", "color_space": "bt2020nc", "color_primaries": "bt2020"}])
+
+
+@pytest.mark.parametrize("pixels, choices", [
+    ("yuv422p10le", ["422-10", "420-10", "420-8"]), ("yuv444p12le", ["422-10", "420-10", "420-8"]),
+    ("yuv420p10le", ["420-10", "420-8"]), ("p010le", ["420-10", "420-8"]),
+    ("yuv422p", ["420-8"]), ("yuv420p", ["420-8"])])
+def test_depths(monkeypatch, pixels, choices):
+    monkeypatch.setattr(compress, "hardware", lambda: True)
+    stream = source(pixels).video
+    for video in (Video(), Video(software=True), Video("h264", software=True)):
+        assert video.depths(stream) == choices
+        assert video.picked_depth(stream) == choices[0]
+    assert Video(depth="422-10").picked_depth(stream) == choices[0]
+    assert Video("h264").depths(stream) == ["420-8"]
+    monkeypatch.setattr(compress, "hardware", lambda: False)
+    assert Video("h264").soft and Video("h264").depths(stream) == choices
+
+
+@pytest.mark.parametrize("depth, pixels, profile", [
+    ("422-10", "p210le", "main42210"), ("420-10", "p010le", "main10"), ("420-8", "yuv420p", "main")])
+def test_hardware(monkeypatch, depth, pixels, profile):
+    monkeypatch.setattr(compress, "hardware", lambda: True)
+    video = Video(depth=depth)
+    stream = video.media(source()).video
+    assert stream["pix_fmt"] == pixels
+    assert [stream[k] for k in ("color_transfer", "color_space", "color_primaries")] == (
+        ["bt709"] * 3 if depth == "420-8" else ["smpte2084", "bt2020nc", "bt2020"])
+    args = video.encoder(stream)
+    assert args[0] == "hevc_videotoolbox" and args[args.index("-profile:v") + 1] == profile
+    assert "-prio_speed" in args and "-prio_speed" not in video.encoder(stream, False)
+
+
+@pytest.mark.parametrize("codec, encoder", [("h264", "libx264"), ("h265", "libx265")])
+def test_software(monkeypatch, codec, encoder):
+    for available in (True, False):
+        monkeypatch.setattr(compress, "hardware", lambda: available)
+        video = Video(codec, software=available)
+        stream = video.media(source()).video
+        assert stream["pix_fmt"] == "yuv422p10le" and stream["color_transfer"] == "smpte2084"
+        assert video.encoder(stream)[0] == encoder
+
+
+@pytest.mark.parametrize("fps, expected", [
+    ("60000/1001", "30000/1001"), ("50/1", "25/1"), ("47/1", "47/2"), ("469/10", "469/10")])
+def test_half(fps, expected):
+    video = Video(half=True, software=True)
+    stream = video.media(source(fps=fps)).video
+    assert stream["avg_frame_rate"] == expected
+    assert Video(rate=5.5, half=True).mbps(stream) == 5.5
+    if fps == "50/1":
+        assert video.mbps(stream) == 23 and Video().mbps(source().video) == 32
+
+
+@pytest.mark.parametrize("name, touched, depth", [
+    ("pcm_f32le", True, 32), ("pcm_s24be", False, 24), ("pcm_s16le", False, 16), ("pcm_s16le", True, 24)])
+def test_pcm(name, touched, depth):
+    stream = {"codec_name": name, "sample_rate": "96000"}
+    for ext in (".mov", ".mkv", ".mp4", ".wav"):
+        sound = sound_for({}, stream, ext, touched)
+        assert sound == Sound("pcm", depth=depth, rate=96000)
+        assert sound.encoder(0) == ["pcm_f32le" if depth == 32 else f"pcm_s{depth}le"]
+
+
+@pytest.mark.parametrize("name", ["aac", "mp3", "flac"])
+def test_compressed_source(name):
+    stream = {"codec_name": name, "sample_rate": "32000"}
+    for ext, codec in ((".mov", "alac"), (".mp4", "alac"), (".mkv", "flac"), (".wav", "pcm"),
+                       (".flac", "flac"), (".m4a", "aac")):
+        assert sound_for({}, stream, ext) == Sound(codec, depth=24, rate=32000)
+
+
+@pytest.mark.parametrize("codec", ["flac", "alac"])
+def test_lossless(codec):
+    stream = {"codec_name": "pcm_f32le", "sample_rate": "96000"}
+    for ext, target in ((".mov", "alac"), (".mp4", "alac"), (".mkv", "flac"),
+                        (".flac" if codec == "flac" else ".m4a", codec)):
+        for depth, form in ((0, "s32"), (16, "s16")):
+            saved = {"codec": codec, "depth": depth, "rate": 44100}
+            sound = sound_for(saved, stream, ext)
+            assert sound == Sound(target, depth=depth or 24, rate=44100)
+            assert sound.encoder(2) == [target, "-sample_fmt:a:2", form + ("p" if target == "alac" else "")]
+            assert sound.filter(96000).startswith(f"aresample=44100:osf={form}")
+            assert sound.describe(96000).startswith(target.upper())
+            assert saved["codec"] == codec
+    with pytest.raises(BootlegError):
+        Sound(codec, depth=32)
+
+
+def test_explicit_settings():
+    stream = {"codec_name": "pcm_s16le", "sample_rate": "96000"}
+    assert sound_for({"codec": "pcm", "rate": 48000}, stream, ".wav").depth == 24
+    assert sound_for({"codec": "pcm", "depth": 16}, stream, ".mov", True).depth == 16
+    assert sound_for({"kbps": 128}, stream, ".m4a") == Sound("aac", 128, 24, 48000)
+    stream["sample_rate"] = "44100"
+    assert sound_for({"codec": "flac", "rate": 96000}, stream, ".mkv").rate == 44100

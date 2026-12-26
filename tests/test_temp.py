@@ -141,7 +141,7 @@ async def test_interface_asks_when_the_disk_is_full(show, monkeypatch, desktop_c
         await wait_dialog(app, pilot)
         await pilot.click("#yes")
         await finish(app, pilot)
-        assert len(app.outputs) == 1 and "导出完成：A_synced.mkv" in desktop_calls[-1]
+        assert len(app.outputs) == 1 and "导出完成：A_synced.mov" in desktop_calls[-1]
         assert app.focused.id == "reveal" and "在访达中显示" in screen_text(app)
         assert_palette(app)
         await pilot.press("enter")

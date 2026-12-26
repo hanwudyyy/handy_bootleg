@@ -19,13 +19,13 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.widgets import Button, ContentSwitcher, Static
 
-from . import desktop, ffmpeg, findings, lang, levels, pipeline, project, render, settings, temp
-from .compress import DEPTHS, HEIGHTS, KBPS, SAMPLE_RATES, Sound, Video, hardware
+from . import compress, desktop, ffmpeg, findings, lang, levels, pipeline, project, render, settings, temp
+from .compress import DEPTHS, HEIGHTS, KBPS, SAMPLE_RATES, Sound, Video
 from .ffmpeg import BootlegError
 from .lang import T
 from .levels import clip_spots
 from .project import (
-    IMAGES, METHODS, MICS, ORIGINALS, TRACKS, VIDEOS, Clip, Project, parse_time,
+    IMAGES, MICS, ORIGINALS, TRACKS, VIDEOS, Clip, Project, parse_time,
 )
 from .widgets import (
     INDENT, MEDIA, PALETTES, THEMES, Ask, Bar, Canvas, Confirm, Field, Listing, LogView, Menu, Picker, Place,
@@ -35,7 +35,7 @@ from .widgets import (
 PAGES = ("文件", "电平", "时间线", "导出")
 FILES, LEVELS, TIMELINE, EXPORT = range(4)
 BUTTONS = {"align": "对齐", "export": "导出", "reveal": "在访达中显示"}
-FORMATS = ("mkv", "mp4", "mov")
+FORMATS = ("mov", "mkv", "mp4")
 APPEARANCES = {"auto": "跟随系统", "dark": "深色", "light": "浅色"}
 TONGUES = {"auto": "跟随系统", "zh": "中文", "en": "English"}
 CODECS = {"h264": "H.264", "hevc": "H.265", "prores": "ProRes", "mjpeg": "MJPEG", "av1": "AV1", "vp9": "VP9",
@@ -128,7 +128,7 @@ def video_format(clip):
     width, height = (s["height"], s["width"]) if turned else (s["width"], s["height"])
     fields = s.get("field_order", "progressive") not in ("progressive", "unknown")
     rate = f"{round(ffmpeg.frame_rate(s) * (2 if fields else 1), 2):g}{'i' if fields else 'p'}"
-    return [CODECS.get(s["codec_name"], s["codec_name"]), f"{width}×{height}", rate, f"{bitrate(clip):.3g} Mbps"]
+    return [CODECS.get(s["codec_name"], s["codec_name"]), f"{width}×{height}", rate, f"{render.video_bitrate(clip) / 1e6:.3g} Mbps"]
 
 
 def readable(text):
@@ -140,8 +140,16 @@ def readable(text):
     return " ".join(map(word, text.split()))
 
 
-def bitrate(clip):
-    return clip.file.stat().st_size * 8e-6 / clip.media.duration
+def source_note(value, source):
+    return T("同源") if value == source else T("源 {}", source)
+
+
+def video_depth(pixels):
+    if pixels in ("p210le", "p010le"):
+        return "10-bit " + ("4:2:2" if pixels == "p210le" else "4:2:0")
+    if m := re.fullmatch(r"yuva?j?(\d)(\d)(\d)p(\d*).*", pixels):
+        return f"{m[4] or 8}-bit {m[1]}:{m[2]}:{m[3]}"
+    return pixels
 
 
 def sound_format(stream):
@@ -248,6 +256,7 @@ class BootlegApp(App):
     Waves { height: 1fr; min-height: 5; margin-bottom: 1; }
     #scene { height: 2; margin-top: 1; text-wrap: nowrap; text-overflow: ellipsis; }
     .foot { height: 1; margin: 1 0; }
+    #page3 .foot { margin-bottom: 0; }
     .foot Static { width: 1fr; text-wrap: nowrap; text-overflow: ellipsis; color: $secondary; }
     Field, Field:focus { border: none; height: 1; padding: 0; background: $surface; color: $text; background-tint: $canvas 0%; }
     Field > .input--placeholder { color: $muted; }
@@ -292,8 +301,8 @@ class BootlegApp(App):
         self.view = (0.0, 1.0)
         self.cursor_time = 0.0
         self.output = None  # 用户自己填的导出路径
-        self.compression = {"video": vars(Video("h264")), "sound": vars(Sound())}  # 重编码最近一次的参数
-        self.containers = {"encode": "mp4"}  # 各导出方式最近用的容器
+        self.compression = {}  # 各编码上一次的参数
+        self.container = ""  # 只输出音频前的容器
         self.editing = None  # 正在编辑的 (列表, 原来的文字, 生效时调用的函数)
         self.messages = []
         self.history = []  # 每次保存的工程内容，最后一个是现在的
@@ -325,7 +334,6 @@ class BootlegApp(App):
                 yield Timeline(id="timeline")
                 yield Static(id="scene")
             with Page(id="page3"):
-                yield Segment(id="method")
                 with VerticalScroll(can_focus=False):
                     yield Rows(id="options")
                 with Horizontal(classes="foot"):
@@ -362,11 +370,13 @@ class BootlegApp(App):
         self.query_one("#pages").current = f"page{page}"
         self.refresh_all()
         self.home()
+        if page == EXPORT:
+            self.query_one("#options").action_edge(0)
 
     def home(self):
         """焦点回到这一页的主要部分。"""
         todo = self.project.files and not self.ready and not self.problem
-        self.query_one(("#align" if todo else "#files", "#level", "#timeline", "#method")[self.page]).focus()
+        self.query_one(("#align" if todo else "#files", "#level", "#timeline", "#options")[self.page]).focus()
 
     def action_tab(self, step):
         if len(self.screen_stack) > 1:
@@ -378,7 +388,8 @@ class BootlegApp(App):
         """下一页或上一页，首尾相接；焦点回到上次离开时的地方。"""
         if len(self.screen_stack) > 1:
             return
-        self.places[self.page] = self.editing[0] if self.editing else self.focused
+        if self.page != EXPORT:
+            self.places[self.page] = self.editing[0] if self.editing else self.focused
         self.query_one(Status).say("")
         self.go((self.page + step) % len(PAGES))
         if (place := self.places.get(self.page)) in self.screen.focus_chain:
@@ -416,7 +427,7 @@ class BootlegApp(App):
                 apply(values[at + step])
 
         def enter():
-            if len(values) == 2:
+            if len(values) == 2 and self.page != EXPORT:
                 apply(values[1 - at])
             else:
                 self.choose(label.strip(), [(v, n, "") for v, n in options], [now], lambda chosen: apply(chosen[0]))
@@ -737,6 +748,8 @@ class BootlegApp(App):
             self.write(str(e), "coral")
             return
         self.project, self.clip, self.history, self.output = p, None, [], None
+        self.compression.clear()
+        self.container = ""
         settings.remember(path)
         self.settle(T("已打开 {}", path.name))
 
@@ -865,6 +878,9 @@ class BootlegApp(App):
 
     def settled(self, message, tone):
         p = self.project
+        if p.sound_only and not p.tracks:  # 最后一条录音已移出，只剩无声视频
+            p.export.format = self.container
+            self.rename_output()
         for track in p.tracks:
             if p.levels[track].auto:
                 levels.adjust(p, track)
@@ -883,10 +899,14 @@ class BootlegApp(App):
 
     def save(self):
         text = self.project.text()
-        if text != next(reversed(self.history), None):
-            merge = self.stepping and self.stepping == self.stepped and len(self.history) > 1
-            self.history = [*(self.history[:-1] if merge else self.history[-99:]), text]
+        merge = self.stepping and self.stepping == self.stepped and len(self.history) > 1
         self.stepped = self.stepping
+        if text != next(reversed(self.history), None):
+            if merge and self.history[-2] == text:  # 连续调整又回到了原值
+                self.history.pop()
+                self.stepped = None
+            else:
+                self.history = [*(self.history[:-1] if merge else self.history[-99:]), text]
         try:
             self.project.save()
         except OSError as e:
@@ -1090,14 +1110,11 @@ class BootlegApp(App):
                 T("源 {}", full_scale(levels.db(float(source.max())))), "amber" if peak > 0.05 else "mint"),
         ])
 
-    def switched(self, segment, value):
-        """顶部的一排选项换了一项。"""
+    def switched(self, value):
+        """电平页切换音轨。"""
         self.stepped = None
-        if segment.id == "track":
-            self.track = value
-            self.show_level()
-        else:
-            self.use_method(value)
+        self.track = value
+        self.show_level()
 
     def adjust(self, **changes):
         levels.adjust(self.project, self.track, **changes)
@@ -1150,22 +1167,19 @@ class BootlegApp(App):
     # ---- 导出 ----
 
     def show_export(self):
-        p = self.project
-        method, e = p.method, p.export
+        p, e = self.project, self.project.export
+        if not p.sound_only:
+            self.container = e.format
         if e.video:
-            self.compression["video"] = {**vars(Video()), **e.video}
-        if e.sound and method == "encode":
-            self.compression["sound"] = {**vars(Sound()), **e.sound}
-        if method != "sound":
-            self.containers[method] = p.format
-        self.query_one("#method").show([(m, T(METHODS[m])) for m in p.methods], method)
+            self.compression[Video(**e.video).codec] = e.video
+        if e.sound:
+            self.compression[Sound(**e.sound).codec] = e.sound
         self.query_one("#options").show([
-            *(self.video_rows() if method != "sound" else ()), *(self.sound_rows() if p.tracks else ()),
-            Row(label=T("输出")),
-            Row("format", T("容器"), p.extension.upper()) if method == "sound" else
-            self.choice("format", T("容器"), [(f, f.upper()) for f in FORMATS], p.format, self.set_format),
+            *self.video_rows(), *(self.sound_rows() if p.tracks else ()),
+            Row(label=T("容器")),
+            Row("format", T("格式"), p.extension.upper()) if p.sound_only else
+            self.choice("format", T("格式"), [(f, f.upper()) for f in FORMATS], p.format, partial(self.set_export, "format")),
             Row("range", T("范围"), f"{brief(parse_time(e.start or '0'))}–{brief(parse_time(e.end) if e.end else p.end)}",
-                "" if e.start or e.end else T("全长"),
                 enter=lambda: self.edit("options", f"{e.start or '0:00'} - {e.end or brief(p.end)}", self.set_range), typed=True),
             Row("output", T("路径"), short(self.target), enter=lambda: self.edit(
                 "options", str(self.target), self.set_output)),
@@ -1175,47 +1189,48 @@ class BootlegApp(App):
     def video_rows(self):
         p, e = self.project, self.project.export
         yield Row(label=T("视频"))
+        codecs = [("", T("无重编码")), ("h265", "H.265")] if p.videos else []
+        codecs.append(("h264", "H.264"))
+        if p.tracks:
+            codecs.append(("off", T("不输出")))
+        video = Video(**e.video) if e.video else None
+        codec = "off" if p.sound_only else "h264" if not p.videos else video.codec if video else ""
+        note = ""
+        if p.videos:
+            name, size, fps, rate = video_format(p.reference)
+            note = "" if p.sound_only else source_note(dict(codecs)[codec], name)
+        yield self.choice("vcodec", T("编码"), codecs, codec, self.set_video, note)
+        if p.sound_only:
+            return
         if not p.videos:
             pictures = [picture for *_, picture in p.visuals()]
             names = {picture.name for picture in pictures if picture}
             yield Row("pictures", T("画面"), T("黑场") if not names else names.pop() if len(pictures) == 1
                       else T("{} 段，图片 {} 张", len(pictures), len(names)), enter=partial(self.go, TIMELINE))
-            yield Row("vcodec", T("编码"), "H.264", "25p")
             sizes = [(s, T("照片原尺寸") if s == "photo" else s.replace("x", "×")) for s in p.sizes if s != "photo" or names or any(pictures)]
             size = p.chosen_size if p.chosen_size in dict(sizes) else sizes[0][0]
             yield self.choice("size", T("分辨率"), sizes, size, self.set_size)
+            yield Row("vfps", T("帧率"), "25p")
             return
-        source = " · ".join(video_format(p.reference))
-        if p.method == "copy":
-            yield Row("vcodec", T("编码"), T("复制"), source)
-        else:
-            yield self.choice(
-                "vcodec", T("编码"), [("", T("复制")), ("h265", "H.265"), ("h264", "H.264")], e.video.get("codec", ""),
-                lambda codec: self.compress("video", codec=codec),
-                source if not e.video else T("硬件编码") if hardware() else T("软件编码"))
+        media = render._source(p)
+        stream = media.video
+        depth = video_depth(stream.get("pix_fmt", ""))
+        if video:
+            encoders = [(True, T("软件编码"))]
+            if compress.hardware():
+                encoders.insert(0, (False, T("硬件编码")))
+            encoder = ("x265" if codec == "h265" else "x264") if video.soft else "VideoToolbox"
+            speed = render.realtime(p, video, e.fast)
+            yield self.choice("encoder", T("编码器"), encoders, video.soft,
+                              lambda soft: self.compress("video", software=soft),
+                              T("{} · 约 {:g} 倍实时", encoder, round(speed, 2 if speed < 1 else 1)))
         if len(p.sizes) > 1:
             yield self.choice("size", T("规格"), [(s, readable(s)) for s in p.sizes], p.chosen_size, self.set_size)
-        if e.video:
-            media, video = render._source(p), Video(**e.video)
-            target = video.media(media).video
-            now = video.mbps(target)
-
-            def change(step):
-                rest = [m for m in MBPS if (m - now) * step > 0]
-                if rest:
-                    self.compress("video", rate=min(rest, key=lambda m: abs(m - now)))
-
-            yield Row("vrate", T("码率"), f"{now:g} Mbps", T("源 {:.3g} Mbps", bitrate(p.reference)), change=change,
-                      ends=(now > MBPS[0], now < MBPS[-1]),
-                      enter=lambda: self.edit("options", f"{now:g}", lambda text: self.compress(
-                          "video", rate=number(text, "Mbps"))), typed=True)
-            full = Video(video.codec).media(media).video
-            heights = [0, *(h for h in HEIGHTS if h < min(full["width"], full["height"]))]
-            shape = lambda h: "{width}×{height}".format_map(replace(video, height=h).media(media).video)
-            now_height = video.height if video.height in heights else 0
-            yield self.choice("vheight", T("分辨率"), [(h, shape(h)) for h in heights], now_height,
-                              lambda h: self.compress("video", height=h), "" if now_height else T("同源"))
-        else:
+        if not video:
+            yield Row("vdepth", T("位深"), depth)
+            yield Row("vheight", T("分辨率"), size)
+            yield Row("vfps", T("帧率"), fps)
+            yield Row("vrate", T("码率"), rate)
             used = {id(s.clip): 0.0 for s in p.scenes()}
             for s in p.scenes():
                 used[id(s.clip)] += s.end - s.start
@@ -1225,11 +1240,43 @@ class BootlegApp(App):
                           f"{readable(render.difference(clip, p.reference))} · {brief(used[id(clip)])}", "amber")
             if len(converted) > 3:
                 yield Row("convert3", "", T("另 {} 个文件", len(converted) - 3), "", "amber")
-        if hardware() and (e.video or p.converted):
-            yield self.choice("fast", T("编码速度"), [(True, T("快速")), (False, T("标准"))], e.fast, partial(self.set_export, "fast"))
+            return
+        target = video.media(media).video
+        depths = [(d, video_depth(compress.PIXELS[d][1])) for d in video.depths(stream)]
+        yield self.choice("vdepth", T("位深"), depths, video.picked_depth(stream),
+                          lambda d: self.compress("video", depth=d), source_note(video_depth(target["pix_fmt"]), depth))
+        full = replace(video, height=0).media(media).video
+        heights = [0, *(h for h in HEIGHTS if h < min(full["width"], full["height"]))]
+        shape = lambda h: "{width}×{height}".format_map(replace(video, height=h).media(media).video)
+        height = video.height if video.height in heights else 0
+        yield self.choice("vheight", T("分辨率"), [(h, shape(h)) for h in heights], height,
+                          lambda h: self.compress("video", height=h), source_note(shape(height), size))
+        speeds = [(False, fps)]
+        if ffmpeg.frame_rate(stream) >= 47:
+            speeds.append((True, f"{round(ffmpeg.frame_rate(stream) / 2, 2):g}p"))
+        half = video.half and len(speeds) > 1
+        yield self.choice("vfps", T("帧率"), speeds, half, lambda value: self.compress("video", half=value),
+                          source_note(dict(speeds)[half], fps))
+        now = video.mbps(target)
+
+        def change(step):
+            rest = [m for m in MBPS if (m - now) * step > 0]
+            if rest:
+                self.compress("video", rate=min(rest, key=lambda m: abs(m - now)))
+
+        yield Row("vrate", T("码率"), f"{now:g} Mbps", source_note(f"{now:g} Mbps", rate), change=change,
+                  ends=(now > MBPS[0], now < MBPS[-1]),
+                  enter=lambda: self.edit("options", f"{now:g}", lambda text: self.compress(
+                      "video", rate=number(text, "Mbps"))), typed=True)
+
+    def audio_settings(self, track):
+        p, e = self.project, self.project.export
+        main = next((t for t in p.tracks if t in e.mix), p.tracks[0]) if track == "mix" else track
+        sound = Sound(**e.sound) if e.sound else None
+        return p.clips(main)[0].media.audio[0], render._sound(p, track, self.target, sound, {main: 0}, e.fill)
 
     def sound_rows(self):
-        p, e, method = self.project, self.project.export, self.project.method
+        p, e = self.project, self.project.export
         tracks, chosen = p.tracks, p.sound
         yield Row(label=T("音频"), tone="glacier")
         yield self.choice("audio", T("音轨"), [(t, track_name(t)) for t in (*tracks, *["mix"] * (len(tracks) > 1))], chosen,
@@ -1241,44 +1288,36 @@ class BootlegApp(App):
                       enter=lambda t=track, g=gain: self.edit(
                           "options", "" if g is None else f"{g:.1f}",
                           lambda text: self.set_mix(t, number(text) if text else None)), typed=True)
-        main = chosen if chosen != "mix" else next((t for t in MICS if t in tracks), tracks[0])
-        source = p.clips(main)[0].media.audio[0]
+        source, sound = self.audio_settings(chosen)
         rate = int(source["sample_rate"])
-        lossless = "FLAC" if p.format == "mkv" else "ALAC"
-        sound = Sound(**e.sound) if e.sound else Sound("pcm") if method == "sound" else None
-        if p.cut_only:
-            yield Row("acodec", T("编码"), T("复制"), " · ".join(sound_format(source)))
-        elif not sound:
-            sixteen = chosen != "mix" and render._is_sixteen_bit(p, chosen, rate, e.fill)
-            note = f"{16 if sixteen else 24}-bit · {kilohertz(rate)}"
-            deep = source["sample_fmt"].startswith(("flt", "dbl")) and source["codec_name"].startswith("pcm_")
-            note = T("{} · 源 {}", note, sound_format(source)[0]) if deep else T("无损 · {}", note)
-            if method == "copy":
-                yield Row("acodec", T("编码"), lossless, note)
-        if method != "copy":
-            options = [("pcm", "PCM"), ("aac", "AAC")]
-            yield self.choice("acodec", T("编码"), options if method == "sound" else [("", lossless), *options[::-1]],
-                              sound.codec if sound else "", lambda codec: self.compress("sound", codec=codec),
-                              "" if sound else note)
-        if sound:
+        lossless = ["flac", "alac"] if p.sound_only else ["flac" if p.format == "mkv" else "alac"]
+        codecs = [(c, c.upper()) for c in ("pcm", *lossless, "aac")]
+        can_copy = p.cut_only and not p.sound_only
+        if can_copy:
+            codecs.insert(0, ("", T("无重编码")))
+        copy_audio = can_copy and not e.sound
+        yield self.choice("acodec", T("编码"), codecs, "" if copy_audio else sound.codec,
+                          lambda codec: self.compress("sound", codec=codec),
+                          " · ".join(sound_format(source)) if copy_audio else "")
+        if not copy_audio:
             if sound.codec == "aac":
                 yield self.choice("akbps", T("码率"), [(k, f"{k} kbps") for k in KBPS[::-1]], sound.kbps,
                                   lambda kbps: self.compress("sound", kbps=kbps))
             else:
-                yield self.choice("adepth", T("位深"), [(d, f"{d}-bit{' float' if d == 32 else ''}") for d in DEPTHS],
-                                  sound.depth, lambda depth: self.compress("sound", depth=depth),
-                                  T("源 ") + " · ".join(sound_format(source)[:-1]))
-                yield Row("abits", T("码率"), f"{sound.bits(rate) / 1000:g} kbps")
+                depths = [(d, f"{d}-bit{' float' if d == 32 else ''}") for d in reversed(DEPTHS)
+                          if d != 32 or sound.codec == "pcm"]
+                original = sound_format(source)[-2]
+                yield self.choice("adepth", T("位深"), depths, sound.depth,
+                                  lambda depth: self.compress("sound", depth=depth),
+                                  source_note(dict(depths)[sound.depth], original))
             top = Sound(sound.codec).sample_rate(rate)
-            rates = [*(r for r in SAMPLE_RATES[::-1] if r < top), top]
-            now = sound.sample_rate(rate)
-            yield self.choice("arate", T("采样率"), [(r, kilohertz(r)) for r in rates], now,
+            rates = sorted({top, sound.rate, *(r for r in SAMPLE_RATES if r < top)}, reverse=True)
+            yield self.choice("arate", T("采样率"), [(r, kilohertz(r)) for r in rates], sound.rate,
                               lambda r: self.compress("sound", rate=0 if r == top else r),
-                              T("同源") if now == rate else T("源 {}", kilohertz(rate)))
+                              source_note(kilohertz(sound.rate), kilohertz(rate)))
         others = [t for t in tracks if t != chosen]
-        if method != "sound" and others:
+        if not p.sound_only and others:
             attach = [t for t in others if t in e.attach]
-            copied = [t for t in attach if render._copied(p, t, self.target, sound)]
             cycle = [[], *([t] for t in others), *[others] * (len(others) > 1)]
 
             def change(step):
@@ -1289,7 +1328,6 @@ class BootlegApp(App):
             at = cycle.index(attach) if attach in cycle else 1
             yield Row("attach", T("附带音轨"), T("、").join(track_name(t) for t in attach) or T("无"), check=bool(attach),
                       ends=(at > 0, at < len(cycle) - 1),
-                      note=" · ".join([T("复制"), *sound_format(p.clips(copied[0])[0].media.audio[0])]) if len(copied) == len(attach) == 1 else "",
                       change=change, enter=lambda: self.choose(
                           T("附带音轨"), [(t, track_name(t), "") for t in others], attach, partial(self.set_export, "attach"), True))
         mix = [t for t in tracks if t in e.mix] if chosen == "mix" else [chosen]
@@ -1297,13 +1335,15 @@ class BootlegApp(App):
         if silent >= 0.5 and any(t in ORIGINALS for t in tracks):
             yield self.choice("fill", T("无录音段"), [(False, T("静音")), (True, T("原声"))], e.fill, partial(self.set_export, "fill"),
                               T("共 {}", brief(silent)))
-        if chosen == "mix":
-            peak = render._mix_peak(p, {t: e.mix[t] for t in mix}, lambda text: None) if mix else -math.inf
-            peak = min(peak, levels.TARGET_PEAK) if peak > 0 else peak  # 混音超过 0 dB 时会自动压低
-        else:
-            peak = levels.peak_after(p, chosen)
-        clipping = peak > 0.05 and not (sound and sound.float)
-        yield Row("peak", T("输出峰值"), full_scale(peak), T("削波") if clipping else "", "amber" if clipping else "mint", "amber")
+
+    def clipping(self):
+        p = self.project
+        if not p.tracks or p.sound == "mix" or (p.cut_only and not p.sound_only and not p.export.sound):
+            return ""
+        if self.audio_settings(p.sound)[1].float:
+            return ""
+        peak = levels.peak_after(p, p.sound)
+        return T("音频将削波 {:+.1f} dBFS", peak) if peak > 0.05 else ""
 
     def show_estimate(self):
         p = self.project
@@ -1315,11 +1355,11 @@ class BootlegApp(App):
             self.query_one("#estimate").update(Content.assemble((str(e), "$coral")))
             return
         parts = [T("约 {}", render.show_size(size))]
-        if p.export.video and p.method == "encode" and hardware():
+        if options.get("video") and p.videos:
             start, stop = options["start"] or 0.0, min(options["end"] or p.end, p.end)
-            target = Video(**p.export.video).media(render._source(p)).video
-            seconds = render.encode_time(p, start, stop, target, p.export.fast)
-            parts.append(T("约 {} 分钟", round(seconds / 60)) if seconds >= 90 else T("约 {} 秒", max(1, round(seconds))))
+            seconds = render.encode_time(p, start, stop, Video(**options["video"]), options["fast"])
+            parts.append(T("约 {:.1f} 小时", seconds / 3600) if seconds >= 7200 else
+                         T("约 {} 分钟", round(seconds / 60)) if seconds >= 90 else T("约 {} 秒", max(1, round(seconds))))
         if extra >= 1e8:
             parts.append(T("临时文件 {}", render.show_size(extra)))
         text, tone = " · ".join(parts), "secondary"
@@ -1327,7 +1367,9 @@ class BootlegApp(App):
             free = render.free_space(options["output"])
             text += T(" · 可用 {}", render.show_size(free))
             tone = "amber" if free < size + extra else tone
-        self.query_one("#estimate").update(Content.assemble((text, f"${tone}")))
+        warning = self.clipping()
+        self.query_one("#estimate").update(Content.assemble(
+            (warning + " · " if warning else "", "$amber"), (text, f"${tone}")))
 
     @property
     def target(self):
@@ -1351,34 +1393,37 @@ class BootlegApp(App):
         setattr(self.project.export, name, value)
         self.changed()
 
-    def use_method(self, method):
-        e = self.project.export
-        if method == "copy":
-            e.format, e.video, e.sound = self.containers.get("copy", self.project.video_format), {}, {}
-        elif method == "encode":
-            e.format = self.containers["encode"]
-            e.video = dict(self.compression["video"]) if self.project.videos else {}
-            e.sound = dict(self.compression["sound"]) if self.project.tracks else {}
-        else:
-            e.format, e.video, e.sound = "wav", {}, {}
-        self.changed()
+    def set_video(self, codec):
+        p, e = self.project, self.project.export
+        if codec == "off":
+            self.set_export("format", "wav")
+            return
+        if p.sound_only:
+            e.format = self.container or ("" if p.videos else "mov")
+        self.compress("video", codec=codec if p.videos else "")
 
     def compress(self, kind, **changes):
-        """改编码参数；codec 为空表示复制或无损。"""
-        p, new = self.project, {}
-        if changes.get("codec") != "":
-            base = vars(Sound("pcm")) if kind == "sound" and p.method == "sound" else self.compression[kind]
-            new = {**base, **getattr(p.export, kind), **changes}
-            {"video": Video, "sound": Sound}[kind](**new)  # 检查内容
+        """切换编码时恢复上次的设置；只改一项时保留其余参数的自动值。"""
+        p = self.project
+        saved = getattr(p.export, kind)
+        codec = changes.get("codec")
+        if codec == "":
+            new = {}
+        elif kind == "video":
+            base = self.compression.get(codec, saved)
+            new = vars(Video(**{**base, **changes}))
+        else:
+            current = self.audio_settings(p.sound)[1].codec
+            base = self.compression.get(codec, saved)
+            params = {"codec": current, **base, **changes}
+            if params["codec"] in ("flac", "alac") and params.get("depth") == 32:
+                params["depth"] = 0
+            new = vars(Sound(**params))
         setattr(p.export, kind, new)
         self.changed()
 
     def set_size(self, size):
         self.project.size = "auto" if size == self.project.sizes[0] else size
-        self.changed()
-
-    def set_format(self, name):
-        self.project.export.format = name
         self.changed()
 
     def set_mix(self, track, gain):
@@ -1407,11 +1452,11 @@ class BootlegApp(App):
         if path.is_dir():
             path /= self.project.default_output.name
         suffix = path.suffix.lower()[1:]
-        if suffix not in (*FORMATS, "wav", "m4a"):
-            raise BootlegError(T("不支持的扩展名 {}，可用 mkv、mp4、mov、wav、m4a", path.suffix or T("（空）")))
-        self.project.follow_output(path, self.compression["sound"])
-        if self.project.format == "wav":
-            self.project.export.video = {}
+        if suffix not in (*FORMATS, "wav", "flac", "m4a"):
+            raise BootlegError(T("不支持的扩展名 {}，可用 mov、mkv、mp4、wav、flac、m4a", path.suffix or T("（空）")))
+        if suffix not in FORMATS and not self.project.tracks:
+            raise BootlegError(T("没有音轨"))
+        self.project.follow_output(path, self.compression.get("aac"))
         self.output = None if path == self.project.default_output else path
         self.changed()
 
@@ -1427,7 +1472,8 @@ class BootlegApp(App):
         try:
             options = self.export_options()
             output = options["output"]
-            if p.cut_only and options["start"] is None and options["end"] is None:
+            if (p.cut_only and not p.sound_only and not p.export.video and not p.export.sound
+                    and options["start"] is None and options["end"] is None):
                 raise BootlegError(T("未设定范围，输出与源文件相同"))
             pipeline.summary(p, **options)  # 先发现设置错误，免得白问一次覆盖
         except BootlegError as e:

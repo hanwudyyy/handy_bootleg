@@ -5,7 +5,7 @@ import pytest
 from bootleg import project, tui
 from test_project import folder, source  # noqa: F401
 from test_tui import (  # noqa: F401
-    SIZE, aligned, assert_palette, change, drop, file_menu, files, finish, method, row, type_in, write,
+    SIZE, aligned, assert_palette, change, drop, file_menu, files, finish, row, type_in, write,
 )
 
 
@@ -42,7 +42,7 @@ async def test_every_kind_of_change(files, size):
         await drop(app, pilot, files / "poster.png")
         changed()
         app.go(tui.EXPORT)
-        await method(app, pilot, "重编码")
+        await change(app, pilot, "vcodec", "H.264")
         changed()
         await type_in(app, pilot, "range", "- 0:30")
         changed()
@@ -67,12 +67,12 @@ async def test_every_kind_of_change(files, size):
         await undo(app, pilot)
         assert "没有可撤销" in app.messages[-1] and saved(app) == states[0]
         app.go(tui.EXPORT)
-        assert row(app, "range").note == "全长" and row(app, "attach").value == "无"
-        assert app.project.method == "copy" and app.project.levels["mic1"].gain == 0
+        assert row(app, "range").value == f"0:00–{tui.brief(app.project.end)}" and row(app, "attach").value == "无"
+        assert not app.project.export.video and app.project.levels["mic1"].gain == 0
 
         await type_in(app, pilot, "range", "- 0:20")  # 撤销之后接着改，再撤销
         await undo(app, pilot)
-        assert saved(app) == states[0] and row(app, "range").note == "全长"
+        assert saved(app) == states[0] and row(app, "range").value == f"0:00–{tui.brief(app.project.end)}"
     assert project.load(app.project.path).text() == states[0]
 
 
@@ -89,10 +89,10 @@ async def test_text_being_typed_and_added_files(files):
         await pilot.press("9")
         await undo(app, pilot)  # 还没生效的文字：只取消编辑
         assert app.focused.id == "options" and saved(app) == state
-        await method(app, pilot, "重编码")
+        await change(app, pilot, "vcodec", "H.264")
         await change(app, pilot, "format", "MOV")
         await undo(app, pilot)
-        assert app.output.name == "名字.mp4" and app.project.export.video
+        assert app.output.name == "名字.mkv" and app.project.export.video
 
         await drop(app, pilot, files / "2.wav")  # 加进来还没对齐的文件也能撤销
         assert len(app.project.files) == 3 and not app.ready
@@ -114,3 +114,19 @@ async def test_not_while_working_and_not_across_projects(files):
         await finish(app, pilot)
         await undo(app, pilot)
         assert "没有可撤销" in app.messages[-1] and app.project.levels["mic1"].gain == -7
+
+
+async def test_codec_steps(files):
+    app = tui.BootlegApp()
+    async with app.run_test(size=SIZE) as pilot:
+        await aligned(app, pilot, files, "A.mp4", "1a.wav")
+        app.go(tui.EXPORT)
+        await change(app, pilot, "format", "MKV")
+        before = saved(app)
+        steps = len(app.history)
+        await pilot.press("home", "right", "right", "left", "left")
+        assert saved(app) == before and len(app.history) == steps
+        await pilot.press("right", "right", "right")
+        assert app.project.sound_only and len(app.history) == steps + 1
+        await undo(app, pilot)
+        assert saved(app) == before and row(app, "format").value == "MKV"

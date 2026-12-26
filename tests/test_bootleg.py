@@ -152,7 +152,7 @@ def test_external_audio_is_bit_exact(media, tmp_path):
 
 def test_positive_offset_pads_silence(media, tmp_path):
     out = pipeline.sync(media / "cam.mp4", media / "rec.wav", tmp_path / "o.mp4", offset_ms=1500)
-    assert ffmpeg.probe(out).audio[0]["codec_name"] == "alac"
+    assert ffmpeg.probe(out).audio[0]["codec_name"] == "pcm_s16le"
     raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-map", "0:a:0",
                           "-f", "s16le", "-"], check=True, capture_output=True).stdout
     _, source = wavfile.read(media / "rec.wav")

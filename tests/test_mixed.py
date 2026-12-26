@@ -9,7 +9,7 @@ import pytest
 from bootleg import cli, ffmpeg, pipeline, project, render, tui
 from test_project import HEVC, SEGMENTS, X264, assert_synced, folder, source  # noqa: F401
 from test_tui import (  # noqa: F401
-    SIZE, aligned, assert_palette, change, drop, files, finish, method, row, screen_text,
+    SIZE, aligned, assert_palette, change, drop, files, finish, row, screen_text,
 )
 
 SMALL = [*X264, "-vf", "scale=80:60,fps=15"]
@@ -199,7 +199,7 @@ async def test_choose_size_in_ui(files):
         assert project.load(app.project.path).size == "80x60"
         await change(app, pilot, "size", "160×120")
         assert app.project.size == "auto"
-        await method(app, pilot, "仅音频")
+        await change(app, pilot, "vcodec", "不输出")
         assert row(app, "size") is None
         assert_palette(app)
 
@@ -247,10 +247,10 @@ async def test_every_step_is_shown_and_cancellable(files, monkeypatch):
             await finish(app, pilot)
             if stop_at:
                 assert app.messages[-1] == "已取消" and stop_at in shown[-1]
-                assert not app.outputs and not (files / "A2_synced.mkv").exists()
+                assert not app.outputs and not (files / "A2_synced.mov").exists()
         order = [next(i for i, x in enumerate(shown) if step in x) for step in ("转换 A2", "空档 1", "合成")]
         assert order == sorted(order)
-    assert app.outputs == [files / "A2_synced.mkv"]
+    assert app.outputs == [files / "A2_synced.mov"]
 
 
 def test_large_photo_is_decoded_once(folder, tmp_path):

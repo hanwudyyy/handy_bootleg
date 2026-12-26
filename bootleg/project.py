@@ -44,7 +44,6 @@ STAMPED = "时间戳"  # 按录音机写入的时间定位
 NAMED = "按文件名"  # 没有任何依据，按文件名顺序首尾相接
 ALONE = "单独"  # 只有这一个录音，就是时间线本身
 MANUAL = "手动"  # match 为此值的文件，重新对齐时保留位置
-METHODS = {"copy": "无重编码", "encode": "重编码", "sound": "仅音频"}  # 导出方式
 NEGLIGIBLE_DRIFT = 0.001  # 秒；文件全长累计漂移小于此值就不重采样
 
 
@@ -188,7 +187,7 @@ class Export:
     format: str = ""  # 空表示没有特意选过；wav 表示只要声音
     fast: bool = True  # 画面需要编码时速度优先
     video: dict = field(default_factory=dict)  # 重编码，compress.Video 的各项；空表示原样复制
-    sound: dict = field(default_factory=dict)  # 重编码，compress.Sound 的各项；空表示无损
+    sound: dict = field(default_factory=dict)  # 重编码，compress.Sound 的各项；空表示按原声和容器决定
 
 
 @dataclass
@@ -433,43 +432,47 @@ class Project:
 
     @property
     def video_format(self):
-        """没有特意选过时的视频格式。图片视频多半要拿去发布，用 mp4。"""
-        return "mkv" if self.videos else "mp4"
+        """默认用 MOV；原样复制时要能装下原片的视频编码。"""
+        clips = self.videos
+        if not clips or self.export.video:
+            return "mov"
+        # 还没对齐时不能按时间选参考片段，先看主视频。
+        clip = clips[0] if len(clips) == 1 or any(c.position is None for c in clips) else self.reference
+        return "mov" if clip.media.video["codec_name"] in ffmpeg.VIDEO_CODECS[".mov"] else "mkv"
 
     @property
     def format(self):
         """导出格式；wav 表示只要声音。"""
-        return self.export.format or ("mkv" if self.videos else "wav")
+        return "wav" if self.sound_only else self.export.format or self.video_format
 
     @property
-    def methods(self):
-        """可选的导出方式：画面是生成的就谈不上无重编码，没有声音就不能只导出音频。"""
-        return [m for m in METHODS if (m != "copy" or self.videos) and (m != "sound" or self.tracks)]
+    def sound_only(self):
+        return self.export.format == "wav" if self.export.format else not self.videos
 
     @property
-    def method(self):
-        if self.format == "wav":
-            return "sound"
-        return "encode" if not self.videos or self.export.video or self.export.sound else "copy"
+    def _sound_extension(self):
+        # 旧工程非空设置里省略 codec 时，沿用 Sound 的默认值 AAC。
+        codec = Sound(**self.export.sound).codec if self.export.sound else "pcm"
+        return {"pcm": "wav", "flac": "flac", "alac": "m4a", "aac": "m4a"}[codec]
 
     def follow_output(self, output, aac=None):
         """按输出文件的扩展名改格式；aac 是换成 .m4a 时用的设置。"""
         ext = Path(output).suffix.lower()[1:]
-        if ext == "m4a":
-            self.export.sound = {**(aac or {}), "codec": "aac"} if self.export.sound.get("codec") != "aac" else self.export.sound
-        elif ext == "wav" and self.export.sound.get("codec") == "aac":
-            self.export.sound = {}
-        self.export.format = "wav" if ext == "m4a" else ext
+        if ext not in ("wav", "flac", "m4a"):
+            self.export.format = ext
+            return
+        self.export.format = "wav"
+        if ext != self._sound_extension:
+            self.export.sound = {"wav": {}, "flac": {"codec": "flac"}, "m4a": {**(aac or {}), "codec": "aac"}}[ext]
 
     @property
     def cut_only(self):
-        """只有一段视频、没有录音也没调过电平：声音画面都能原样复制。"""
-        return (len(self.videos) == 1 and not self.mics and all(self.levels[t] == Level() for t in ORIGINALS)
-                and self.format != "wav" and not self.export.video and not self.export.sound)
+        """只有一段视频、没有录音也没调过电平，可以原样复制声音。"""
+        return len(self.videos) == 1 and not self.mics and all(self.levels[t] == Level() for t in ORIGINALS)
 
     @property
     def extension(self):
-        return "m4a" if self.format == "wav" and self.export.sound.get("codec") == "aac" else self.format
+        return self._sound_extension if self.sound_only else self.format
 
     @property
     def default_output(self):
@@ -478,7 +481,8 @@ class Project:
         name = first.file.resolve().stem
         if self.path.stem.startswith(name):  # 同名的素材，工程叫“名字 2”，成片也要分开
             name = self.path.stem
-        return self.path.resolve().with_name(f"{name}{'_cut' if self.cut_only else '_synced'}.{self.extension}")
+        cut = self.cut_only and not self.sound_only and not self.export.video and not self.export.sound
+        return self.path.resolve().with_name(f"{name}{'_cut' if cut else '_synced'}.{self.extension}")
 
     def export_options(self):
         """保存的设置 → render.export 的参数。"""
@@ -487,13 +491,13 @@ class Project:
             mix = {t: saved.mix[t] for t in tracks if t in saved.mix}
             if len(mix) < 2:
                 raise BootlegError(T("混音至少需要两条音轨，请填写它们的 dB 数"))
-        picture = self.videos and self.format != "wav"
+        sound_only = self.sound_only
         return dict(
             audio=audio, mix=mix, fill=saved.fill, fast=saved.fast,
-            attach=[] if self.format == "wav" else [t for t in tracks if t != audio and t in saved.attach],
+            attach=[] if sound_only else [t for t in tracks if t != audio and t in saved.attach],
             start=parse_time(saved.start) if saved.start else None,
             end=parse_time(saved.end) if saved.end else None,
-            **{k: v for k, v in (("video", picture and saved.video), ("sound", saved.sound)) if v})
+            **{k: v for k, v in (("video", not sound_only and saved.video), ("sound", saved.sound)) if v})
 
     def check(self):
         """确认工程可以用来渲染，并把时间线 0 秒对到第一段画面。"""

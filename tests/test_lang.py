@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 from rich.cells import cell_len
 
-from bootleg import cli, lang, project, settings, tui
+from bootleg import cli, lang, settings, tui
 from bootleg.english import ENGLISH
 from test_project import folder, source  # noqa: F401
-from test_tui import SIZE, drop, files, finish, method, reach, screen_text, write  # noqa: F401
+from test_tui import SIZE, drop, files, finish, reach, screen_text, write  # noqa: F401
 
 CHINESE = re.compile("[一-鿿，。、；：（）？“”]")
 INTERNAL = {r"[/\s,，]+"}  # 不给用户看的
@@ -125,9 +125,10 @@ async def test_interface(files, monkeypatch, size):
         await pilot.press("n", "enter")
         await look(pilot, "空档")
         await pilot.press("escape", "tab")
-        for name in app.project.methods:
-            await method(app, pilot, project.METHODS[name])
+        for name in ("No re-encoding", "H.265", "H.264", "Off"):
+            assert app.focused.current.value == name
             await look(pilot, name)
+            await pilot.press("right")
         await pilot.press("question_mark")
         await look(pilot, "按键")
         text = app.screen.query_one("VerticalScroll Static")

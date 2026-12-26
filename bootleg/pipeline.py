@@ -9,14 +9,19 @@ from .lang import T
 from .project import Clip, Project, solve
 
 
+def _copy_all(project, output, options):
+    return (project.cut_only and Path(output).suffix.lower() not in render.SOUND_ONLY
+            and not options.get("video") and not options.get("sound"))
+
+
 def export(project, output, overwrite=False, dry_run=False, log=print, run=ffmpeg.run, force=False, **options):
-    """导出工程；options 来自 project.export_options()。只有一段视频时等于裁剪，声音画面都原样复制。
+    """导出工程；options 来自 project.export_options()。单段视频且声画都原样复制时走裁剪流程。
 
     空间不够时不开始，除非 force。
     """
     if not dry_run and not force and (short := shortage(project, output, **options)):
         raise BootlegError(T("{}。确定要继续请加 --force", short))
-    if not project.cut_only:
+    if not _copy_all(project, output, options):
         return render.export(project, output, dry_run=dry_run, overwrite=overwrite, log=log, run=run, **options)
     return cut(project.videos[0].file, output, options["start"], options["end"], dry_run, overwrite, log, run)
 
@@ -24,10 +29,11 @@ def export(project, output, overwrite=False, dry_run=False, log=print, run=ffmpe
 def needs(project, output, **options):
     """估算 (成片, 中间文件) 的字节数。"""
     project.check()
-    if project.cut_only:
-        media = project.videos[0].media
-        part = min(options["end"] or media.duration, media.duration) - (options["start"] or 0)
-        return media.path.stat().st_size * max(0, part) / media.duration, 0
+    if _copy_all(project, output, options):
+        clip = project.videos[0]
+        part = min(options["end"] or project.end, project.end) - (options["start"] or 0)
+        rate = render.video_bitrate(clip) + sum(int(s.get("bit_rate", 0)) for s in clip.media.audio)
+        return rate * max(0, part) / 8, 0
     size, _, extra = render.sizes(project, output, **options)
     return size, extra
 
@@ -47,8 +53,11 @@ def shortage(project, output, **options):
 
 def summary(project, output, **options):
     """导出前的摘要：[(项目, 内容)]。"""
-    if project.cut_only:
-        return [(T("总长"), render.clock(project.end)), (T("处理"), T("只裁剪，画面和声音都原样复制"))]
+    if _copy_all(project, output, options):
+        part = min(options["end"] or project.end, project.end) - (options["start"] or 0)
+        if part <= 0:
+            raise BootlegError(T("时间范围无效：起点必须早于终点，且在总长 {:.3f} 秒以内", project.end))
+        return [(T("总长"), render.clock(part)), (T("处理"), T("只裁剪，画面和声音都原样复制"))]
     return render.describe(project, output, **options)
 
 
@@ -125,8 +134,6 @@ def sync(video, audio, output=None, offset_ms=None, fix_drift=False, keep_origin
     with temp.Space(None if dry_run else Path(output or video.file).parent) as tmp:
         project = Project(Path(tmp, "sync.toml"), [video], [audio], [])
         project.export.attach = ["original"] if keep_original else []
-        if audio.media.audio[0]["codec_name"].startswith("pcm_f"):
-            project.export.sound = {"codec": "pcm", "depth": 32}  # 超过 0 dB 的部分也完整保留
         if output:
             project.follow_output(output)
         adjust(project)

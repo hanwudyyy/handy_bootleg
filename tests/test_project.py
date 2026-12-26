@@ -114,6 +114,8 @@ def test_positions_and_drift(show):
 @pytest.mark.parametrize("ext", ["mkv", "mp4", "mov"])
 def test_export_is_lossless_and_synced(show, folder, source, tmp_path, ext):
     out = render.export(show, tmp_path / f"o.{ext}", "mic1", ["original", "mic2"])
+    streams = ffmpeg.probe(out).audio
+    assert [s["codec_name"] for s in streams] == ["pcm_s16le", "flac" if ext == "mkv" else "alac", "pcm_f32le"]
     got = packets(out)
     parts = [packets(folder / f"{n}.mp4") for n in "ABC"]
     fill = len(got) - sum(map(len, parts))
@@ -410,7 +412,8 @@ def test_describe(show, tmp_path):
     rows = dict(render.describe(show, tmp_path / "o.mkv", "mic1", ["original"]))
     assert rows["总长"] == "0:01:35" and rows["空档"].startswith("1 个，共 0:00:15")
     assert rows["无录音"] == "机位1 0:00:05，静音"
-    assert "会削顶" in dict(render.describe(show, tmp_path / "o.mkv", "mic2"))["峰值"]
+    assert "float 会保留" in dict(render.describe(show, tmp_path / "o.mkv", "mic2"))["峰值"]
+    assert "会削顶" in dict(render.describe(show, tmp_path / "o.mkv", "mic2", sound={"codec": "flac"}))["峰值"]
     with pytest.raises(BootlegError, match="时间范围"):
         render.describe(show, tmp_path / "o.mkv", start=50, end=40)
 
@@ -482,3 +485,84 @@ def test_bad_export_section_is_reported(show, tmp_path, line):
     path.write_text(show.path.read_text() + f"\n[export]\n{line}\n")
     with pytest.raises(BootlegError, match="无法读取工程文件"):
         project.load(path)
+
+
+def test_default_container(tmp_path):
+    clip = project.Clip(tmp_path / "camera.mp4", 0)
+    clip.media = ffmpeg.Media(clip.file, "mp4", 1, 0, [
+        {"codec_type": "video", "disposition": {"attached_pic": 0}, "codec_name": "h264"}])
+    p = project.Project(tmp_path / "show.toml", [clip], [], [])
+    assert p.cut_only and p.default_output == tmp_path / "camera_cut.mov"
+    clip.media.video["codec_name"] = "vp9"
+    assert p.format == "mkv"
+    p.export.video = {"codec": "h265"}
+    assert p.cut_only and p.default_output.name == "camera_synced.mov"
+    p.export.format = "mp4"
+    p.export.video = {}
+    assert p.extension == "mp4"
+    p.export.sound = {"codec": "aac"}
+    assert p.cut_only and p.default_output.name == "camera_synced.mp4"
+    p.levels["original"].gain = 1
+    assert not p.cut_only
+    p.levels["original"] = project.Level()
+    p.mic1.append(project.Clip(tmp_path / "mic.wav", 0))
+    assert not p.cut_only
+    p.mic1.clear()
+    p.video2.append(project.Clip(tmp_path / "other.mp4"))
+    assert not p.cut_only
+    p.export = project.Export()
+    assert p.extension == "mkv"  # 第二段还没定位
+
+
+def test_audio_extensions(tmp_path):
+    mic = project.Clip(tmp_path / "mic.wav", 0)
+    mic.media = ffmpeg.Media(mic.file, "wav", 1, 0, [{"codec_type": "audio"}])
+    p = project.Project(tmp_path / "show.toml", [], [mic], [])
+    assert p.sound_only and p.default_output.name == "mic_synced.wav"
+    assert p.video_format == "mov"
+    p.export.video = {"codec": "h264", "software": True}
+    for codec, ext in (("flac", "flac"), ("alac", "m4a"), ("aac", "m4a"), ("pcm", "wav")):
+        p.export.sound = {"codec": codec, "rate": 44100}
+        assert p.default_output.name == f"mic_synced.{ext}"
+        p.follow_output(f"x.{ext.upper()}")
+        assert p.export.sound == {"codec": codec, "rate": 44100}
+        assert p.export.format == "wav" and "video" not in p.export_options()
+    p.follow_output("x.flac")
+    assert p.extension == "flac" and p.export.sound["codec"] == "flac"
+    p.follow_output("x.m4a", {"kbps": 192})
+    assert p.export.sound == {"codec": "aac", "kbps": 192}
+    p.follow_output("x.wav")
+    assert p.extension == "wav" and not p.export.sound
+    p.follow_output("x.mov")
+    assert not p.sound_only and p.export_options()["video"] == p.export.video
+
+
+@pytest.mark.parametrize("fmt", ["mkv", "mov", "mp4", "wav"])
+def test_export_compatibility(tmp_path, fmt):
+    path = tmp_path / "show.toml"
+    old = f'''[[video]]
+file = "camera.mp4"
+[export]
+format = "{fmt}"
+video = {{ codec = "h264", rate = 6.5, height = 720 }}
+sound = {{}}
+fast = false
+'''
+    p = project.load(path, old)
+    assert p.format == fmt and not p.export.fast and p.export.sound == {}
+    assert project.Video(**p.export.video) == project.Video("h264", 6.5, 720)
+    assert project.load(path, p.text()).export == p.export
+    aac = project.load(path, old.replace("sound = {}", "sound = { kbps = 192 }"))
+    assert aac.extension == ("m4a" if fmt == "wav" else fmt)
+    assert project.load(path, aac.text()).export.sound == {"kbps": 192}
+    p.export.video.update(depth="422-10", half=True, software=True)
+    p.export.sound = {"codec": "alac", "depth": 16, "rate": 44100}
+    p.save()
+    assert project.load(path).export == p.export
+
+
+@pytest.mark.parametrize("line", ['video = { depth = "444-10" }', 'video = { half = 1 }',
+                                  'video = { software = "yes" }', 'sound = { codec = "alac", depth = 32 }'])
+def test_invalid_encoding(tmp_path, line):
+    with pytest.raises(BootlegError):
+        project.load(tmp_path / "show.toml", f'[[video]]\nfile = "a.mp4"\n[export]\n{line}')

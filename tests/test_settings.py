@@ -42,7 +42,7 @@ async def test_asks_once_and_leaves_the_footage_alone(show, tmp_path, size):
         await type_in(app, pilot, "range", "- 0:05")
         await pilot.press("f6")
         await finish(app, pilot)
-        assert app.outputs == [home / "A_synced.mkv"] and app.outputs[0].exists()
+        assert app.outputs == [home / "A_synced.mov"] and app.outputs[0].exists()
     assert sorted(show.iterdir()) == before  # 素材文件夹里什么都没多
     assert settings.folder() == str(home) and settings.recent() == [home / "A.toml"]
 
@@ -87,7 +87,7 @@ async def test_same_names_from_different_shows(show, tmp_path):
         app = tui.BootlegApp()
         async with app.run_test(size=SIZE) as pilot:
             await aligned(app, pilot, folder, "A.mp4", "mic.wav")
-            assert app.project.path == home / f"{want}.toml" and app.project.default_output == home / f"{want}_synced.mkv"
+            assert app.project.path == home / f"{want}.toml" and app.project.default_output == home / f"{want}_synced.mov"
     app = tui.BootlegApp()
     async with app.run_test(size=SIZE) as pilot:  # 同一个素材再来一次，先问
         await drop(app, pilot, other / "A.mp4", other / "mic.wav")

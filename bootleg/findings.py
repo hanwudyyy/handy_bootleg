@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from . import levels, render
+from .compress import Sound
 from .ffmpeg import BootlegError
 from .lang import T
 from .project import MANUAL, MICS, NAMED, ORIGINALS, STAMPED, TRACK_NAMES
@@ -93,17 +94,19 @@ def _picture(p):
 
 def _sound(p):
     mics = [t for t in p.tracks if t not in ORIGINALS]
-    used = {p.export.audio, *p.export.attach, *(p.export.mix if p.export.audio == "mix" else ())}
+    used = {p.sound, *([] if p.sound_only else p.export.attach)}
+    sound = Sound(**p.export.sound) if p.export.sound else None
     clean = True
     for track in p.tracks:
         name = T(TRACK_NAMES[track])
         peak = levels.peak_after(p, track)
-        if peak > 0.05 and (track in mics or not mics or track in used):
-            clean = False
-            if p.export.sound.get("depth") == 32 and p.export.sound["codec"] == "pcm":
+        if (peak > 0.05 and (track in mics or not mics or track in used)
+                and not render._copied(p, track, p.default_output, sound, track != p.sound)):
+            if render._sound(p, track, p.default_output, sound, None, p.export.fill).float:
                 yield Finding("·", T("{}峰值 {} dB，float 会保留，但直接播放会爆", name, levels.signed(peak)))
-                continue
-            yield Finding("!", T("{}导出会削顶（峰值 {} dB）", name, levels.signed(peak)))
+            else:
+                clean = False
+                yield Finding("!", T("{}导出会削顶（峰值 {} dB）", name, levels.signed(peak)))
         if track in ORIGINALS and mics:
             continue
         spots = levels.clip_spots(levels.summary(p, track)[2])

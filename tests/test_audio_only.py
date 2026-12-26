@@ -13,7 +13,7 @@ from bootleg.ffmpeg import BootlegError
 from test_bootleg import SR, music
 from test_project import folder, show, created, source, stereo  # noqa: F401
 from test_tui import (  # noqa: F401
-    SIZE, aligned, assert_palette, change, drop, files, finish, method, pick, reach, row, screen_text, type_in,
+    SIZE, aligned, assert_palette, change, drop, files, finish, pick, reach, row, screen_text, type_in,
 )
 
 
@@ -163,10 +163,11 @@ async def test_audio_only_flow(files):
         assert app.ready and app.project.path.name == "1a.toml"
         await pilot.press("f6")
         await pilot.pause()
-        assert app.project.method == "sound" and row(app, "vcodec") is None and row(app, "format").value == "WAV"
+        assert app.project.sound_only and row(app, "vcodec").value == "不输出" and row(app, "format").value == "WAV"
         assert_palette(app)
         await pilot.press("f6")
         await finish(app, pilot)
+        assert app.outputs, app.messages[-1]
         wav = app.outputs[0]
         assert wav.name == "1a_synced.wav" and ffmpeg.probe(wav).video is None
 
@@ -190,26 +191,28 @@ async def test_audio_only_flow(files):
         assert_palette(app)
 
         app.go(tui.EXPORT)
-        await method(app, pilot, "重编码")
-        assert app.project.format == "mp4" and app.target.suffix == ".mp4"
+        await change(app, pilot, "vcodec", "H.264")
+        assert app.project.format == "mov" and app.target.suffix == ".mov"
         assert row(app, "pictures").value == "2 段，图片 1 张"
         await type_in(app, pilot, "range", "0:00 - 30")
         await pilot.press("f6")
         await finish(app, pilot)
+    assert len(app.outputs) == 2, app.messages[-1]
     out = app.outputs[1]
     assert [center(out, t) for t in (19, 21)] == ["red", "black"]
-    assert project.load(files / "1a.toml").export.format == "mp4"
+    assert project.load(files / "1a.toml").export.format == "mov"
 
 
 async def test_wav_from_video_only(files):
     app = tui.BootlegApp()
     async with app.run_test(size=SIZE) as pilot:
         await aligned(app, pilot, files, "A.mp4")
-        await method(app, pilot, "仅音频")
+        await change(app, pilot, "vcodec", "不输出")
         await pilot.press("f6")  # 不裁剪也可以
         await finish(app, pilot)
         await type_in(app, pilot, "output", str(files / "own.mov"))
         assert app.project.format == "mov" and app.project.cut_only
+    assert app.outputs, app.messages[-1]
     assert app.outputs[0].suffix == ".wav" and abs(ffmpeg.probe(app.outputs[0]).duration - 30) < 0.1
 
 
@@ -240,7 +243,7 @@ async def test_picture_size_in_ui(files):
     async with app.run_test(size=SIZE) as pilot:
         await aligned(app, pilot, files, "2.wav")
         app.go(tui.EXPORT)
-        await method(app, pilot, "重编码")
+        await change(app, pilot, "vcodec", "H.264")
         assert row(app, "size").value == "1920×1080"
         await reach(app, pilot, "size")
         await pilot.press("right", "right")
@@ -279,3 +282,40 @@ async def test_one_picture_in_several_narrow_gaps(files):
             assert app.gap == number
             await drop(app, pilot, files / "poster.png")
         assert [app.project.gap_picture(i).name for i in range(1, len(gaps) + 1)] == ["poster.png"] * len(gaps)
+
+
+@pytest.mark.parametrize("codec,ext,depth", [
+    ("flac", "flac", 16), ("flac", "flac", 24), ("alac", "m4a", 16), ("alac", "m4a", 24)])
+def test_lossless_audio_only(tmp_path, codec, ext, depth):
+    source = tmp_path / "mic.wav"
+    wavfile.write(source, 96000, np.arange(96000, dtype=np.int16))
+    p = project.Project(tmp_path / "p.toml", [], [project.Clip(source, 0)], [])
+    p.save()
+    args = ["export", str(p.path), "--audio-codec", codec, "--audio-rate", "44100"]
+    assert cli.main([*args, "--audio-depth", str(depth)]) == 0
+    made = ffmpeg.probe(tmp_path / f"mic_synced.{ext}")
+    assert not made.video and len(made.audio) == 1 and abs(made.duration - 1) < 0.001
+    stream = made.audio[0]
+    assert (stream["codec_name"], int(stream["bits_per_raw_sample"]), stream["sample_rate"]) == (codec, depth, "44100")
+    assert cli.main([*args, "--audio-depth", "32", "-y"]) == 1
+
+
+def test_pcm_processing_and_compressed_source(tmp_path):
+    wav = tmp_path / "mic.wav"
+    samples = np.arange(48000, dtype=np.int16)
+    wavfile.write(wav, 48000, samples)
+    p = project.Project(tmp_path / "p.toml", [], [project.Clip(wav, 0)], [])
+    out = render.export(p, tmp_path / "same.wav")
+    assert ffmpeg.probe(out).audio[0]["codec_name"] == "pcm_s16le"
+    assert np.array_equal(pcm(out)[::2], samples.astype(np.int32) << 16)
+    p.levels["mic1"].gain = -3
+    assert ffmpeg.probe(render.export(p, tmp_path / "gain.wav")).audio[0]["codec_name"] == "pcm_s24le"
+    p.levels["mic1"].gain = 0
+    flac = render.export(p, tmp_path / "recording.flac")
+    p.mic1 = [project.Clip(flac, 0)]
+    assert ffmpeg.probe(render.export(p, tmp_path / "decoded.wav")).audio[0]["codec_name"] == "pcm_s24le"
+    for ext, codec in (("mov", "alac"), ("mp4", "alac"), ("mkv", "flac")):
+        out = render.export(p, tmp_path / f"still.{ext}", video={"codec": "h264", "software": True, "height": 720})
+        made = ffmpeg.probe(out)
+        assert made.video["height"] == 720 and made.video["codec_name"] == "h264"
+        assert made.audio[0]["codec_name"] == codec and made.audio[0]["bits_per_raw_sample"] == "24"

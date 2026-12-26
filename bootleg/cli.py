@@ -56,7 +56,6 @@ def build_parser():
     info.add_argument("files", nargs="+")
 
     output = argparse.ArgumentParser(add_help=False)
-    output.add_argument("-o", "--output", help=T("输出路径（.mkv / .mp4 / .mov）"))
     output.add_argument("--start", type=parse_time, metavar="TIME", help=T("起始时间，以原视频为准"))
     output.add_argument("--end", type=parse_time, metavar="TIME", help=T("结束时间，以原视频为准"))
     output.add_argument("--dry-run", action="store_true", help=T("只计算并打印 ffmpeg 命令"))
@@ -64,10 +63,12 @@ def build_parser():
 
     cut = commands.add_parser("cut", parents=[output], help=T("按关键帧无损裁剪"))
     cut.add_argument("video")
+    cut.add_argument("-o", "--output", help=T("输出路径（.mkv / .mp4 / .mov）"))
 
     sync = commands.add_parser("sync", parents=[output, _encoding()], help=T("对齐外部录音并合并，默认无损"))
     sync.add_argument("video")
     sync.add_argument("audio")
+    sync.add_argument("-o", "--output", help=T("输出路径，默认 .mov；.wav、.flac、.m4a 只要声音"))
     sync.add_argument("--offset", type=float, metavar="MS", dest="offset_ms",
                       help=T("手动指定偏移（毫秒）；正值 = 录音比视频晚开始"))
     sync.add_argument("--fix-drift", action="store_true", help=T("漂移现在总会修正，保留这个参数只为兼容以前的命令"))
@@ -175,7 +176,7 @@ def _add_project_commands(commands):
 
     export = commands.add_parser("export", parents=[audio, _encoding()], help=T("工程：导出成片"),
                                  description=T("没写的参数用工程里保存的设置（在界面的导出页调整）；写了的只管这一次。"))
-    export.add_argument("-o", "--output", help=T("输出路径，默认在工程旁边（.mkv / .mp4 / .mov；.wav、.m4a 只要声音）"))
+    export.add_argument("-o", "--output", help=T("输出路径，默认在工程旁边（.mov / .mkv / .mp4；.wav、.flac、.m4a 只要声音）"))
     export.add_argument("--attach", nargs="+", choices=[*project.TRACKS, "none"],
                         help=T("附带的其他音轨，可在播放器里切换；none 为不附带"))
     export.add_argument("--start", type=parse_time, metavar="TIME", help=T("起始时间，以时间线为准"))
@@ -193,13 +194,17 @@ def _encoding():
     small.add_argument("--video-bitrate", type=_bitrate, metavar="RATE",
                        help=T("high、mid（默认）、low，按画面大小换算；或 Mbps 数，如 12"))
     small.add_argument("--video-height", type=int, choices=compress.HEIGHTS, help=T("缩小到 4K、1080p 或 720p"))
+    small.add_argument("--video-depth", choices=compress.PIXELS, help=T("位深和色度采样，默认尽量与源相同"))
+    small.add_argument("--video-fps", choices=("source", "half"), help=T("原帧率，或在原片至少 47 fps 时减半"))
+    small.add_argument("--video-encoder", choices=("hardware", "software"), help=T("默认优先使用硬件编码"))
     small.add_argument("--video-speed", choices=("fast", "standard"),
                        help=T("画面需要编码时：fast（默认）速度优先，standard 为编码器的标准设置"))
     small = parser.add_argument_group(T("音频重编码"))
-    small.add_argument("--audio-codec", choices=("aac", "pcm", "lossless"))
+    small.add_argument("--audio-codec", choices=("pcm", "flac", "alac", "aac", "lossless", "source"),
+                       help=T("lossless 按容器选择 FLAC 或 ALAC；source 与源同规格，不用工程里保存的设置"))
     small.add_argument("--audio-bitrate", type=int, choices=compress.KBPS, help=T("AAC 的 kbps，默认 256"))
     small.add_argument("--audio-depth", type=int, choices=compress.DEPTHS,
-                       help=T("PCM 的位深，默认 24；32 为浮点，超过 0 dB 也不会削顶"))
+                       help=T("PCM、FLAC、ALAC 的位深；仅 PCM 支持 32 位浮点"))
     small.add_argument("--audio-rate", type=int, choices=compress.SAMPLE_RATES, help=T("采样率，只降不升"))
     return parser
 
@@ -237,25 +242,49 @@ def _options(p, args):
 def _compression(p, args):
     """把重编码的参数并进 p.export；没给编码时从其他参数推断。"""
     take = lambda **names: {k: v for k, name in names.items() if (v := args[name]) is not None}
-    video = take(codec="video_codec", rate="video_bitrate", height="video_height")
+    video = take(codec="video_codec", rate="video_bitrate", height="video_height", depth="video_depth")
+    if args["video_fps"]:
+        video["half"] = args["video_fps"] == "half"
+    if args["video_encoder"]:
+        video["software"] = args["video_encoder"] == "software"
     sound = take(codec="audio_codec", kbps="audio_bitrate", depth="audio_depth", rate="audio_rate")
     codec = sound.get("codec")
-    if "kbps" in sound and ("depth" in sound or codec == "pcm"):
-        raise ffmpeg.BootlegError(T("--audio-bitrate 只用于 AAC，PCM 请用 --audio-depth"))
+    if "kbps" in sound and ("depth" in sound or codec not in (None, "aac")):
+        raise ffmpeg.BootlegError(T("--audio-bitrate 只用于 AAC"))
     if codec == "aac" and "depth" in sound:
-        raise ffmpeg.BootlegError(T("--audio-depth 只用于 PCM，AAC 请用 --audio-bitrate"))
-    if (video.get("codec") == "copy" and len(video) > 1) or (codec == "lossless" and len(sound) > 1):
-        raise ffmpeg.BootlegError(T("copy、lossless 不能与其他重编码参数一起使用"))
+        raise ffmpeg.BootlegError(T("--audio-depth 只用于 PCM、FLAC、ALAC"))
+    if video.get("codec") == "copy" and len(video) > 1:
+        raise ffmpeg.BootlegError(T("copy 不能与其他视频重编码参数一起使用"))
+    if codec == "source" and len(sound) > 1:
+        raise ffmpeg.BootlegError(T("source 不能与其他音频重编码参数一起使用"))
     if args["video_speed"]:
         p.export.fast = args["video_speed"] == "fast"
     if video:
-        p.export.video = {} if video.get("codec") == "copy" else {"codec": "h265", **p.export.video, **video}
-    if sound:
+        if video.get("codec") == "copy":
+            if not p.videos:
+                raise ffmpeg.BootlegError(T("图片画面只能使用 H.264"))
+            p.export.video = {}
+        else:
+            p.export.video = {"codec": "h265" if p.videos else "h264", **p.export.video, **video}
+    if codec == "source":
+        p.export.sound = {}
+    elif sound:
         saved = p.export.sound.get("codec") or ("pcm" if p.format == "wav" else None)
-        codec = codec or ("aac" if "kbps" in sound else "pcm" if "depth" in sound else saved)
+        if codec == "lossless":
+            codec = "alac" if p.extension in ("mov", "mp4", "m4a") else "flac"
+        if not codec:
+            if "kbps" in sound:
+                codec = "aac"
+            elif "depth" in sound and saved not in ("flac", "alac"):
+                codec = "pcm"
+            else:
+                codec = saved
         if not codec:
             raise ffmpeg.BootlegError(T("--audio-rate 需要与 --audio-codec 一起使用"))
-        p.export.sound = {} if codec == "lossless" else {**p.export.sound, **sound, "codec": codec}
+        saved_sound = dict(p.export.sound)
+        if codec in ("flac", "alac") and saved_sound.get("depth") == 32:
+            saved_sound.pop("depth")
+        p.export.sound = {**saved_sound, **sound, "codec": codec}
 
 
 def print_project(p):

@@ -63,10 +63,10 @@ There are four pages; switch with Tab / Shift+Tab. Everything can be done from t
 3. **Timeline**: where the video and each mic start and end. Switch between videos here when there are several; see [Several cameras](#several-cameras).
    With the cursor in a gap, drag an image in, or press Enter to choose black or an image. The same image can be used in several places. When gaps share one cell, N steps through them.
    Without video, set the pictures here: move the cursor, press Enter, choose Split at the cursor, then drag in an image. Several images can be used.
-4. **Export**: choose the export method with ←→; all its parameters are listed below. Grey ones describe the source or are determined by it and cannot be changed. A system notification appears when the export is done.
-   - **No re-encoding** (default): the video is copied; the recording is stored as FLAC (mkv) or ALAC (mp4, mov). When the clips differ in format, the files to be converted are listed.
-   - **Re-encode**: codec, bitrate and resolution for video; codec, bitrate or bit depth and sample rate for audio. The two are independent, and you can change only one; see [Re-encoding](#re-encoding).
-   - **Audio only**: PCM (wav) or AAC (m4a).
+4. **Export**: three groups, Video, Audio and Container; see [Re-encoding](#re-encoding) and [Output formats](#output-formats). ←→ changes a value and Enter lists all choices. Grey parameters describe the source and cannot be changed. A system notification appears when the export is done.
+   - **Video**: the codec is No re-encoding (default, copied), H.265, H.264 or Off. With H.265 or H.264 you can change the encoder, bit depth, resolution, frame rate and bitrate. When the clips differ in format, the files to be converted are listed.
+   - **Audio**: PCM, lossless compression (FLAC in MKV, ALAC in MOV and MP4) or AAC, in the format of the source by default. With a single video and no recording, the sound can also be copied.
+   - **Container**: MOV (default), MKV or MP4. When Video is Off, the audio codec decides: PCM gives WAV, FLAC gives FLAC, ALAC and AAC give M4A.
 
 | Key | Action |
 |---|---|
@@ -123,7 +123,7 @@ F1 keys, F2 / F3 change page, F4 preview, F5 align, F6 export (first press opens
 # Show the streams
 bootleg info show.mp4 recorder.wav
 
-# Align automatically and merge; writes show_synced.mkv
+# Align automatically and merge; writes show_synced.mov
 bootleg sync show.mp4 recorder.wav
 
 # Show the offset, confidence and commands without writing a file
@@ -147,8 +147,8 @@ bootleg cut show.mp4 --start 00:03:10 --end 01:45:00
 
 Times are written as `90`, `01:30` or `00:01:30.5` and always refer to the original video. Existing output files are not overwritten unless `-y` is given.
 
-**Audio format**: 32-bit float recordings are written as 32-bit float by default, keeping everything above 0 dB; other recordings are stored losslessly as FLAC / ALAC.
-For a smaller file, use `--audio-codec lossless` (24-bit; anything above 0 dB is clipped, with a warning) or `--audio-bitrate 256`.
+**Audio format**: the format of the recording by default. 32-bit float recordings are written as 32-bit float, keeping everything above 0 dB.
+For a smaller file, use `--audio-codec lossless` (FLAC or ALAC, 24-bit at most; anything above 0 dB is clipped, with a warning) or `--audio-bitrate 256`.
 
 **Sign of the offset**: positive = the recording starts after the video (silence is added at the start); negative = the recording starts first (its beginning is trimmed).
 
@@ -239,29 +239,35 @@ bootleg switch show.toml 14:10 --remove    # remove the switch in effect at 14:1
 ## Re-encoding
 
 A copied export is as large as the source. To upload or share, reduce the size at the final export; video and audio are chosen separately, and neither is compressed by default
-(if the project has re-encoding saved and you want a plain copy this time, use `--video-codec copy` and `--audio-codec lossless`):
+(if the project has re-encoding saved and you want a plain copy this time, use `--video-codec copy` and `--audio-codec source`):
 
 ```bash
 bootleg export show.toml -o small.mp4 --video-bitrate mid --audio-bitrate 256
 bootleg export show.toml -o small.mp4 --video-codec h264 --video-bitrate 12 --video-height 1080
+bootleg export show.toml -o small.mov --video-codec h265 --video-fps half --video-encoder software
 bootleg export show.toml -o show.wav --audio-depth 16 --audio-rate 44100      # audio only, PCM
+bootleg export show.toml -o show.flac                                         # audio only, FLAC
 bootleg export show.toml -o show.m4a --audio-bitrate 320                      # audio only, AAC
 ```
 
 **Video**
-- **Codec**: H.264, which works on more old devices, or H.265, which is smaller. The interface defaults to H.264, the command line to H.265. 10-bit sources stay 10-bit with H.265; with H.264 they become 8-bit, and HDR becomes standard dynamic range.
+- **Codec**: H.265, which is smaller, or H.264, which works on more old devices. The command line uses H.265 when only other options are given.
+- **Encoder**: the Mac's hardware encoder by default. Software encoding (x265, x264; `--video-encoder software`) is much slower.
+  On an M5 with a 4K 50 fps 4:2:2 10-bit source, hardware runs at about 1.3× real time, x264 at 0.3 to 0.4× and x265 at 0.13×. Without a hardware encoder, only software encoding is available.
+- **Bit depth** (`--video-depth`): 10-bit 4:2:2, 10-bit 4:2:0 or 8-bit 4:2:0. The default is the closest to the source, and it can only be reduced. Hardware H.264 supports 8-bit 4:2:0 only.
+  HDR sources stay HDR in 10-bit and become standard dynamic range in 8-bit.
 - **Bitrate**: by default calculated from the picture size and frame rate: about 8 Mbps for 1080p at 50 fps with H.265, half as much again for H.264. In the interface, ←→ steps through the values or you can type a value in Mbps;
   the command line also accepts `high`, `mid` and `low`, where high and low are twice and half of mid.
 - **Resolution**: can be reduced to 4K, 1080p or 720p; never enlarged.
-- **Encoding speed**: Fast by default, at least a third faster for 4K with almost no measured difference in quality. For the encoder's standard settings, choose Standard or add
-  `--video-speed standard`. The setting also applies when converting clips in a different format.
-- The Mac's hardware encoder is used. Without one, x265 / x264 is used, which is much slower and has no encoding speed setting. All pictures are re-encoded, so the start is exact and does not move back to a keyframe.
+- **Frame rate** (`--video-fps half`): sources of at least 47 fps can be halved, for example from 50 to 25 fps. Sync and total length do not change.
+- Hardware encoding favours speed by default. For the encoder's standard settings, add `--video-speed standard`. The setting also applies when converting clips in a different format.
+- All pictures are re-encoded, so the start is exact and does not move back to a keyframe.
   The positions of video switches do not change. The temporary space needed is about the size of the result.
 
 **Audio** (the main track and the extra tracks use the same format, except a copied original; see “Good to know”)
 - **AAC**: 320, 256, 192 or 128 kbps, at 48 or 44.1 kHz.
 - **PCM**: 16-bit, 24-bit or 32-bit float, at 96, 48 or 44.1 kHz. Dither is added when reducing to 16-bit.
-  The bitrate follows from the bit depth and sample rate and is shown in the interface and the summary; for example, 24-bit at 96 kHz is 4608 kbps.
+- **FLAC, ALAC**: lossless compression, 16-bit or 24-bit; they cannot store 32-bit float. `--audio-codec lossless` picks the one that suits the container.
 - **16-bit, 24-bit or float**: 24-bit holds at most 0 dB and clips anything above; it is enough when the gain is set properly (peak not above 0 dB).
   32-bit float also keeps everything above 0 dB, which suits results that will be processed further; files are a third larger.
 - The sample rate can only be reduced; the interface lists only rates below that of the recording.
@@ -289,15 +295,17 @@ bootleg export live.toml -o live.mp4                      # make a video with th
 
 ## Output formats
 
-| Container | Codec of external recordings | Notes |
-|---|---|---|
-| `.mkv` (default) | FLAC | Accepts almost every codec |
-| `.mov` | ALAC | Suited to QuickTime and ProRes |
-| `.mp4` | ALAC | Does not support ProRes and some other codecs |
-| `.wav` | 24-bit PCM | Audio only; RF64 is used above 4 GB |
-| `.m4a` | AAC | Audio only |
+| Container | PCM source | Lossless compression | Notes |
+|---|---|---|---|
+| `.mov` (default) | PCM | ALAC | Suited to QuickTime and ProRes |
+| `.mkv` | PCM | FLAC | Accepts almost every codec; QuickTime cannot open it |
+| `.mp4` | PCM | ALAC | Does not support ProRes and some other codecs; some players cannot play PCM in it |
+| `.wav` | PCM | | Audio only; RF64 is used above 4 GB |
+| `.flac` | | FLAC | Audio only |
+| `.m4a` | | ALAC | Audio only; can also hold AAC |
 
-If AAC or PCM is selected, that is used instead. `sync` uses 32-bit float PCM by default when the recording is 32-bit float.
+Audio keeps the format of the source by default: 32-bit float, 24-bit and the sample rate are preserved. A 16-bit source that has been processed (gain, drift correction and so on) is stored as 24-bit.
+For AAC, MP3, FLAC and similar sources, exports with video use lossless compression and audio-only exports use 24-bit WAV. If the source video cannot be stored in MOV, MKV is used by default.
 Except for a copied original, the result is always stereo: mono recordings are placed on both sides, and more than two channels are mixed down to stereo.
 
 ## Good to know
@@ -306,7 +314,7 @@ Except for a copied original, the result is always stereo: mono recordings are p
 - **When the confidence is low, processing stops** and no file is written. Set the offset with `--offset`, or add `--force` to continue.
 - **Drift** is always detected and corrected, unless it adds up to less than 1 ms over the whole length. Correction resamples the recording. `sync --fix-drift` is still accepted but no longer needed.
 - Parts of the video not covered by the recording are silent.
-- **An attached original sound** is copied without re-encoding when there is only one video and its level has not been changed. When AAC or 16/24-bit PCM is selected, it is converted too;
+- **An attached original sound** is copied without re-encoding when there is only one video and its level has not been changed. When lossless compression, AAC or 16/24-bit PCM is selected, it is converted too;
   when there are several clips, they have to be joined and are stored in a lossless format.
 - `sync` handles one video and one recording at a time. For files split automatically by the camera, create a project with `new`, or use the interface.
 

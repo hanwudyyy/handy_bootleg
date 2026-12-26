@@ -25,6 +25,14 @@ ENGLISH = {
     "现场录播无重编码音视频同步与剪辑。不带参数运行可打开交互界面":
         "Sync and trim live-show video and audio without re-encoding. Run without arguments to open the full-screen interface",
     "查看媒体轨道信息": "Show the streams of media files",
+    "位深和色度采样，默认尽量与源相同": "Bit depth and chroma subsampling, closest to the source by default",
+    "原帧率，或在原片至少 47 fps 时减半": "Source frame rate or half for sources of at least 47 fps",
+    "默认优先使用硬件编码": "Prefer hardware encoding by default",
+    "lossless 按容器选择 FLAC 或 ALAC；source 与源同规格，不用工程里保存的设置":
+        "lossless selects FLAC or ALAC based on the container; source uses the format of the source instead of the saved settings",
+    "source 不能与其他音频重编码参数一起使用": "source cannot be combined with other audio encoding options",
+    "工程里没有音轨": "The project has no audio tracks",
+    "输出路径，默认 .mov；.wav、.flac、.m4a 只要声音": "Output path, .mov by default. Use .wav, .flac or .m4a for audio only",
     "输出路径（.mkv / .mp4 / .mov）": "Output path (.mkv / .mp4 / .mov)",
     "起始时间，以原视频为准": "Start time (in the original video)",
     "结束时间，以原视频为准": "End time (in the original video)",
@@ -90,8 +98,8 @@ ENGLISH = {
     "工程：导出成片": "Project: export the result",
     "没写的参数用工程里保存的设置（在界面的导出页调整）；写了的只管这一次。":
         "Options not given use the settings saved in the project (edited on the Export page); options given apply to this run only.",
-    "输出路径，默认在工程旁边（.mkv / .mp4 / .mov；.wav、.m4a 只要声音）":
-        "Output path, by default next to the project (.mkv / .mp4 / .mov; .wav and .m4a for audio only)",
+    "输出路径，默认在工程旁边（.mov / .mkv / .mp4；.wav、.flac、.m4a 只要声音）":
+        "Output path, by default next to the project (.mov / .mkv / .mp4; .wav, .flac and .m4a for audio only)",
     "附带的其他音轨，可在播放器里切换；none 为不附带":
         "Extra tracks, selectable in the player; none for no extra tracks",
     "起始时间，以时间线为准": "Start time (on the timeline)",
@@ -105,16 +113,16 @@ ENGLISH = {
     "画面需要编码时：fast（默认）速度优先，standard 为编码器的标准设置":
         "When video must be encoded: fast (default) favours speed, standard uses the encoder's normal settings",
     "AAC 的 kbps，默认 256": "kbps for AAC, default 256",
-    "PCM 的位深，默认 24；32 为浮点，超过 0 dB 也不会削顶":
-        "Bit depth for PCM, default 24; 32 is float and does not clip above 0 dB",
+    "PCM、FLAC、ALAC 的位深；仅 PCM 支持 32 位浮点":
+        "Bit depth for PCM, FLAC and ALAC. Only PCM supports 32-bit float",
     "采样率，只降不升": "Sample rate; only lowered, never raised",
     "没有这种尺寸：{}（可选 auto、{}）": "No such size: {} (available: auto, {})",
-    "--audio-bitrate 只用于 AAC，PCM 请用 --audio-depth":
-        "--audio-bitrate is for AAC only; use --audio-depth for PCM",
-    "--audio-depth 只用于 PCM，AAC 请用 --audio-bitrate":
-        "--audio-depth is for PCM only; use --audio-bitrate for AAC",
-    "copy、lossless 不能与其他重编码参数一起使用":
-        "copy and lossless cannot be combined with other re-encoding options",
+    "--audio-bitrate 只用于 AAC":
+        "--audio-bitrate is for AAC only",
+    "--audio-depth 只用于 PCM、FLAC、ALAC":
+        "--audio-depth is for PCM, FLAC and ALAC only",
+    "copy 不能与其他视频重编码参数一起使用":
+        "copy cannot be combined with other video encoding options",
     "画面": "Picture",
     "画面（没有视频，导出成视频时使用）": "Picture (no video; used when exporting a video file)",
     "  成片尺寸 {}（可选 {}）": "  Output size {} (available: {})",
@@ -170,6 +178,7 @@ ENGLISH = {
     "视频码率应在 0.1 到 500 Mbps 之间": "The video bitrate must be between 0.1 and 500 Mbps",
     "成片.mp4": "output.mp4",
     "音频重编码的设置无效": "Invalid audio re-encoding settings",
+    "{} 只支持 16-bit 或 24-bit": "{} supports only 16-bit or 24-bit audio",
 
     # ffmpeg
     "无法解码 {} 的音频": "Cannot decode the audio of {}",
@@ -289,8 +298,6 @@ ENGLISH = {
     "原声3": "Original 3",
     "原声4": "Original 4",
     "无重编码": "No re-encoding",
-    "重编码": "Re-encode",
-    "仅音频": "Audio only",
     "无效时间 {!r}，格式如 90、01:30 或 00:01:30.5": "Invalid time {!r}; use the form 90, 01:30 or 00:01:30.5",
     "# handy_bootleg 工程文件，可以手动修改；用 bootleg 命令调整后会重写，自己加的注释不会保留":
         "# handy_bootleg project file. It can be edited by hand; bootleg rewrites it, and your own comments are not kept",
@@ -387,8 +394,8 @@ ENGLISH = {
     "附带的音轨不能是 mix，也不能重复": "Extra tracks cannot be mix and cannot repeat",
     "混音至少需要两条音轨，例如 --mix mic1=0 original=-6":
         "A mix needs at least two tracks, e.g. --mix mic1=0 original=-6",
-    "没有视频时，画面是生成的，本来就很小，不需要重编码":
-        "Without video the picture is generated and already small; re-encoding is not needed",
+    "图片画面只能使用 H.264":
+        "Only H.264 is available for still images",
     "压缩 {}/{}": "Encode {}/{}",
     "空档    {} 起（{:.1f} 秒）：{}": "Gap     from {} ({:.1f} s): {}",
     "这个时间范围里没有画面": "There is no picture in this time range",
@@ -404,13 +411,13 @@ ENGLISH = {
         "Mix     The sum may peak at {:+.1f} dB; lowered by {:.1f} dB overall",
     "混音": "Mix",
     "输出": "Output",
-    "只要声音，{}{}": "Audio only, {}{}",
+    "只要声音，{}": "Audio only, {}",
     "空档": "Gap",
     "无": "None",
     "工程里没有音轨 {}（现有：{}）": "The project has no track {} (available: {})",
     "--mix 需要与 --audio mix 一起使用": "--mix requires --audio mix",
     "{} 只能放一条音轨，不能附带其他音轨": "{} holds a single track; extra tracks are not possible",
-    "只要声音时，AAC 请保存为 .m4a，PCM 请保存为 .wav": "For audio only, save AAC as .m4a and PCM as .wav",
+    "仅音频请将 PCM 保存为 .wav，FLAC 保存为 .flac，ALAC 或 AAC 保存为 .m4a": "For audio only, save PCM as .wav, FLAC as .flac, and ALAC or AAC as .m4a",
     "转换    {}：{}（{}）": "Convert {}: {} ({})",
     "无法读取拼接列表": "Cannot read the concat list",
     "注意    {}峰值 {:+.1f} dB，超出部分会削顶；建议把 {} 的增益设为自动（level --gain auto）":
@@ -581,7 +588,7 @@ ENGLISH = {
     "无效范围 {!r}，格式如 3:10 - 1:45:00": "Invalid range {!r}; use the form 3:10 - 1:45:00",
     "无效范围：开始须早于结束，且在总长 {} 以内":
         "Invalid range: the start must be before the end and within the total length of {}",
-    "不支持的扩展名 {}，可用 mkv、mp4、mov、wav、m4a": "Unsupported extension {}; use mkv, mp4, mov, wav or m4a",
+    "不支持的扩展名 {}，可用 mov、mkv、mp4、wav、flac、m4a": "Unsupported extension {}; use mov, mkv, mp4, wav, flac or m4a",
     "未对齐": "Not aligned",
     "（收尾）": " (finishing)",
     "意外错误：{}: {}": "Unexpected error: {}: {}",
@@ -610,20 +617,15 @@ ENGLISH = {
     "范围": "Range",
     "路径": "Path",
     "分辨率": "Resolution",
-    "复制": "Copy",
     "规格": "Format",
     "码率": "Bitrate",
-    "源 {:.3g} Mbps": "Source {:.3g} Mbps",
-    "编码速度": "Encoding speed",
     "音频": "Audio",
-    "{} · 源 {}": "{} · Source {}",
-    "无损 · {}": "Lossless · {}",
     "采样率": "Sample rate",
     "附带音轨": "Extra tracks",
     "无录音段": "Unrecorded",
-    "削波": "Clipping",
     "约 {} 分钟": "≈ {} min",
     "约 {} 秒": "≈ {} s",
+    "约 {:.1f} 小时": "≈ {:.1f} h",
     "未设定范围，输出与源文件相同": "No range set; the output would equal the source",
     "没有音频，无法预览": "No audio; preview is not available",
     "选择": "Select",
@@ -640,8 +642,14 @@ ENGLISH = {
     "视频 {}": "Video {}",
     "{} 处削波": "Clipping: {}",
     "无削波": "No clipping",
+    "没有音轨": "No audio tracks",
+    "格式": "Format",
+    "帧率": "Frame rate",
+    "编码器": "Encoder",
+    "不输出": "Off",
+    "{} · 约 {:g} 倍实时": "{} · ≈ {:g}× real time",
+    "音频将削波 {:+.1f} dBFS": "Audio will clip at {:+.1f} dBFS",
     "容器": "Container",
-    "全长": "Full length",
     "照片原尺寸": "Image size",
     "同源": "Same as source",
     "另 {} 个文件": "Other files: {}",
@@ -659,9 +667,6 @@ ENGLISH = {
     "硬件编码": "Hardware encoder",
     "软件编码": "Software encoder",
     "转码": "Converted",
-    "快速": "Fast",
-    "标准": "Standard",
-    "源 ": "Source ",
     "静音": "Silent",
     "文件已存在，是否覆盖？\n{}": "The file already exists. Overwrite it?\n{}",
     "覆盖": "Overwrite",

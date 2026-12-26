@@ -454,7 +454,7 @@ async def test_change_which_camera_is_main(show):
             await finish(app, pilot)
         assert {n: [c.file.stem for c in lane] for n, lane in app.project.lanes.items()} == {1: ["B"], 3: ["P"]}
         assert "视频 3" in screen_text(app)
-        assert app.project.default_output.name == "B_synced.mkv"
+        assert app.project.default_output.name == "B_synced.mov"
         await pilot.press("f5")  # 重新对齐时，手动指定的不动
         await finish(app, pilot)
         assert {n: [c.file.stem for c in lane] for n, lane in app.project.lanes.items()} == {1: ["B"], 3: ["P"]}
@@ -487,11 +487,14 @@ async def test_everything_at_once(show, tmp_path, size):
         text = screen_text(app)
         assert all(x in text for x in ("视频 4", "输出", "机位 4", "0:00:00", "视频源"))
         assert_palette(app)
-        for page, id in ((tui.LEVELS, "track"), (tui.EXPORT, "method")):
-            app.go(page)
-            await pilot.pause()
-            line = screen_text(app).splitlines()[app.query_one(f"#{id}").region.y]
-            assert all(name in line for _, name in app.query_one(f"#{id}").options), page
+        app.go(tui.LEVELS)
+        await pilot.pause()
+        track = app.query_one("#track")
+        line = screen_text(app).splitlines()[track.region.y]
+        assert all(name in line for _, name in track.options)
+        app.go(tui.EXPORT)
+        await pilot.pause()
+        assert app.focused.current.id == "vcodec"
         await reach(app, pilot, "audio")
         await pilot.press("enter")
         await pilot.pause()
@@ -560,3 +563,26 @@ def test_bad_cut_in_the_project_file(cameras, tmp_path):
     p.path.write_text(p.path.read_text() + "\n[[cut]]\nstart = 3\nvideo = 7\n")
     with pytest.raises(BootlegError, match="1 到 4"):
         project.load(p.path)
+
+
+def test_half_rate_across_cameras(tmp_path):
+    """59.94p 两路视频中间插一张图，各段边界有半帧零头。"""
+    for name, color in (("a", "red"), ("b", "blue")):
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color={color}:s=160x120:r=60000/1001",
+                        "-frames:v", "121", "-c:v", "libx264", str(tmp_path / f"{name}.mp4")], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=white:s=160x120",
+                    "-frames:v", "1", str(tmp_path / "gap.png")], check=True)
+    p = project.Project(tmp_path / "show.toml", [project.Clip(tmp_path / "a.mp4", 0)], [], [],
+                        video2=[project.Clip(tmp_path / "b.mp4", 181 * 1001 / 60000)])
+    p.gaps["default"] = "gap.png"
+    out = render.export(p, tmp_path / "o.mov", audio="original", video={"codec": "h264", "half": True, "software": True})
+    made = ffmpeg.probe(out)
+    assert not made.audio and abs(made.duration - p.end) < 0.001
+    assert made.video["avg_frame_rate"] == "30000/1001" and made.video["time_base"] == "1/30000"
+    assert np.allclose([t for t, _ in shown(out)], np.arange(151) * 1001 / 30000)
+    raw = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(out), "-vf", "scale=1:1",
+                                   "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+    colors = np.frombuffer(raw, np.uint8).reshape(-1, 3)
+    assert colors[30, 0] > 200 and colors[30, 2] < 20
+    assert np.all(colors[65:85] > 230)
+    assert colors[120, 2] > 200 and colors[120, 0] < 20

@@ -1,8 +1,10 @@
 """重编码的设置：成片的画面和声音各自压到多小、用什么编码器。"""
 
 import math
+import re
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
 
@@ -16,6 +18,8 @@ DEPTHS = (16, 24, 32)  # 32 是浮点，超过 0 dB 也能完整保留
 SAMPLE_RATES = (96000, 48000, 44100)
 NAMES = {"h265": "hevc", "h264": "h264"}
 SPEED = {True: 6.8e8, False: 4.6e8}  # Apple M5 每秒大约能处理多少像素，速度优先和标准；只用来估计时间
+PIXELS = {"422-10": ("p210le", "yuv422p10le"), "420-10": ("p010le", "yuv420p10le"),
+          "420-8": ("yuv420p", "yuv420p")}  # 硬件、软件
 HDR = ("arib-std-b67", "smpte2084")
 
 
@@ -24,12 +28,32 @@ class Video:
     codec: str = "h265"
     rate: str | float = "mid"  # RATES 里的一档，或 Mbps
     height: int = 0  # 短边的像素数，0 为原尺寸；比原片大时不放大
+    depth: str = ""  # 空为最接近原片的规格
+    half: bool = False
+    software: bool = False
 
     def __post_init__(self):
-        if self.codec not in NAMES or self.height not in (0, *HEIGHTS):
+        if (self.codec not in NAMES or self.height not in (0, *HEIGHTS) or self.depth not in ("", *PIXELS)
+                or not isinstance(self.half, bool) or not isinstance(self.software, bool)):
             raise BootlegError(T("视频重编码的设置无效"))
         if self.rate not in RATES and not (isinstance(self.rate, (int, float)) and 0.1 <= self.rate <= 500):
             raise BootlegError(T("视频码率应在 0.1 到 500 Mbps 之间"))
+
+    @property
+    def soft(self):
+        return self.software or not hardware()
+
+    def depths(self, stream):
+        pixels = stream.get("pix_fmt", "")
+        if (self.codec == "h264" and not self.soft) or not re.search(r"(10|12|14|16)(le|be)?$", pixels):
+            return ["420-8"]
+        if pixels.startswith(("yuv420", "yuva420", "p0")):
+            return ["420-10", "420-8"]
+        return list(PIXELS)
+
+    def picked_depth(self, stream):
+        choices = self.depths(stream)
+        return self.depth if self.depth in choices else choices[0]
 
     def mbps(self, stream):
         """stream 是成片的画面规格。"""
@@ -47,14 +71,17 @@ class Video:
         if rotation(s) in (90, 270):
             width, height = height, width
         scale = min(1, self.height / min(width, height)) if self.height else 1
-        hdr = s.get("color_transfer") in HDR and self.codec == "h264"  # H.264 只用 8 bit，HDR 转成普通画面
-        ten = self.codec == "h265" and any(x in s.get("pix_fmt", "") for x in ("10", "12", "16"))
-        fps = int(s["avg_frame_rate"].split("/")[0])
+        depth = self.picked_depth(s)
+        hdr = s.get("color_transfer") in HDR and depth == "420-8"
+        fps = Fraction(s["avg_frame_rate"])
+        if self.half and fps >= 47:
+            fps /= 2
+        ticks = fps.numerator * math.ceil(10000 / fps.numerator)
         stream = {
             "codec_type": "video", "disposition": {"attached_pic": 0}, "codec_name": NAMES[self.codec],
             "width": round(width * scale / 2) * 2, "height": round(height * scale / 2) * 2,
-            "avg_frame_rate": s["avg_frame_rate"], "time_base": f"1/{fps * math.ceil(10000 / fps)}",
-            "pix_fmt": ("p010le" if hardware() else "yuv420p10le") if ten else "yuv420p",
+            "avg_frame_rate": f"{fps.numerator}/{fps.denominator}", "time_base": f"1/{ticks}",
+            "pix_fmt": PIXELS[depth][self.soft],
             "color_range": s.get("color_range", "tv")}
         for key in ("color_space", "color_primaries", "color_transfer"):
             if hdr or key in s:
@@ -64,8 +91,9 @@ class Video:
     def encoder(self, stream, fast=True):
         """fast 让硬件编码器以速度优先：4K 快三分之一，画质几乎不变。"""
         rate = ["-b:v", f"{round(self.mbps(stream) * 1e6)}"]
-        if hardware():
-            profile = "high" if self.codec == "h264" else "main10" if "10" in stream["pix_fmt"] else "main"
+        if not self.soft:
+            profile = "high" if self.codec == "h264" else {
+                "422-10": "main42210", "420-10": "main10", "420-8": "main"}[self.picked_depth(stream)]
             return [f"{NAMES[self.codec]}_videotoolbox", "-allow_sw", "1", "-profile:v", profile, "-bf", "0",
                     *(["-prio_speed", "1"] if fast else []), *rate]
         if self.codec == "h264":
@@ -77,13 +105,16 @@ class Video:
 class Sound:
     codec: str = "aac"
     kbps: int = 256  # AAC 用
-    depth: int = 24  # PCM 用
+    depth: int = 0  # 0 按原声和处理方式决定
     rate: int = 0  # 采样率，0 为原样；比录音高时不提高
 
     def __post_init__(self):
-        if (self.codec not in ("aac", "pcm") or self.kbps not in KBPS or self.depth not in DEPTHS
-                or self.rate not in (0, *SAMPLE_RATES)):
+        if (self.codec not in ("aac", "pcm", "flac", "alac") or self.kbps not in KBPS
+                or self.depth not in (0, *DEPTHS)
+                or type(self.rate) is not int or self.rate < 0):
             raise BootlegError(T("音频重编码的设置无效"))
+        if self.depth == 32 and self.codec in ("flac", "alac"):
+            raise BootlegError(T("{} 只支持 16-bit 或 24-bit", self.codec.upper()))
 
     def sample_rate(self, source):
         rate = min(self.rate or source, source)
@@ -94,8 +125,9 @@ class Sound:
         return self.kbps * 1000 if self.codec == "aac" else self.sample_rate(source) * 2 * self.depth
 
     def describe(self, source):
-        size = f"AAC {self.kbps} kbps" if self.codec == "aac" else f"PCM {self.depth} bit{' float' if self.float else ''}"
-        rate = "" if self.codec == "aac" else T("，{:g} kbps", self.bits(source) / 1000)
+        size = (f"AAC {self.kbps} kbps" if self.codec == "aac" else
+                f"{self.codec.upper()} {self.depth} bit{' float' if self.float else ''}")
+        rate = "" if self.codec != "pcm" else T("，{:g} kbps", self.bits(source) / 1000)
         return T("{}，{:g} kHz{}", size, self.sample_rate(source) / 1000, rate)
 
     @property
@@ -105,7 +137,7 @@ class Sound:
     def filter(self, source):
         # 降到 16 bit 时加抖动，轻的地方才不会有颗粒声
         short = "s16:dither_method=triangular"
-        if self.codec == "pcm":
+        if self.codec != "aac":
             form = {16: short, 24: "s32", 32: "flt"}[self.depth]
         else:
             form = short if _has("aac_at") else "fltp"
@@ -114,7 +146,33 @@ class Sound:
     def encoder(self, number):
         if self.codec == "pcm":
             return ["pcm_f32le" if self.float else f"pcm_s{self.depth}le"]
+        if self.codec in ("flac", "alac"):
+            form = "s16" if self.depth == 16 else "s32"
+            return [self.codec, f"-sample_fmt:a:{number}", form + ("p" if self.codec == "alac" else "")]
         return ["aac_at" if _has("aac_at") else "aac", f"-b:a:{number}", f"{self.kbps}k"]
+
+
+def sound_for(saved, source, ext, touched=False):
+    """把工程设置和原声规格换算为这条音轨实际使用的编码参数。"""
+    name = source["codec_name"]
+    pcm = name.startswith("pcm_")
+    lossless = {".mkv": "flac", ".mov": "alac", ".mp4": "alac"}
+    if saved:
+        sound = Sound(**saved)
+    else:
+        codec = {".flac": "flac", ".m4a": "aac"}.get(ext, "pcm" if pcm else lossless.get(ext, "pcm"))
+        sound = Sound(codec)
+    codec = lossless.get(ext, sound.codec) if sound.codec in ("flac", "alac") else sound.codec
+    source_rate = int(source["sample_rate"])
+    rate = sound.sample_rate(source_rate)
+    depth = sound.depth
+    if not depth:
+        depth = 24
+        if name.startswith("pcm_f") and codec == "pcm":
+            depth = 32
+        elif name.startswith("pcm_s16") and not touched and rate == source_rate:
+            depth = 16
+    return replace(sound, codec=codec, depth=depth, rate=rate)
 
 
 def hardware():

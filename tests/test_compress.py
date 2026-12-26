@@ -4,6 +4,7 @@ import subprocess
 
 import numpy as np
 import pytest
+from scipy.io import wavfile
 
 from bootleg import cli, compress, ffmpeg, findings, levels, project, render, tui
 from bootleg.compress import Sound, Video
@@ -11,7 +12,7 @@ from bootleg.ffmpeg import BootlegError
 from test_multicam import cameras, multicam, show, shown  # noqa: F401
 from test_project import error_ms, source, stereo  # noqa: F401
 from test_tui import (  # noqa: F401
-    SIZE, aligned, assert_palette, change, drop, finish, method, row, screen_text, type_in,
+    SIZE, aligned, assert_palette, change, drop, finish, row, screen_text, type_in,
 )
 
 SHAPE = (60, 80)
@@ -106,7 +107,7 @@ def test_sound_only_files(cameras, source, tmp_path):
     p = multicam(cameras["h264"], tmp_path)
     for name, sound, codec in (("a.m4a", None, "aac"), ("b.m4a", {"kbps": 320}, "aac"),
                                ("c.wav", {"codec": "pcm", "depth": 16, "rate": 44100}, "pcm_s16le"),
-                               ("d.wav", None, "pcm_s24le"), ("e.wav", {"codec": "pcm", "depth": 32}, "pcm_f32le")):
+                               ("d.wav", None, "pcm_s16le"), ("e.wav", {"codec": "pcm", "depth": 32}, "pcm_f32le")):
         out = render.export(p, tmp_path / name, sound=sound)
         made = ffmpeg.probe(out)
         assert not made.video and made.audio[0]["codec_name"] == codec
@@ -138,7 +139,9 @@ def test_float_keeps_what_is_over_zero(cameras, tmp_path, ext):
     assert any(f.mark == "!" and "削顶" in f.text for f in findings.collect(p))
 
 
-def test_shape_of_the_picture():
+def test_shape_of_the_picture(monkeypatch):
+    monkeypatch.setattr(compress, "hardware", lambda: True)
+
     def media(**changes):
         stream = {"codec_name": "hevc", "width": 3840, "height": 2160, "pix_fmt": "yuv422p10le",
                   "avg_frame_rate": "60000/1001", "color_transfer": "bt709", **changes}
@@ -182,7 +185,7 @@ def test_rotated_phone_and_hdr(cameras, tmp_path):
                     str(d / "A.mp4")], check=True)
     assert ffmpeg.probe(d / "A.mp4").video["color_transfer"] == "arib-std-b67"
     p = project.create(tmp_path / "m.toml", [d / "A.mp4"], [])
-    out = render.export(p, tmp_path / "o.mp4", audio="original", video={"codec": "h264", "rate": 2.0})
+    out = render.export(p, tmp_path / "o.mp4", audio="original", video={"codec": "h264", "rate": 2.0, "depth": "420-8"})
     made = ffmpeg.probe(out).video
     assert (made["width"], made["height"], ffmpeg.rotation(made)) == (120, 160, 0)
     assert made["pix_fmt"] == "yuv420p" and made["color_transfer"] == "bt709"
@@ -226,7 +229,6 @@ async def test_export_page(show, source, size):
         app.go(tui.EXPORT)
         await pilot.pause()
         assert "video" not in app.export_options()
-        await method(app, pilot, "重编码")
         await change(app, pilot, "vcodec", "H.265")
         assert not row(app, "vheight").usable  # 原片比 720p 小
         await type_in(app, pilot, "vrate", "2.5")
@@ -235,29 +237,31 @@ async def test_export_page(show, source, size):
             assert app.focused.id == "edit" and "Mbps" in app.messages[-1]
             await pilot.press("escape")
             assert row(app, "vrate").value == "2.5 Mbps"
+        await change(app, pilot, "acodec", "AAC")
         await change(app, pilot, "akbps", "192 kbps")
         await change(app, pilot, "arate", "44.1 kHz")
         options = app.export_options()
-        assert options["video"] == {"codec": "h265", "rate": 2.5, "height": 0}
-        assert options["sound"] == {"codec": "aac", "kbps": 192, "depth": 24, "rate": 44100}
+        assert options["video"] == vars(compress.Video("h265", 2.5))
+        assert options["sound"] == vars(compress.Sound("aac", 192, rate=44100))
         assert row(app, "arate").note == "源 48 kHz"
         assert_palette(app)
         await pilot.press("f6")
         await finish(app, pilot)
-        out = show / "A_synced.mp4"
-        assert app.outputs == [out]
+        out = show / "A_synced.mov"
+        assert app.outputs == [out], app.messages[-1]
         assert_same_frames(out, app.project)
         assert abs(error_ms(stereo(out), source, 50, 50)) <= 1
 
-        await method(app, pilot, "仅音频")
-        assert "video" not in app.export_options() and "sound" not in app.export_options()
+        await change(app, pilot, "vcodec", "不输出")
+        assert "video" not in app.export_options() and app.export_options()["sound"] == options["sound"]
+        await change(app, pilot, "acodec", "PCM")
         await change(app, pilot, "adepth", "32-bit float")
-        assert app.export_options()["sound"]["depth"] == 32 and row(app, "abits").value == "3072 kbps"
+        assert app.export_options()["sound"]["depth"] == 32 and row(app, "abits") is None
         await type_in(app, pilot, "output", str(show / "mine.m4a"))
         assert app.project.export.sound["codec"] == "aac" and app.project.format == "wav"
         await change(app, pilot, "acodec", "PCM")
         assert app.target == show / "mine.wav"
-        await method(app, pilot, "重编码")
+        await change(app, pilot, "vcodec", "H.265")
 
     app = tui.BootlegApp()
     async with app.run_test(size=size) as pilot:
@@ -276,10 +280,11 @@ async def test_single_video_without_recording(show):
         await aligned(app, pilot, show, "A.mp4")
         app.go(tui.EXPORT)
         assert app.project.cut_only
-        await method(app, pilot, "重编码")
-        assert not app.project.cut_only
+        await change(app, pilot, "vcodec", "H.264")
+        assert app.project.cut_only and row(app, "acodec").value == "无重编码"
         await pilot.press("f6")
         await finish(app, pilot)
+        assert app.outputs, app.messages[-1]
         made = ffmpeg.probe(app.outputs[0])
         assert made.video["codec_name"] == "h264" and made.audio[0]["codec_name"] == "aac"
 
@@ -313,9 +318,68 @@ async def test_speed_in_the_interface(show, size):
         app.go(tui.EXPORT)
         await pilot.pause()
         assert row(app, "fast") is None  # 无重编码时用不到
-        await method(app, pilot, "重编码")
-        assert row(app, "fast").value == "快速" and app.export_options()["fast"] and "秒 ·" in screen_text(app)
-        await change(app, pilot, "fast", "标准")
-        assert not app.export_options()["fast"] and not project.load(app.project.path).export.fast
+        await change(app, pilot, "vcodec", "H.264")
+        assert row(app, "fast") is None and app.export_options()["fast"]
+        assert row(app, "encoder").note.startswith("VideoToolbox · 约 ")
+        await change(app, pilot, "encoder", "软件编码")
+        assert row(app, "encoder").note.startswith("x264 · 约 ")
         await type_in(app, pilot, "range", "0:01 -")
-        assert not app.export_options()["fast"]
+        assert project.load(app.project.path).export.video["software"]
+
+
+@pytest.mark.parametrize("codec,depth,pixels", [
+    ("h264", "422-10", "yuv422p10le"), ("h265", "420-10", "yuv420p10le"), ("h264", "420-8", "yuv420p")])
+def test_half_rate_with_gap(tmp_path, codec, depth, pixels):
+    """两段 50p 的闪白与 96 kHz 脉冲同步，空档也按 25p 输出。"""
+    camera, mic = tmp_path / "camera.mov", tmp_path / "mic.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=black:s=160x120:r=50:d=3",
+                    "-vf", "drawbox=color=white:t=fill:enable='between(n,50,51)',format=yuv422p10le,"
+                    "setparams=color_trc=arib-std-b67:color_primaries=bt2020:colorspace=bt2020nc",
+                    "-c:v", "libx264", str(camera)], check=True)
+    samples = np.zeros(7 * 96000, np.float32)
+    samples[[96000, 5 * 96000]] = 1.5
+    wavfile.write(mic, 96000, samples)
+    p = project.Project(tmp_path / "show.toml", [project.Clip(camera, 0), project.Clip(camera, 4)],
+                        [project.Clip(mic, 0)], [])
+    p.save()
+    out = tmp_path / "out.mov"
+    assert cli.main(["export", str(p.path), "-o", str(out), "--video-codec", codec, "--video-fps", "half",
+                     "--video-depth", depth, "--video-encoder", "software", "--video-bitrate", "2"]) == 0
+    made = ffmpeg.probe(out)
+    s = made.video
+    assert (s["codec_name"], s["pix_fmt"], s["avg_frame_rate"]) == (compress.NAMES[codec], pixels, "25/1")
+    assert s["color_transfer"] == ("bt709" if depth == "420-8" else "arib-std-b67")
+    assert (made.audio[0]["codec_name"], made.audio[0]["sample_rate"]) == ("pcm_f32le", "96000")
+    assert abs(made.duration - 7) < 0.001
+    keys = [t for t, key in ffmpeg._packets(made, 0, 7) if key]
+    assert keys[0] == 0 and max(np.diff([*keys, 7])) <= 2
+    frames = pictures(out)
+    assert len(frames) == 175 and np.flatnonzero(frames.mean((1, 2)) > 100).tolist() == [25, 125]
+    assert np.allclose([t for t, _ in shown(out)], np.arange(175) / 25)
+    raw = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(out), "-f", "f32le", "-"])
+    assert np.array_equal(np.frombuffer(raw, np.float32).reshape(-1, 2)[:, 0], samples)
+
+
+def test_speed_and_bitrate(tmp_path, monkeypatch):
+    monkeypatch.setattr(compress, "hardware", lambda: True)
+    clip = project.Clip(tmp_path / "source.mov", 0)
+    clip.file.write_bytes(bytes(10000))
+    clip.frames = (0, 10)
+    clip.media = ffmpeg.Media(clip.file, "mov", 10, 0, [
+        {"codec_type": "video", "disposition": {"attached_pic": 0}, "codec_name": "hevc", "width": 3840, "height": 2160,
+         "avg_frame_rate": "50/1", "pix_fmt": "yuv422p10le", "time_base": "1/10000", "bit_rate": "5000"},
+        {"codec_type": "audio", "codec_name": "aac", "sample_rate": "48000", "bit_rate": "1000"},
+        {"codec_type": "data", "bit_rate": "1200"}])
+    p = project.Project(tmp_path / "p.toml", [clip], [], [])
+    assert render.video_bitrate(clip) == 5000
+    assert render.realtime(p, Video(), False) < render.realtime(p, Video(), True)
+    assert render.realtime(p, Video(software=True), False) == render.realtime(p, Video(software=True), True)
+    assert render.sizes(p, tmp_path / "out.mov", audio="original") == (7500, 7500, 0)
+    del clip.media.video["bit_rate"]
+    assert render.video_bitrate(clip) == 5800
+    for video, speed in [(Video(), 1.28), (Video("h264", software=True, depth="420-8"), 0.41),
+                         (Video("h264", software=True), 0.30), (Video(software=True), 0.13),
+                         (Video(software=True, depth="420-8"), 0.16),
+                         (Video(software=True, depth="420-8", height=1080, half=True), 0.87)]:
+        assert render.realtime(p, video, True) == pytest.approx(speed)
+        assert render.encode_time(p, 2, 7, video, True) == pytest.approx(5 / speed)

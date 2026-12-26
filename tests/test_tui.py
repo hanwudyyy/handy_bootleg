@@ -82,6 +82,8 @@ async def change(app, pilot, id, value):
             if row(app, id).value == value:
                 await pilot.pause()
                 return
+            if not row(app, id).ends[key == "right"]:
+                break
             await pilot.press(key)
     raise AssertionError(f"{id} 没有 {value}，现在是 {row(app, id).value}")
 
@@ -120,17 +122,6 @@ async def file_menu(app, pilot, file, name):
     await reach(app, pilot, next(str(c.file) for c in app.project.files if c.file.name == file))
     await pilot.press("enter")
     await pick(app, pilot, name)
-
-
-async def method(app, pilot, name):
-    """导出页：用 ←→ 选导出方式。"""
-    app.query_one("#method").focus()
-    await pilot.press("left", "left")
-    while tui.METHODS[app.project.method] != name:
-        before = app.project.method
-        await pilot.press("right")
-        assert app.project.method != before, f"没有 {name}"
-    await pilot.pause()
 
 
 def screen_text(app):
@@ -201,15 +192,15 @@ async def test_whole_flow(files, source, size):
 
         await pilot.press("tab")
         await pilot.pause()
-        assert app.page == tui.EXPORT and app.focused.id == "method" and app.project.method == "copy"
-        assert "160×120" in row(app, "vcodec").note and row(app, "vcodec").value == "复制"
+        assert app.page == tui.EXPORT and app.focused.id == "options" and app.focused.current.id == "vcodec"
+        assert row(app, "vheight").value == "160×120" and row(app, "vcodec").value == "无重编码"
         await change(app, pilot, "audio", tui.track_name(rec1))
         await change(app, pilot, "attach", "原声")
-        assert row(app, "peak").value == "-1.0 dBFS" and row(app, "acodec").value == "FLAC"
+        assert row(app, "peak") is None and row(app, "acodec").value == "PCM"
         assert_palette(app)
         await pilot.press("f6")
         await finish(app, pilot)
-    out = files / "A_synced.mkv"
+    out = files / "A_synced.mov"
     assert app.outputs == [out]
     got = packets(out)
     assert got[:750] == packets(files / "A.mp4") and got[-1250:] == packets(files / "B.mp4") + packets(files / "C.mp4")
@@ -311,7 +302,7 @@ async def test_export_settings_are_remembered(files, monkeypatch):
         await drop(app, pilot, files / "plain.toml")
         await finish(app, pilot)
         app.go(tui.EXPORT)
-        assert app.export_options() == dict(output=files / "A_synced.mkv", audio="mic1", mix=None,
+        assert app.export_options() == dict(output=files / "A_synced.mov", audio="mic1", mix=None,
                                             attach=[], fill=False, fast=True, start=None, end=None)
         await pilot.pause()
         assert_palette(app)
@@ -385,7 +376,7 @@ async def test_repair_mix_and_format(files):
         await change(app, pilot, "format", "MOV")
         await type_in(app, pilot, "mix-mic2", "-6")
         await type_in(app, pilot, "range", "9.5 -")
-        assert row(app, "output").value.endswith("A_synced.mov") and row(app, "acodec").value == "ALAC"
+        assert row(app, "output").value.endswith("A_synced.mov") and row(app, "acodec").value == "PCM"
         assert app.export_options()["mix"] == {"mic1": 0, "mic2": -6}
         await type_in(app, pilot, "mix-mic2", "")
         assert row(app, "mix-mic2").value == "不加入" and "至少需要两条" in screen_text(app)
@@ -459,7 +450,7 @@ async def test_zoom_and_cursor(files):
 
 async def test_overwrite_asks_first(files):
     (files / "A.toml").write_text("keep")
-    out = files / "A_synced.mkv"
+    out = files / "A_synced.mov"
     out.write_text("keep")
     app = tui.BootlegApp()
     async with app.run_test(size=SIZE) as pilot:
@@ -498,8 +489,10 @@ async def test_cut_only(files, sound):
     async with app.run_test(size=SIZE) as pilot:
         await aligned(app, pilot, files, f"{name}.mp4")
         assert app.page == tui.EXPORT  # 没有录音，直接到导出页
-        assert app.project.methods == (["copy", "encode", "sound"] if sound else ["copy", "encode"])
-        assert (row(app, "acodec").value == "复制") if sound else row(app, "acodec") is None
+        await pilot.press("enter")
+        assert [label for _, label, _ in app.screen.options] == ["无重编码", "H.265", "H.264"] + ["不输出"] * sound
+        await pilot.press("escape")
+        assert (row(app, "acodec").value == "无重编码") if sound else row(app, "acodec") is None
         await pilot.press("f6")  # 没填时间段：只提示
         await finish(app, pilot)
         assert not app.outputs and "未设定范围" in app.messages[-1]
@@ -510,7 +503,7 @@ async def test_cut_only(files, sound):
         await type_in(app, pilot, "range", "- 10")
         await pilot.press("f6")
         await finish(app, pilot)
-    assert app.outputs == [files / f"{name}_cut.mkv"]
+    assert app.outputs == [files / f"{name}_cut.mov"]
     assert packets(app.outputs[0])[:250] == packets(files / "A.mp4")[:250]
 
 
@@ -612,9 +605,10 @@ async def test_mouse(files):
         assert isinstance(app.screen, tui.Menu)
         await pilot.press("escape")
         await pilot.click("#tab3")
-        await pilot.click("#method", offset=(13, 0))
+        await pilot.click("#options", offset=(13, 1))
+        await pick(app, pilot, "H.265")
         await pilot.pause()
-        assert app.page == tui.EXPORT and app.project.method == "encode"
+        assert app.page == tui.EXPORT and app.project.export.video["codec"] == "h265"
 
 
 def test_run_quiet_progress_and_cancel(tmp_path):
@@ -657,12 +651,13 @@ async def test_each_color_has_one_meaning(files, theme):
 
         app.go(tui.EXPORT)
         await pilot.pause()
-        assert color_of(app, "无重编码")[1] == "orchid"
-        await method(app, pilot, "重编码")
+        assert color_of(app, "无重编码")[0] == "mint"
+        assert color_of(app, "‹")[0] == "line" and color_of(app, "›")[0] == "orchid"
+        await change(app, pilot, "vcodec", "H.264")
         await reach(app, pilot, "vcodec")
         await pilot.pause()
-        assert row(app, "vcodec").ends == (True, False)  # 已经是最后一项，右箭头变暗
-        assert color_of(app, "‹")[0] == "orchid" and color_of(app, "›")[0] == "line"
+        assert row(app, "vcodec").ends == (True, True)
+        assert color_of(app, "‹")[0] == "orchid" and color_of(app, "›")[0] == "orchid"
         assert color_of(app, "H.264")[0] == "mint" and row(app, "attach").check is False
         await pilot.press("left")
         assert listing(app).flash == -1

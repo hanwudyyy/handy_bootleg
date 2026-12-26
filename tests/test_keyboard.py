@@ -9,7 +9,7 @@ from textual.events import Key
 from bootleg import ffmpeg, tui
 from test_multicam import cameras, show, source  # noqa: F401
 from test_tui import (
-    SIZE, aligned, assert_palette, change, file_menu, finish, method, pick, reach, row, screen_text, type_in, write,
+    SIZE, aligned, assert_palette, change, file_menu, finish, pick, reach, row, screen_text, type_in, write,
 )
 
 
@@ -50,14 +50,16 @@ async def test_whole_film(show, size, monkeypatch):
         await press(pilot, str(3 - now))
         assert [c.video for c in app.project.cuts] == [3 - now]
         await press(pilot, "tab", "right")  # 导出：重编码
-        assert app.project.method == "encode"
-        await change(app, pilot, "vcodec", "H.265")
+        assert app.project.export.video["codec"] == "h265"
+        await change(app, pilot, "acodec", "AAC")
+        await change(app, pilot, "format", "MP4")
         await type_in(app, pilot, "vrate", "2")
         assert row(app, "acodec").value == "AAC" and row(app, "format").value == "MP4"
         await press(pilot, "end", "down")
         assert app.focused.id == "export"
         await press(pilot, "enter")
         await finish(app, pilot)
+        assert app.outputs, app.messages[-1]
         made = ffmpeg.probe(app.outputs[0])
         assert made.video["codec_name"] == "hevc" and made.audio[0]["codec_name"] == "aac"
         assert app.outputs[0].suffix == ".mp4"
@@ -145,10 +147,11 @@ async def test_levels_and_export(show):
         assert app.focused.id == "track" and app.track == "original"
 
         await press(pilot, "tab", "tab")
-        assert app.page == tui.EXPORT and app.focused.id == "method"
-        await press(pilot, "right", "down")
+        assert app.page == tui.EXPORT
         assert app.focused.id == "options" and app.query_one("#options").current.id == "vcodec"
-        await change(app, pilot, "vcodec", "复制")
+        await press(pilot, "down")
+        assert app.focused.current.id == "audio"
+        await change(app, pilot, "acodec", "AAC")
         await type_in(app, pilot, "range", "0:05 - 0:12")
         await reach(app, pilot, "attach")
         await press(pilot, "enter", "space", "enter")  # 多选
@@ -161,6 +164,7 @@ async def test_levels_and_export(show):
         assert "video" not in options and options["sound"]["codec"] == "aac"
         await press(pilot, "f6")
         await finish(app, pilot)
+        assert app.outputs, app.messages[-1]
         made = ffmpeg.probe(app.outputs[0])
         assert len(made.audio) == 2 and made.audio[0]["codec_name"] == "aac"
 
@@ -196,7 +200,7 @@ async def test_every_control_is_reachable(show, size):
         for page in range(4):
             app.go(page)
             if page == tui.EXPORT:
-                await method(app, pilot, "重编码")
+                await change(app, pilot, "vcodec", "H.264")
                 await change(app, pilot, "audio", "混音")
             await pilot.pause()
             root = app.query_one(f"#page{page}")
@@ -216,7 +220,7 @@ async def test_every_control_is_reachable(show, size):
             assert_palette(app)
 
 
-async def test_tab_goes_round_and_keeps_the_place(show):
+async def test_tab_goes_round_to_first_export_parameter(show):
     app = tui.BootlegApp()
     async with app.run_test(size=SIZE) as pilot:
         await aligned(app, pilot, show, "A.mp4", "B.mp4", "mic.wav")
@@ -226,12 +230,11 @@ async def test_tab_goes_round_and_keeps_the_place(show):
         await press(pilot, "tab")
         assert app.page == tui.FILES
         await press(pilot, "shift+tab")
-        assert app.focused.id == "options" and app.focused.current.id == "range"
-        app.query_one("#method").focus()
+        assert app.focused.id == "options" and app.focused.current.id == "vcodec"
         await press(pilot, "up")  # 最上面再往上是最下面的按钮
         assert app.focused.id == "export"
         await press(pilot, "down")
-        assert app.focused.id == "method"
+        assert app.focused.id == "options" and app.focused.current.id == "vcodec"
 
 
 async def test_typing_numbers(show):
@@ -239,7 +242,7 @@ async def test_typing_numbers(show):
     async with app.run_test(size=SIZE) as pilot:
         await aligned(app, pilot, show, "A.mp4", "B.mp4", "mic.wav")
         app.go(tui.EXPORT)
-        await method(app, pilot, "重编码")
+        await change(app, pilot, "vcodec", "H.264")
         await reach(app, pilot, "vrate")
         assert "0–9 输入" in screen_text(app)
         for key in "12.5":  # 连续输入，不等输入框绘制出来
@@ -250,7 +253,8 @@ async def test_typing_numbers(show):
         await press(pilot, "enter", *"8", "enter")  # 按回车打开时原来的内容是选中的，键入就替换
         assert row(app, "vrate").value == "8 Mbps"
         await press(pilot, "9", "tab", "shift+tab")
-        assert not app.editing and app.focused.id == "options" and app.focused.current.id == "vrate"
+        assert not app.editing and app.focused.id == "options" and app.focused.current.id == "vcodec"
+        await reach(app, pilot, "vrate")
         await press(pilot, "3", "escape")
         assert row(app, "vrate").value == "9 Mbps"
         await reach(app, pilot, "vcodec")

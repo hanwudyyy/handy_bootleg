@@ -255,16 +255,25 @@ class Rows(Widget, can_focus=True):
         out = []
         for i, row in enumerate(self.items):
             if not row.id:
-                out += self.title(i, bool(out))
+                # 导出页的行多，窗口矮时不留组间空行
+                out += self.title(i, bool(out) and (self.id != "options" or self.app.size.height >= 26))
                 continue
             here = i == self.at and row.usable
             now = here and self.has_focus
             tone = row.tone or ("mint" if now else "text" if row.usable else "secondary")
             left, right = (self.arrow(row, step) if now and row.change else "" for step in (-1, 1))
+            value, gap = row.value, 2 if row.value else 0
+            if self.id == "options":
+                # 注释对齐，长路径保留文件名。
+                gap = max(gap, 20 - cell_len(value) - 2 * bool(right))
+                room = self.size.width - INDENT - label_width()
+                if row.id == "output" and 1 < room < cell_len(value):
+                    tail = set_cell_size(value[::-1], room - 1)[::-1]
+                    value = "…" + (tail[tail.index("/"):] if "/" in tail else tail)
             out.append((i, Content.assemble(
                 *self.mark(i), (set_cell_size(row.label, label_width() - 2), "$text" if now else "$secondary"),
-                left or " ", " ", *self.tick(row.check), (row.value, f"${tone}"), " " if right else "", right,
-                (f"{'  ' if row.value else ''}{row.note}" if row.note else "", f"${row.note_tone}"))))
+                left or " ", " ", *self.tick(row.check), (value, f"${tone}"), " " if right else "", right,
+                (" " * gap + row.note if row.note else "", f"${row.note_tone}"))))
         return out
 
     def title(self, i, gap):
@@ -349,13 +358,13 @@ class Segment(Widget, can_focus=True):
         values = [v for v, _ in self.options]
         at = values.index(self.value) + step
         if 0 <= at < len(values):
-            self.app.switched(self, values[at])
+            self.app.switched(values[at])
 
     def on_click(self, event):
         x = 0
         for value, name in self.options:
             if x <= event.x < x + cell_len(name) + 2 and value != self.value:
-                self.app.switched(self, value)
+                self.app.switched(value)
             x += cell_len(name) + 3
 
     def render(self):
