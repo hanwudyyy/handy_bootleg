@@ -133,6 +133,14 @@ func pieces(p *project.Project, track string, start, stop float64, fill []string
 	return out
 }
 
+// filling 是没有录音时依次用来补 track 的音轨；fill 为假时不补。
+func filling(p *project.Project, track string, fill bool) []string {
+	if !fill || project.IsOriginal(track) {
+		return nil
+	}
+	return slices.DeleteFunc(p.Tracks(), func(t string) bool { return !project.IsOriginal(t) })
+}
+
 // Pieces 是一条音轨自己的各段录音。
 func Pieces(p *project.Project, track string) (recorded, missing []project.Span) {
 	for _, x := range pieces(p, track, 0, p.End(), nil) {
@@ -170,13 +178,9 @@ func joined(all []piece) (out []piece) {
 // 所有拼接点都按整条音轨的采样序号取整。
 func (g *graph) track(track string, start, stop float64, rate int, fill bool, label string, mixing bool) {
 	var names []string
-	var others []string
-	if fill && !project.IsOriginal(track) {
-		others = slices.DeleteFunc(g.p.Tracks(), func(t string) bool { return !project.IsOriginal(t) })
-	}
 	// 混音时全部以相机的极性为准；单独输出时录音保持原样，补进来的原声跟着录音走
 	reference := !mixing && g.p.Clips(track)[0].Inverted
-	for _, x := range joined(pieces(g.p, track, start, stop, others)) {
+	for _, x := range joined(pieces(g.p, track, start, stop, filling(g.p, track, fill))) {
 		samples := number.Int((x.end-start)*float64(rate)) - number.Int((x.start-start)*float64(rate))
 		if samples < 1 {
 			continue

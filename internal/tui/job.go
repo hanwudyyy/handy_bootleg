@@ -175,7 +175,7 @@ func (m *model) previewFolder() (string, error) {
 	return m.folder, nil
 }
 
-// listen 是空格：文件页试听选中录音的对齐，其他情况从光标处预览。
+// listen 是空格：文件页试听选中录音的对齐，其他情况从光标处播放、暂停。
 func (m *model) listen() {
 	if m.page == filesPage && len(m.p.Files()) == 0 {
 		return
@@ -196,7 +196,12 @@ func (m *model) originals() (out []string) {
 	return out
 }
 
+// preview 用常驻的播放窗口；没有 mpv 时渲染 30 秒再放。
 func (m *model) preview() {
+	if render.HasWindow() {
+		m.watch()
+		return
+	}
 	if m.busy() {
 		return
 	}
@@ -251,6 +256,9 @@ func (m *model) check() {
 	if err != nil {
 		m.fail(err)
 		return
+	}
+	if m.live.window != nil {
+		m.live.window.Play(false)
 	}
 	m.start(lang.T("试听对齐"), func(ctx context.Context, j *job) (func(), error) {
 		command, err := render.Check(ctx, p, folder, track, only, j.log)

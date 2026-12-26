@@ -10,6 +10,7 @@ import (
 
 	"handy_bootleg/internal/footage"
 	"handy_bootleg/internal/project"
+	"handy_bootleg/internal/render"
 )
 
 func TestParse(t *testing.T) {
@@ -127,6 +128,11 @@ func TestWholeWorkflow(t *testing.T) {
 	contains(run(0, "clip s.toml P --track video3"), "视频3  ")
 	contains(run(1, "clip s.toml mic --track video2"), "是录音")
 	contains(run(0, "clip s.toml P --remove"), "空档 1")
+	if render.HasWindow() {
+		render.WindowOptions = append(render.WindowOptions, "--vo=null", "--ao=null", "--force-window=no")
+		contains(run(0, "preview s.toml --at 20 --duration 1"), "a 切换音轨")
+		contains(run(1, "preview s.toml --at 90"), "时间范围无效")
+	}
 	contains(run(0, "level s.toml mic1 --gain -6"), "增益 -6.0")
 	contains(run(0, "wave s.toml --track mic1 --end 20"), "机位1 mic1", "⣿", "0:00:00")
 	contains(run(1, "gap s.toml 2 --black"), "没有第 2 个空档（共 1 个）")

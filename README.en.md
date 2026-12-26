@@ -32,7 +32,7 @@ Differences:
 
 ## Installation
 
-Requires Go ≥ 1.27.5 and FFmpeg (macOS: `brew install go ffmpeg`; `ffplay`, used for previews, is part of FFmpeg). In the project folder:
+Requires Go ≥ 1.27.5 and FFmpeg (macOS: `brew install go ffmpeg`; `ffplay`, used to check the alignment, is part of FFmpeg). [Preview](#preview) also uses mpv, which is optional. In the project folder:
 
 ```bash
 go install ./cmd/bootleg
@@ -85,7 +85,7 @@ There are four pages; switch with Tab / Shift+Tab. Everything can be done from t
 | ← → | Change the current item; move the cursor on the timeline and waveform, 10 cells at a time with Shift |
 | Enter | Edit or confirm. Numeric values are selected when editing starts |
 | 0–9 | Replace gain, channel balance, video bitrate, mix gain or export range. Press Enter to confirm |
-| Space | On the Files page with a recording selected, check the alignment: 5 seconds each at the start, middle and end, original on the left, recording on the right; no echo means they are aligned. Elsewhere, preview 30 seconds. In the player, A switches tracks and Q closes |
+| Space | On the Files page with a recording selected, check the alignment: 5 seconds each at the start, middle and end, original on the left, recording on the right; no echo means they are aligned. Elsewhere, play and pause at the cursor; see [Preview](#preview). In the player, A switches tracks and Q closes |
 | Esc | Close the dialog; while a task runs, cancel it and delete the unfinished file |
 | Ctrl+Z | Undo, repeatable; changes made before the interface was closed cannot be undone |
 | A | Files: add files; Levels: set the current item to auto |
@@ -102,6 +102,17 @@ There are four pages; switch with Tab / Shift+Tab. Everything can be done from t
 F1 keys, F2 / F3 change page, F4 preview, F5 align, F6 export (first press opens the Export page, the second starts), F7 check alignment. These work on every page; laptops may need fn held down.
 
 Every change is saved to the project file immediately, including the export settings.
+
+### Preview
+
+With [mpv](https://mpv.io) installed (tested with 0.42; `mpv` must run from the terminal), Space opens a player window that reads the source files directly, without rendering a clip first:
+
+- Space plays and pauses, and playback can run to the end. The keyboard focus stays in the terminal.
+- The cursor follows the picture and stays on the frame where you pause, ready for switching cameras. Moving the cursor moves the picture.
+- Changes to levels, the exported sound, switches or gap images show up in the player at once.
+- Pictures are not scaled to the output size; clips with other sizes appear as they are and are converted only on export.
+
+Without mpv, each preview renders the 30 seconds after the cursor and plays them with FFmpeg's ffplay.
 
 ## Command line
 
@@ -132,7 +143,7 @@ bootleg level show.toml mic1 --declip                    # repair clipping
 bootleg gap show.toml 2 --image encore.jpg               # image for gap 2; without a number, all gaps; --black for black
 bootleg switch show.toml 12:30 2                         # use video 2 from 12:30
 
-bootleg preview show.toml --at 12:30                     # preview 30 seconds in a window
+bootleg preview show.toml --at 12:30                     # preview in a window up to the end; --duration limits it
 bootleg preview show.toml --check                        # check the alignment
 bootleg export show.toml
 bootleg export show.toml -o final.mkv --audio mic1 --attach original mic2
@@ -210,7 +221,7 @@ For AAC, MP3, FLAC and similar sources, exports with video use lossless compress
 - `internal/tui`: full-screen interface, built with [Bubble Tea](https://github.com/charmbracelet/bubbletea), [Lip Gloss](https://github.com/charmbracelet/lipgloss), [Bubbles](https://github.com/charmbracelet/bubbles) and [huh](https://github.com/charmbracelet/huh)
 - `internal/lang`: language selection and the English translations; the source text is Chinese and serves as the lookup key
 - `internal/project`: project data, `.toml` reading and writing, joint alignment of all files, timeline and levels
-- `internal/render`: export, preview, alignment check, summary and space estimates
+- `internal/render`: export, preview (including the mpv player window), alignment check, summary and space estimates
 - `internal/align`, `internal/fft`: cross-correlation; the FFT uses the system's Accelerate on macOS and Go code elsewhere
 - `internal/levels`, `internal/wave`: level measurement, terminal waveforms
 - `internal/compress`: re-encoding settings, bitrate calculation and encoders

@@ -45,7 +45,7 @@ const keys = `通用
   0–9	直接输入当前项的数值
   esc	关闭对话框；处理中则取消任务
   空格	文件页：试听对齐，L 原声，R 录音
-  	其他页：从光标处预览 30 秒
+  	其他页：从光标处播放、暂停
   	播放窗口：a 切换音轨，q 关闭
   ctrl+z	撤销，可连续撤销
   t	外观：跟随系统、深色、浅色
@@ -119,6 +119,7 @@ type model struct {
 	reporting bool // 测量完成后显示对齐结果
 	landing   int  // 测量完成后自动前往的页，-1 为没有
 	player    *player
+	live      live
 	folder    string // 放预览文件的文件夹
 	clean     func()
 
@@ -156,6 +157,7 @@ func (m *model) close() {
 		<-m.job.done
 	}
 	m.stopPlayer()
+	m.closeLive()
 	if m.clean != nil {
 		m.clean()
 	}
@@ -208,6 +210,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case finished:
 		m.finish(msg)
+	case followed:
+		m.follow(msg.window)
+	case updated:
+		m.live.updating = nil
+		if msg.err != nil {
+			m.fail(msg.err)
+		}
 	case spinner.TickMsg:
 		if m.job != nil {
 			m.advance(msg)
@@ -775,8 +784,16 @@ func (m *model) moveCursor(to float64) {
 	m.setCursor(m.cursor)
 }
 
-// setCursor 把光标放在 to 处；不在画面里时画面跟着移动。
+// setCursor 把光标放在 to 处，播放窗口也跳过去。
 func (m *model) setCursor(to float64) {
+	m.showCursor(to)
+	if m.live.window != nil {
+		m.live.window.Seek(max(0, min(m.cursor, m.p.End()-0.1)))
+	}
+}
+
+// showCursor 移动光标；不在画面里时画面跟着移动。
+func (m *model) showCursor(to float64) {
 	end := m.p.End()
 	m.cursor = min(max(0, to), end)
 	if a, width := m.view[0], m.view[1]-m.view[0]; m.cursor < a || m.cursor > m.view[1] {

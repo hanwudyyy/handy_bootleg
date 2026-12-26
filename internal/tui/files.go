@@ -418,6 +418,7 @@ func (m *model) save() {
 	if err := m.p.Save(); err != nil {
 		m.fail(err)
 	}
+	m.live.stale = true
 }
 
 // undo 回到上一次保存的样子。

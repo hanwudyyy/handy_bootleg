@@ -31,7 +31,7 @@ Apple M5、外接硬盘，文件已在系统缓存中，各跑两次取较快的
 
 ## 安装
 
-需要 Go ≥ 1.27.5 和 FFmpeg（macOS：`brew install go ffmpeg`；预览用的 `ffplay` 包含在 FFmpeg 里）。在项目目录下：
+需要 Go ≥ 1.27.5 和 FFmpeg（macOS：`brew install go ffmpeg`；试听对齐用的 `ffplay` 包含在 FFmpeg 里）。[预览](#预览)另外用到 mpv，可以不装。在项目目录下：
 
 ```bash
 go install ./cmd/bootleg
@@ -84,7 +84,7 @@ bootleg
 | ← → | 更改当前项；在时间线和波形上移动光标，加 Shift 每次 10 格 |
 | 回车 | 编辑、确定。编辑数值时默认选中原值 |
 | 0–9 | 直接替换增益、声道平衡、视频码率、混音增益或导出范围，按回车确认 |
-| 空格 | 文件页选中录音时试听对齐：开头、中间、结尾各 5 秒，左声道原声、右声道录音，没有回声就是对上了；其他情况预览 30 秒。播放窗口里 A 切换音轨，Q 关闭 |
+| 空格 | 文件页选中录音时试听对齐：开头、中间、结尾各 5 秒，左声道原声、右声道录音，没有回声就是对上了；其他情况从光标处播放、暂停，见[预览](#预览)。播放窗口里 A 切换音轨，Q 关闭 |
 | Esc | 关闭对话框；处理中则取消任务并删除半成品 |
 | Ctrl+Z | 撤销，可以连续撤销；关掉界面后不能再撤销之前的 |
 | A | 文件页：添加文件；电平页：当前项设为自动 |
@@ -101,6 +101,17 @@ bootleg
 F1 按键、F2 / F3 换页、F4 预览、F5 对齐、F6 导出（先到导出页，再按一次开始）、F7 试听对齐，在任何一页都能用；笔记本上可能需要按住 fn。
 
 每次改动都会马上存进工程文件，导出参数也一起保存。
+
+### 预览
+
+装有 [mpv](https://mpv.io) 时（在 0.42 上测试，终端里要能运行 `mpv`），按空格打开播放窗口，直接读原片，不生成片段：
+
+- 空格播放、暂停，可以一直放到结尾；键盘焦点留在终端里。
+- 光标跟着画面走，暂停时停在那一帧，可以直接切换视频源；移动光标，画面也跳过去。
+- 改电平、要导出的声音、切换点或空档图片，播放窗口立即更新。
+- 画面不缩放到成片尺寸，规格不同的片段按原样显示；导出时才转换。
+
+没有 mpv 时，每次渲染光标后的 30 秒，用 FFmpeg 自带的 ffplay 播放。
 
 ## 命令行
 
@@ -131,7 +142,7 @@ bootleg level show.toml mic1 --declip                    # 修复爆音
 bootleg gap show.toml 2 --image encore.jpg               # 第 2 个空档放图片；不写编号为全部，--black 为黑场
 bootleg switch show.toml 12:30 2                         # 从 12:30 起用视频 2
 
-bootleg preview show.toml --at 12:30                     # 弹窗预览 30 秒
+bootleg preview show.toml --at 12:30                     # 弹窗预览，放到结尾；--duration 限定长度
 bootleg preview show.toml --check                        # 试听对齐
 bootleg export show.toml
 bootleg export show.toml -o final.mkv --audio mic1 --attach original mic2
@@ -209,7 +220,7 @@ bootleg export show.toml -o show.m4a --audio-bitrate 320
 - `internal/tui`：全屏界面，用 [Bubble Tea](https://github.com/charmbracelet/bubbletea)、[Lip Gloss](https://github.com/charmbracelet/lipgloss)、[Bubbles](https://github.com/charmbracelet/bubbles) 和 [huh](https://github.com/charmbracelet/huh)
 - `internal/lang`：语言的选择和英文译文；源码里写中文，译文按中文原文查
 - `internal/project`：工程的数据结构、`.toml` 读写、全部文件的统一对齐、时间线和电平
-- `internal/render`：导出、预览、试听对齐、摘要和空间估算
+- `internal/render`：导出、预览（包括 mpv 播放窗口）、试听对齐、摘要和空间估算
 - `internal/align`、`internal/fft`：互相关比对；macOS 上用系统的 Accelerate 计算 FFT，其他系统用 Go 实现
 - `internal/levels`、`internal/wave`：电平测量、终端波形
 - `internal/compress`：重编码的设置、码率换算和编码器

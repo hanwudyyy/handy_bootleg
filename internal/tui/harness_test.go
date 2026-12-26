@@ -17,6 +17,7 @@ import (
 
 	"handy_bootleg/internal/desktop"
 	"handy_bootleg/internal/footage"
+	"handy_bootleg/internal/render"
 	"handy_bootleg/internal/settings"
 )
 
@@ -30,6 +31,7 @@ var (
 func TestMain(m *testing.M) {
 	desktop.Open = func(string, ...string) {}
 	play = func(command []string) *player { panic("没有换掉播放窗口") }
+	render.HasWindow = func() bool { return false }
 	studio, _ = os.MkdirTemp("", "studio-*")
 	code := m.Run()
 	os.RemoveAll(studio)

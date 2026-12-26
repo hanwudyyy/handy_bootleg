@@ -41,6 +41,7 @@ type Stream struct {
 	SampleRate        string         `json:"sample_rate"`
 	SampleFormat      string         `json:"sample_fmt"`
 	Channels          int            `json:"channels"`
+	ChannelLayout     string         `json:"channel_layout"`
 	BitsPerSample     int            `json:"bits_per_sample"`
 	BitsPerRawSample  string         `json:"bits_per_raw_sample"`
 	Width             int            `json:"width"`

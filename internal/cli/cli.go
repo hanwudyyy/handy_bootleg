@@ -296,17 +296,26 @@ func (a *app) sync() *command {
 }
 
 func (a *app) preview() *command {
-	c := &command{name: "preview", help: "工程：弹窗预览一小段合成效果"}
+	c := &command{name: "preview", help: "工程：弹窗预览合成效果"}
 	var s sound
-	at, duration, check := 0.0, 30.0, false
+	at, check := 0.0, false
+	var duration *float64
 	s.add(c)
 	c.option("--at", timeMeta, "从哪里开始", one(&at, project.ParseTime))
-	c.option("--duration", timeMeta, "默认 30 秒", one(&duration, project.ParseTime))
+	c.option("--duration", timeMeta, "播放多长，默认到结尾；没有安装 mpv 时默认 30 秒", given(&duration, project.ParseTime))
 	c.toggle("--check", "检查对齐：开头、中间、结尾各听几秒，左耳原声、右耳录音（用 --audio 选机位）", &check)
 	c.run = func(ctx context.Context) error {
 		p, err := open(ctx, s.path)
 		if err != nil {
 			return err
+		}
+		if !check && render.HasWindow() {
+			o, err := s.options(p)
+			if err != nil {
+				return err
+			}
+			o.Start, o.End = at, at+or(duration, math.Inf(1))
+			return render.Watch(ctx, p, o, a.log)
 		}
 		folder, done, err := temp.Space(p.Folder())
 		if err != nil {
@@ -319,7 +328,7 @@ func (a *app) preview() *command {
 		} else {
 			r := a.request("", nil, nil, false, false, false)
 			if r.Options, err = s.options(p); err == nil {
-				player, err = render.Preview(ctx, p, folder, at, duration, r)
+				player, err = render.Preview(ctx, p, folder, at, or(duration, 30), r)
 			}
 		}
 		if err != nil {

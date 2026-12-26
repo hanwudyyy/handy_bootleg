@@ -1057,7 +1057,7 @@ func TestAppearance(t *testing.T) {
 	u.press("t")
 	u.check(settings.Appearance() == "auto" && u.theme.name == pick(desktop.Dark(), "dark", "light"), "应当跟随系统")
 	u.press("?")
-	u.sees("通用", "其他页：从光标处预览 30 秒", "播放窗口")
+	u.sees("通用", "其他页：从光标处播放、暂停", "播放窗口")
 	u.press("end")
 	for range 60 {
 		u.press("down")
