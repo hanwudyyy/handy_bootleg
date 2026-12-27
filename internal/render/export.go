@@ -4,7 +4,6 @@ import (
 	"context"
 	"math"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"handy_bootleg/internal/lang"
@@ -104,9 +103,4 @@ func Cut(ctx context.Context, m *media.Media, r Request) error {
 	}
 	j.Log(lang.T("输出    ") + r.Output)
 	return nil
-}
-
-// player 是播放 path 的命令。
-func player(window string, path string, extra ...string) []string {
-	return slices.Concat([]string{"ffplay", "-v", "error", "-nostats", "-autoexit"}, extra, []string{"-window_title", window, path})
 }

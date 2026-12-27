@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -166,7 +167,7 @@ func (r *rows) draw(t *theme, focused bool, width, height int) string {
 				room := inner - indent - labelWidth() - 2
 				if ansi.StringWidth(value) > room {
 					value = tail(value, room)
-					if i := strings.IndexByte(value, '/'); i >= 0 {
+					if i := strings.IndexByte(value, filepath.Separator); i >= 0 {
 						value = "…" + value[i:]
 					}
 				}

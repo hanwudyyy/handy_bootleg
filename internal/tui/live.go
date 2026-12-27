@@ -13,7 +13,7 @@ import (
 	"handy_bootleg/internal/render"
 )
 
-// live 是常驻的播放窗口和它跟到了哪里；没有安装 mpv 时不用。
+// live 是常驻的播放窗口和它跟到了哪里。
 type live struct {
 	window   *render.Window
 	pressed  int           // 处理过几次在播放窗口里按 a
@@ -108,6 +108,7 @@ func (m *model) watch() {
 			w.Close()
 			return nil, err
 		}
+		j.window = w
 		return func() {
 			if m.live.window != nil { // 上一个窗口刚被关掉
 				m.live.window.Close()

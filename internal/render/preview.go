@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 
-	"handy_bootleg/internal/compress"
 	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/media"
 	"handy_bootleg/internal/number"
@@ -22,49 +21,12 @@ import (
 
 func needPlayer() error {
 	if _, err := exec.LookPath("ffplay"); err != nil {
+		if filepath.Separator == '\\' {
+			return media.Errorf("找不到 ffplay，请安装完整版 FFmpeg 并加入 PATH（Windows：winget install Gyan.FFmpeg）")
+		}
 		return media.Errorf("找不到 ffplay，请安装完整版 FFmpeg（macOS：brew install ffmpeg）")
 	}
 	return nil
-}
-
-// Preview 渲染一小段到 folder 里，走的就是正式导出的流程；返回播放它的命令。
-// r 里只用 Audio、Mix、Fill、Log 和 Run。
-func Preview(ctx context.Context, p *project.Project, folder string, at, duration float64, r Request) ([]string, error) {
-	if err := needPlayer(); err != nil {
-		return nil, err
-	}
-	log := r.Log
-	r.Output, r.Start, r.End, r.Fast, r.Overwrite = filepath.Join(folder, "preview.mkv"), at, at+duration, true, true
-	r.Attach, r.Sound, r.Video = nil, nil, nil
-	names := []string{title(r.Audio)}
-	for _, t := range p.Tracks() {
-		if t != r.Audio {
-			r.Attach, names = append(r.Attach, t), append(names, title(t))
-		}
-	}
-	if p.HasVideo() {
-		scenes, err := p.Scenes(ctx)
-		if err != nil {
-			return nil, err
-		}
-		odd := p.Converted()
-		if slices.ContainsFunc(scenes, func(s project.Scene) bool {
-			return slices.Contains(odd, s.Clip) && s.Start < at+duration && s.End > at
-		}) { // 要转换规格的画面用原尺寸编码太慢，整段改用小画面
-			log(lang.T("预览    这一段有画面要转换规格，先用 720p 显示，导出时仍是原尺寸"))
-			r.Video = &compress.Video{Codec: "h264", Rate: "high", Height: 720}
-		}
-	}
-	r.Log = func(text string) {
-		if !strings.HasPrefix(text, lang.T("输出")) {
-			log(text)
-		}
-	}
-	if err := render(ctx, p, r); err != nil {
-		return nil, err
-	}
-	log(lang.F("预览    按 a 切换音轨（%s），左右方向键快进快退，q 关闭", strings.Join(names, " → ")))
-	return player(lang.T("handy_bootleg 预览"), r.Output), nil
 }
 
 const checkRate = 48000 // 试听用的采样率
@@ -173,7 +135,7 @@ func Check(ctx context.Context, p *project.Project, folder, track string, only *
 		return nil, err
 	}
 	log(lang.F("试听    L 原声，R %s：%s", title(track), strings.Join(times, lang.T("、"))))
-	return player(lang.T("handy_bootleg 对齐试听：L 原声，R 录音"), path, "-showmode", "waves"), nil
+	return []string{"ffplay", "-v", "error", "-nostats", "-autoexit", "-showmode", "waves", "-window_title", lang.T("handy_bootleg 对齐试听：L 原声，R 录音"), path}, nil
 }
 
 // evened 让两耳一样响，又不超过满刻度。

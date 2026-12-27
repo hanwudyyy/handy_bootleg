@@ -80,7 +80,7 @@ func (m *model) showExport() {
 	if p.Split() {
 		where = strings.TrimSuffix(where, filepath.Ext(where))
 	}
-	m.options.show(append(items, row{id: "output", label: lang.T("路径"), value: short(where) + pick(p.Split(), "/", ""), tail: true, enter: func() {
+	m.options.show(append(items, row{id: "output", label: lang.T("路径"), value: short(where) + pick(p.Split(), string(filepath.Separator), ""), tail: true, enter: func() {
 		m.edit(lang.T("路径"), lang.T("扩展名可用 mov、mkv、mp4、wav、flac、m4a；留空恢复默认"), where, m.setOutput)
 	}}))
 	m.showEstimate()
@@ -93,8 +93,16 @@ func sourceNote(value, source string) string {
 	return lang.F("源 %s", source)
 }
 
+func (m *model) displayVideo(v *compress.Video) *compress.Video {
+	if m.probing && v != nil {
+		return v.Pending()
+	}
+	return v
+}
+
 func (m *model) videoRows() []row {
-	p, e := m.p, &m.p.Export
+	p, e := m.p, m.p.Export
+	e.Video = m.displayVideo(e.Video)
 	items := []row{{label: lang.T("视频")}}
 	add := func(r row, note string) { r.note = note; items = append(items, r) }
 	values, names := []string{"h264"}, []string{"H.264"}
@@ -152,17 +160,28 @@ func (m *model) videoRows() []row {
 	depth := videoDepth(stream.PixelFormat)
 	if v := e.Video; v != nil {
 		encoders, labels := []bool{true}, []string{lang.T("软件编码")}
-		if compress.Hardware() {
+		family := v.Hardware()
+		encoder := pick(codec == "h265", "x265", "x264")
+		if family != "" {
+			label := lang.T("硬件编码")
+			if family != "videotoolbox" {
+				label = lang.F("硬件编码（%s）", map[string]string{"nvenc": "NVIDIA", "qsv": "Intel", "amf": "AMD"}[family])
+			}
 			encoders = []bool{false, true}
-			labels = []string{lang.T("硬件编码"), lang.T("软件编码")}
+			labels = []string{label, lang.T("软件编码")}
+			if !v.Software {
+				encoder = pick(family == "videotoolbox", "VideoToolbox", strings.ToUpper(family))
+			}
 		}
-		encoder := pick(v.Soft(), pick(codec == "h265", "x265", "x264"), "VideoToolbox")
 		speed, err := render.Realtime(background, p, v, e.Fast)
 		if err != nil {
 			m.fail(err)
 			return items
 		}
-		add(choice(m, "encoder", lang.T("编码器"), encoders, labels, v.Soft(), func(soft bool) { m.compressVideo(func(v *compress.Video) { v.Software = soft }) }), lang.F("%s · 约 %g 倍实时", encoder, number.Round(speed, pick(speed < 1, 2, 1))))
+		if speed > 0 {
+			encoder = lang.F("%s · 约 %g 倍实时", encoder, number.Round(speed, pick(speed < 1, 2, 1)))
+		}
+		add(choice(m, "encoder", lang.T("编码器"), encoders, labels, v.Soft(), func(soft bool) { m.compressVideo(func(v *compress.Video) { v.Software = soft }) }), encoder)
 	}
 	if sizes := p.Sizes(); len(sizes) > 1 {
 		add(choice(m, "size", lang.T("规格"), sizes, mapped(sizes, readable), p.ChosenSize(), setSize), "")
@@ -420,6 +439,7 @@ func (m *model) estimated() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	o.Video = m.displayVideo(o.Video)
 	check, sizes, ranges := render.Summary, render.Sizes, []project.Pick{{Start: o.Start, End: min(o.End, p.End())}}
 	if p.Split() {
 		check, sizes, ranges = render.PicksSummary, render.PicksSizes, p.Picks
@@ -432,7 +452,7 @@ func (m *model) estimated() (string, error) {
 		return "", err
 	}
 	parts := []string{lang.F("约 %s", render.ShowSize(size.Film))}
-	if o.Video != nil && p.HasVideo() {
+	if o.Video != nil && p.HasVideo() && o.Video.Hardware() == "videotoolbox" {
 		seconds := 0.0
 		for _, k := range ranges {
 			more, err := render.EncodeTime(background, p, k.Start, k.End, o.Video, o.Fast)
@@ -624,12 +644,14 @@ func (m *model) export() {
 	}
 	p, output := m.p.Clone(), m.target()
 	o, err := render.OptionsOf(p)
+	display := o
+	display.Video = m.displayVideo(o.Video)
 	if err == nil && p.CutOnly() && !p.SoundOnly() && p.Export.Video == nil && p.Export.Sound == nil && o.Start == 0 && math.IsInf(o.End, 1) {
 		err = media.Errorf("未设定范围，输出与源文件相同")
 	}
 	if err == nil {
 		check := pick(p.Split(), render.PicksSummary, render.Summary)
-		_, err = check(background, p, output, o) // 先发现设置错误，免得白问一次覆盖
+		_, err = check(background, p, output, display) // 先发现设置错误，免得白问一次覆盖
 	}
 	if err != nil {
 		m.fail(err)
@@ -647,7 +669,7 @@ func (m *model) export() {
 	}
 	enough := func() {
 		shortage := pick(p.Split(), render.PicksShortage, render.Shortage)
-		if lack, err := shortage(background, p, output, o); err != nil {
+		if lack, err := shortage(background, p, output, display); err != nil {
 			m.fail(err)
 		} else if lack != "" {
 			m.confirm(lang.T("磁盘空间不够"), lack, lang.T("仍然导出"), begin)

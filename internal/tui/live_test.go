@@ -1,3 +1,5 @@
+//go:build !windows
+
 package tui
 
 import (
@@ -22,21 +24,17 @@ type mpv struct {
 }
 
 func withWindow(t *testing.T, more ...string) *mpv {
-	for _, folder := range filepath.SplitList(os.Getenv("PATH")) {
-		if _, err := os.Stat(filepath.Join(folder, "mpv")); err == nil {
-			d, _ := os.MkdirTemp("/tmp", "mpv-") // 管道的路径不能太长
-			w, saved := &mpv{socket: filepath.Join(d, "s")}, render.WindowOptions
-			render.HasWindow = func() bool { return true }
-			render.WindowOptions = slices.Concat(saved, []string{"--vo=null", "--ao=null", "--force-window=no", "--input-ipc-server=" + w.socket}, more)
-			t.Cleanup(func() {
-				render.HasWindow, render.WindowOptions = func() bool { return false }, saved
-				os.RemoveAll(d)
-			})
-			return w
-		}
+	d, err := os.MkdirTemp("/tmp", "mpv-") // 管道的路径不能太长，外接盘上也建不了
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Skip("没有安装 mpv")
-	return nil
+	w, saved := &mpv{socket: filepath.Join(d, "s")}, render.WindowOptions
+	render.WindowOptions = slices.Concat(saved, []string{"--vo=null", "--ao=null", "--force-window=no", "--input-ipc-server=" + w.socket}, more)
+	t.Cleanup(func() {
+		render.WindowOptions = saved
+		os.RemoveAll(d)
+	})
+	return w
 }
 
 func (w *mpv) call(command ...any) any {

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -612,7 +613,8 @@ func TestLeftovers(t *testing.T) {
 	files(t)
 	system := t.TempDir()
 	t.Setenv("TMPDIR", system)
-	dead := exec.Command("true")
+	t.Setenv("TMP", system) // Windows
+	dead := exec.Command("ffmpeg", "-version")
 	dead.Run()
 	old := filepath.Join(system, "bootleg-"+strconv.Itoa(dead.Process.Pid)+"-abc")
 	os.Mkdir(old, 0o755)
@@ -941,6 +943,9 @@ func TestCancelAndQuit(t *testing.T) {
 }
 
 func TestFailedAndFinishedExport(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("用文件夹权限制造失败，Windows 上不起作用")
+	}
 	d := files(t)
 	var calls [][]string
 	desktop.Open = func(name string, args ...string) { calls = append(calls, append([]string{name}, args...)) }
@@ -966,12 +971,15 @@ func TestFailedAndFinishedExport(t *testing.T) {
 }
 
 func TestListen(t *testing.T) {
+	saved := render.WindowOptions
+	render.WindowOptions = slices.Concat(saved, []string{"--vo=null", "--ao=null", "--force-window=no"})
+	defer func() { render.WindowOptions = saved }()
 	d := files(t)
 	real, played := play, []string{}
 	defer func() { play = real }()
 	play = func(command []string) *player {
 		played = append(played, command[len(command)-1])
-		return running("sleep", "60")
+		return running("ffmpeg", "-v", "quiet", "-re", "-f", "lavfi", "-i", "anullsrc", "-t", "60", "-f", "null", "-")
 	}
 	u := sit(t, 80, 24)
 	u.press("space", "f7")
@@ -981,21 +989,26 @@ func TestListen(t *testing.T) {
 	for page := range pages { // 每一页都能用空格听；文件页选中录音时试听对齐
 		u.goTo(page)
 		before := u.player
+		played = nil
 		u.press("space")
 		u.wait()
-		u.check(len(played) == page+1 && strings.HasSuffix(played[page], pick(page == 0, "check.wav", "preview.mkv")), "播放了 %v", played)
+		if page == 0 {
+			u.check(len(played) == 1 && strings.HasSuffix(played[0], "check.wav"), "播放了 %v", played)
+		} else {
+			u.check(len(played) == 0 && u.live.window != nil && u.live.window.Alive() && !u.live.window.Paused(), "没有播放：%s", u.last())
+		}
 		if before != nil {
 			<-before.done // 再次预览会先关掉上一个
 		}
 		u.press("f7")
 		u.wait()
-		u.check(strings.HasSuffix(played[len(played)-1], "check.wav"), "播放了 %v", played)
+		u.check(len(played) == pick(page == 0, 2, 1) && strings.HasSuffix(played[len(played)-1], "check.wav"), "播放了 %v", played)
 		u.sees("L 原声")
-		played = played[:page+1]
 	}
-	folder, last := u.folder, u.player
+	folder, last, window := u.folder, u.player, u.live.window
 	u.close()
 	<-last.done
+	u.check(!window.Alive(), "播放窗口还在")
 	_, err := os.Stat(folder)
 	u.check(os.IsNotExist(err), "预览文件还在")
 }
@@ -1228,14 +1241,31 @@ func TestTinyWindow(t *testing.T) {
 	}
 }
 
+func TestWindowsPaths(t *testing.T) {
+	for text, want := range map[string][]string{
+		`"C:\a b\c.mp4" D:\one.wav "\\server\two files\x.wav"`: {`C:\a b\c.mp4`, `D:\one.wav`, `\\server\two files\x.wav`},
+		`"C:\" C:\it's.wav`: {`C:\`, `C:\it's.wav`},
+		`"C:\a b`:           nil,
+	} {
+		if got := splitPaths(text, true); !slices.Equal(got, want) {
+			t.Errorf("%q 读成 %q", text, got)
+		}
+	}
+}
+
 func TestPaths(t *testing.T) {
 	d := t.TempDir()
 	a, b := filepath.Join(d, "a b's.wav"), filepath.Join(d, "c.wav")
 	os.WriteFile(a, nil, 0o644)
 	os.WriteFile(b, nil, 0o644)
-	for text, want := range map[string][]string{
-		a: {a}, `'` + b + `'`: {b}, `"` + a + `" ` + b: {a, b}, a + "\n": {a}, "nothing": nil, b + " nothing": nil, `"` + a: nil,
-		strings.NewReplacer(" ", `\ `, "'", `\'`).Replace(a) + " " + b: {a, b}, d: nil} {
+	cases := map[string][]string{
+		a: {a}, `"` + a + `" ` + b: {a, b}, a + "\n": {a}, "nothing": nil, b + " nothing": nil, `"` + a: nil, d: nil,
+	}
+	if filepath.Separator != '\\' {
+		cases[`'`+b+`'`] = []string{b}
+		cases[strings.NewReplacer(" ", `\ `, "'", `\'`).Replace(a)+" "+b] = []string{a, b}
+	}
+	for text, want := range cases {
 		if got := parsePaths(text); !slices.Equal(got, want) {
 			t.Errorf("%q 读成 %q", text, got)
 		}

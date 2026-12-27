@@ -186,10 +186,10 @@ func TestExportingSelections(t *testing.T) {
 	u.p.Picks = []project.Pick{{Start: 4, End: 8, Name: "One"}, {Start: 32, End: 38}}
 	u.goTo(exportPage)
 	u.check(u.find("merge").value == "逐段" && u.find("merge").note == "2 个文件 · 共 0:10" && u.find("range") == nil, "%+v", u.find("merge"))
-	u.check(strings.HasSuffix(u.find("output").value, "_synced/"), "%s", u.find("output").value)
+	u.check(strings.HasSuffix(u.find("output").value, "_synced"+string(filepath.Separator)), "%s", u.find("output").value)
 	folder := filepath.Join(d, "Live 2.5")
 	u.typeIn("output", folder)
-	u.check(u.target() == folder+".mov" && strings.HasSuffix(u.find("output").value, "Live 2.5/"), "%s", u.target())
+	u.check(u.target() == folder+".mov" && strings.HasSuffix(u.find("output").value, "Live 2.5"+string(filepath.Separator)), "%s", u.target())
 	u.press("f6")
 	u.wait()
 	entries, _ := os.ReadDir(folder)

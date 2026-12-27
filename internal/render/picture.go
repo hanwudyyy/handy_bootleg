@@ -366,6 +366,8 @@ func (j *job) convert(clip *project.Clip, start, duration float64, output string
 	direct := strings.Contains(encoder[0], "videotoolbox") && samePicture(clip.Media.Video(), s)
 	if strings.Contains(encoder[0], "videotoolbox") {
 		source = append(source, "-hwaccel", "videotoolbox")
+	} else if strings.HasSuffix(encoder[0], "_nvenc") || strings.HasSuffix(encoder[0], "_qsv") || strings.HasSuffix(encoder[0], "_amf") {
+		source = append(source, "-hwaccel", "auto")
 	}
 	if direct {
 		source = append(source, "-hwaccel_output_format", "videotoolbox_vld")
@@ -404,10 +406,17 @@ func samePicture(source, target *media.Stream) bool {
 
 // convertEncoder 是转换真实画面用的编码器：能用硬件就用硬件，画质相近，4K 快十倍。
 func convertEncoder(s *media.Stream, fast bool) []string {
-	pixels := map[string][]string{"h264": {"yuv420p"}, "hevc": {"yuv420p", "yuv420p10le"}}[s.CodecName]
-	if compress.Hardware() && slices.Contains(pixels, s.PixelFormat) {
-		codec := map[string]string{"h264": "h264", "hevc": "h265"}[s.CodecName]
-		return compress.Video{Codec: codec, Rate: "high"}.Encoder(s, fast)
+	if codec := map[string]string{"h264": "h264", "hevc": "h265"}[s.CodecName]; codec != "" {
+		v := compress.Video{Codec: codec, Rate: "high"}
+		family := v.Hardware()
+		if family == "videotoolbox" && s.PixelFormat != "yuv420p" && s.PixelFormat != "yuv420p10le" {
+			return convertEncoders[s.CodecName]
+		}
+		for depth, formats := range compress.Pixels {
+			if family != "" && slices.Contains(formats[:], s.PixelFormat) && compress.Supports(family, codec, depth) {
+				return v.Encoder(s, fast)
+			}
+		}
 	}
 	return convertEncoders[s.CodecName]
 }
@@ -522,20 +531,31 @@ func (j *job) pictures(start, stop float64) (entries []entry, err error) {
 	return entries, nil
 }
 
+func concatFile(path string, windows bool) string {
+	if windows {
+		// 明写协议，避免把盘符当成协议或相对路径。
+		path = strings.ReplaceAll(path, `\`, "/")
+		if strings.HasPrefix(path, "//") || len(path) >= 3 && path[1:3] == ":/" {
+			path = "file:" + path
+		}
+	}
+	return "file '" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+}
+
 // concatList 给每个文件都写时长（不会因此截断）；缺了任何一个，ffmpeg 就无法跳转，只能从头读起。
 func concatList(entries []entry, stop float64, lead string) string {
-	quoted := func(path string) string { return "file '" + strings.ReplaceAll(path, "'", `'\''`) + "'" }
+	const windows = filepath.Separator == '\\'
 	lines := []string{"ffconcat version 1.0"}
 	if lead != "" && entries[0].path != lead {
 		// 解码参数、旋转标记都取自第一个文件，而它可能是临时生成的；先放一个不输出任何画面的原片
-		lines = append(lines, quoted(lead), "outpoint -10", "duration 0")
+		lines = append(lines, concatFile(lead, windows), "outpoint -10", "duration 0")
 	}
 	for i, e := range entries {
 		following := stop
 		if i+1 < len(entries) {
 			following = entries[i+1].zero
 		}
-		lines = append(lines, quoted(e.path), "duration "+number.Fixed(following-e.zero, 6))
+		lines = append(lines, concatFile(e.path, windows), "duration "+number.Fixed(following-e.zero, 6))
 	}
 	return strings.Join(lines, "\n") + "\n"
 }
@@ -665,7 +685,7 @@ func refit(s *media.Stream, chain, color, after string) string {
 // encode 是把 source 经过 chain 编码成 s 规格的命令，不含输出文件。
 func encode(s *media.Stream, source []string, chain, output string, encoder []string, keyframe float64) []string {
 	cmd := slices.Concat([]string{"ffmpeg", "-v", "error"}, source, []string{"-vf", chain, "-c:v"}, encoder,
-		[]string{"-g", itoa(max(1, number.Int(s.FrameRate()*keyframe)))})
+		compress.GOP(encoder[0], max(1, number.Int(s.FrameRate()*keyframe))))
 	for _, x := range [][2]string{{"-color_range", s.ColorRange}, {"-color_primaries", s.ColorPrimaries},
 		{"-color_trc", s.ColorTransfer}, {"-colorspace", s.ColorSpace}} {
 		if x[1] != "" && x[1] != "unknown" && x[1] != "reserved" {

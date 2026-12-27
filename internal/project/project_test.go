@@ -20,6 +20,20 @@ func near(t *testing.T, what string, got, want, tolerance float64) {
 	}
 }
 
+func TestBackslashPaths(t *testing.T) {
+	p := New("p.toml")
+	for _, path := range []string{`D:\new folder\track.wav`, `clips\test 1.mp4`, `\\server\share\raw.mp4`} {
+		p.Videos[0] = []*Clip{{File: path}}
+		q, err := parse(p.Path, p.Text())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := q.Videos[0][0].File; got != path {
+			t.Errorf("%q 读成 %q", path, got)
+		}
+	}
+}
+
 func TestCreateAndReload(t *testing.T) {
 	ctx := t.Context()
 	a, b, cam, mic := footage.Show(t, footage.H264)

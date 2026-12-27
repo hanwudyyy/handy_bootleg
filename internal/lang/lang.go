@@ -4,7 +4,6 @@ package lang
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 )
 
@@ -29,15 +28,14 @@ func Use(name string) {
 	current = name
 }
 
-// system 是系统的语言：先看终端的 LC_ALL、LC_MESSAGES、LANG，都没有时看 macOS 的首选语言。
+// system 是系统的语言：先看终端的 LC_ALL、LC_MESSAGES、LANG，都没有时看系统的首选语言。
 func system() string {
 	for _, key := range []string{"LC_ALL", "LC_MESSAGES", "LANG"} {
 		if value := os.Getenv(key); value != "" && !strings.HasPrefix(value, "C") && value != "POSIX" {
 			return pick(value)
 		}
 	}
-	out, _ := exec.Command("defaults", "read", "-g", "AppleLanguages").Output()
-	return pick(strings.Trim(string(out), "( \n\""))
+	return preferred()
 }
 
 func pick(locale string) string {

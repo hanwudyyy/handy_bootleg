@@ -12,6 +12,14 @@ import (
 	"handy_bootleg/internal/footage"
 )
 
+func TestWindowsPickName(t *testing.T) {
+	for name, want := range map[string]string{"CON": "01 CON", "nul.txt": "01 nul.txt", "LPT1. ": "01 LPT1", `a\b/c:*?"<>|d`: "01 a-b-c-d", "a\nb": "01 a-b"} {
+		if got := pickName("01", name, true); got != want {
+			t.Errorf("%q 变成了 %q", name, got)
+		}
+	}
+}
+
 // show 是 A 0～20 秒、B 30～50 秒和同时在拍的 P 12～56 秒，每 2 秒一个关键帧。
 func show(t *testing.T) *Project {
 	t.Helper()
@@ -156,7 +164,7 @@ func TestMarks(t *testing.T) {
 	p.Picks[0].Name = "a/b:c"
 	var names []string
 	for _, f := range p.PickFiles("/x/o.mkv") {
-		names = append(names, f.Path)
+		names = append(names, filepath.ToSlash(f.Path))
 	}
 	same(t, "文件名", names, []string{"/x/o/01 a-b-c.mkv", "/x/o/02.mkv", "/x/o/03.mkv"})
 	p.Export.Merge = true

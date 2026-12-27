@@ -299,14 +299,14 @@ func (a *app) preview() *command {
 	var duration *float64
 	s.add(c)
 	c.option("--at", timeMeta, "从哪里开始", one(&at, project.ParseTime))
-	c.option("--duration", timeMeta, "播放多长，默认到结尾；没有安装 mpv 时默认 30 秒", given(&duration, project.ParseTime))
+	c.option("--duration", timeMeta, "播放多长，默认到结尾", given(&duration, project.ParseTime))
 	c.toggle("--check", "检查对齐：开头、中间、结尾各听几秒，左耳原声、右耳录音（用 --audio 选机位）", &check)
 	c.run = func(ctx context.Context) error {
 		p, err := open(ctx, s.path)
 		if err != nil {
 			return err
 		}
-		if !check && render.HasWindow() {
+		if !check {
 			o, err := s.options(p)
 			if err != nil {
 				return err
@@ -319,15 +319,7 @@ func (a *app) preview() *command {
 			return err
 		}
 		defer done()
-		var player []string
-		if check {
-			player, err = render.Check(ctx, p, folder, or(s.audio, ""), nil, a.log)
-		} else {
-			r := a.request("", nil, nil, false, false, false)
-			if r.Options, err = s.options(p); err == nil {
-				player, err = render.Preview(ctx, p, folder, at, or(duration, 30), r)
-			}
-		}
+		player, err := render.Check(ctx, p, folder, or(s.audio, ""), nil, a.log)
 		if err != nil {
 			return err
 		}

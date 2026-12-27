@@ -342,14 +342,42 @@ func render(ctx context.Context, p *project.Project, r Request) (err error) {
 var unsafeInShell = regexp.MustCompile(`[^\w@%+=:,./-]`)
 
 // ShellJoin 把命令写成可以粘贴到终端里的样子。
-func ShellJoin(args []string) string {
+func ShellJoin(args []string) string { return shellJoin(args, filepath.Separator == '\\') }
+
+func shellJoin(args []string, windows bool) string {
 	out := make([]string, len(args))
 	for i, a := range args {
 		if out[i] = a; a == "" || unsafeInShell.MatchString(a) {
+			if windows {
+				out[i] = windowsArg(a)
+				continue
+			}
 			out[i] = "'" + strings.ReplaceAll(a, "'", `'"'"'`) + "'"
 		}
 	}
 	return strings.Join(out, " ")
+}
+
+// 双引号前的反斜杠要加倍，包括收尾的引号。
+func windowsArg(arg string) string {
+	var out strings.Builder
+	out.WriteByte('"')
+	n := 0
+	for _, r := range arg {
+		if r == '\\' {
+			n++
+			continue
+		}
+		if r == '"' {
+			n = 2*n + 1
+		}
+		out.WriteString(strings.Repeat(`\`, n))
+		n = 0
+		out.WriteRune(r)
+	}
+	out.WriteString(strings.Repeat(`\`, 2*n))
+	out.WriteByte('"')
+	return out.String()
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }

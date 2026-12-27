@@ -4,9 +4,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
 
 	"handy_bootleg/internal/compress"
+	"handy_bootleg/internal/render"
 )
 
 func TestExportEncoder(t *testing.T) {
@@ -14,7 +19,7 @@ func TestExportEncoder(t *testing.T) {
 	u.align(d, "A.mp4", "1a.wav")
 	encoders := compress.Encoders
 	t.Cleanup(func() { compress.Encoders = encoders })
-	compress.Encoders = func() []string { return []string{"hevc_videotoolbox"} }
+	compress.Encoders = func() []string { return []string{"hevc_videotoolbox", "h264_videotoolbox"} }
 	c := u.p.Reference()
 	s := c.Media.Video()
 	s.Width, s.Height, s.FrameRateText, s.PixelFormat, s.BitRate = 3840, 2160, "50/1", "yuv422p10le", "200000000"
@@ -43,10 +48,12 @@ func TestExportEncoder(t *testing.T) {
 	u.check(*u.p.Export.Video == want, "没有恢复 H.265 设置：%+v", u.p.Export.Video)
 	compress.Encoders = func() []string { return nil }
 	u.showExport()
-	u.check(!u.find("encoder").usable() && strings.HasPrefix(u.find("encoder").note, "x265 · "), "没有硬件编码时应固定使用软件")
+	u.check(!u.find("encoder").usable() && u.find("encoder").note == "x265", "没有硬件编码时应固定使用软件")
 	u.press("down")
 	u.check(u.options.current().id == "vdepth", "没有跳过固定的编码器")
+	compress.Encoders = func() []string { return []string{"hevc_videotoolbox"} }
 	u.p.Export.Video = new(compress.DefaultVideo())
+	u.p.Export.Video.Software = true
 	u.showExport()
 	u.sees("x265 · 约 0.13 倍实时", "约 3 分钟")
 	u.check(estimateTime(4800/0.13) == "约 10.3 小时", "两小时以上应写小时")
@@ -103,7 +110,7 @@ func TestExportSourceAndPath(t *testing.T) {
 	u.output = filepath.Join(d, strings.Repeat("长路径", 18), "现场录像.mov")
 	u.showExport()
 	u.reach("output")
-	u.sees("…/现场录像.mov")
+	u.sees("…" + string(filepath.Separator) + "现场录像.mov")
 }
 
 func TestExportFloatSource(t *testing.T) {
@@ -154,4 +161,55 @@ func TestExportOldSettings(t *testing.T) {
 	}
 	u.press("left", "right")
 	u.check(u.find("vrate").value == "3.5 Mbps", "没有记住旧工程码率")
+}
+
+func TestEncoderLabels(t *testing.T) {
+	d, u := files(t), sit(t, 110, 34)
+	u.align(d, "A.mp4", "1a.wav")
+	old, probe := compress.Encoders, compress.Probe
+	defer func() { compress.Encoders, compress.Probe = old, probe }()
+	u.p.Export.Video = &compress.Video{Codec: "h264", Rate: "mid"}
+	for family, name := range map[string]string{"nvenc": "NVIDIA", "qsv": "Intel", "amf": "AMD"} {
+		compress.Encoders = func() []string { return []string{"h264_" + family} }
+		started, resume := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		compress.Probe = func(f, c, d string) bool {
+			once.Do(func() { close(started); <-resume })
+			return true
+		}
+		cmd := u.Init()
+		done := make(chan tea.Msg, 1)
+		go func() { done <- cmd() }()
+		<-started
+		u.goTo(exportPage)
+		u.showExport()
+		row := u.find("encoder")
+		export := make(chan string, 1)
+		go func() { export <- u.p.Export.Video.Hardware() }()
+		select {
+		case <-export:
+			t.Fatal("导出没有等待探测结果")
+		case <-time.After(10 * time.Millisecond):
+		}
+		close(resume)
+		if got := <-export; got != family {
+			t.Fatal(got)
+		}
+		u.send(<-done)
+		u.check(row.value == "软件编码" && row.note == "x264" && !u.p.Export.Video.Software, "探测期间只在界面上显示软件编码")
+		row = u.find("encoder")
+		u.check(row.value == "硬件编码（"+name+"）" && row.note == strings.ToUpper(family), "%s %s", row.value, row.note)
+		u.check(!strings.Contains(u.estimate, "秒") && !strings.Contains(u.estimate, "分钟") && !strings.Contains(u.estimate, "小时"), "%s", u.estimate)
+		o, err := render.OptionsOf(u.p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := render.Summary(background, u.p, u.target(), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows {
+			u.check(r.Name != "用时", "%v", rows)
+		}
+	}
 }

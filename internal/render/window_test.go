@@ -17,9 +17,6 @@ import (
 
 // quiet 用真的 mpv，画面和声音不送到屏幕和扬声器。
 func quiet(t *testing.T, more ...string) {
-	if !HasWindow() {
-		t.Skip("没有安装 mpv")
-	}
 	saved := WindowOptions
 	WindowOptions = slices.Concat(saved, []string{"--vo=null", "--ao=null", "--force-window=no"}, more)
 	t.Cleanup(func() { WindowOptions = saved })
@@ -249,6 +246,10 @@ func TestWindowThatCannotOpen(t *testing.T) {
 	p, _, _, _ := show(t, footage.H264)
 	w, err := OpenWindow()
 	if err != nil {
+		// Windows 要等管道连上，错误参数让 mpv 在连接前退出。
+		if filepath.Separator == '\\' && err.Error() == "播放窗口没有打开，请检查 mpv 和素材文件" {
+			return
+		}
 		t.Fatal(err)
 	}
 	defer w.Close()

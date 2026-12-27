@@ -104,7 +104,8 @@ type model struct {
 	tuned         *project.Edge       // 见 isTuned
 	waveforms     map[string]waveform // 时间线上各机位的声音
 
-	output    string                    // 用户自己填的导出路径
+	output    string // 用户自己填的导出路径
+	probing   bool
 	videos    map[string]compress.Video // 各编码上一次的参数
 	sounds    map[string]compress.Sound
 	container string // 只输出音频前的容器
@@ -164,6 +165,9 @@ func (m *model) close() {
 	if m.job != nil {
 		m.job.cancel()
 		<-m.job.done
+		if m.job.window != nil {
+			m.job.window.Close()
+		}
 	}
 	m.stopPlayer()
 	m.closeLive()
@@ -172,13 +176,26 @@ func (m *model) close() {
 	}
 }
 
-func (m *model) Init() tea.Cmd { return nil }
+type encodersReady struct{}
+
+func (m *model) Init() tea.Cmd {
+	m.probing = true
+	return func() tea.Msg {
+		compress.WarmUp()
+		return encodersReady{}
+	}
+}
 
 func (m *model) run(cmd tea.Cmd) { m.cmds = append(m.cmds, cmd) }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	top := len(m.dialogs) - 1
 	switch msg := msg.(type) {
+	case encodersReady:
+		m.probing = false
+		if m.page == exportPage {
+			m.showExport()
+		}
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.files.follow, m.level.follow, m.options.follow = true, true, true
@@ -275,7 +292,7 @@ func (m *model) press(k string) {
 	case "f1", "?":
 		m.help()
 	case "f4":
-		m.preview()
+		m.watch()
 	case "f5":
 		m.align()
 	case "f6":
@@ -367,7 +384,7 @@ func (m *model) chain() []string {
 }
 
 func (m *model) canAlign() bool  { return len(m.p.Files()) > 0 && !m.ready }
-func (m *model) canReveal() bool { return desktop.Mac && len(m.outputs) > 0 }
+func (m *model) canReveal() bool { return desktop.CanReveal && len(m.outputs) > 0 }
 
 // list 是按键正在作用的列表；不在列表上时为空。
 func (m *model) list() *rows {
@@ -637,7 +654,7 @@ func (m *model) layers() (out []*lipgloss.Layer) {
 		add("options", m.options.draw(t, m.focus == "options", width, height-2), 0, top)
 		names := []string{"export", lang.T("导出")}
 		if m.canReveal() {
-			names = append(names, "reveal", lang.T("在访达中显示"))
+			names = append(names, "reveal", lang.T(desktop.RevealLabel))
 		}
 		buttons(top+height-1, m.estimate, names...)
 	}
@@ -707,7 +724,7 @@ func (m *model) available() []string {
 	case m.focus == "export":
 		pairs = []string{"↑↓", lang.T("选择"), lang.T("回车"), lang.T("导出")}
 	case m.focus == "reveal":
-		pairs = []string{"↑↓", lang.T("选择"), lang.T("回车"), lang.T("在访达中显示")}
+		pairs = []string{"↑↓", lang.T("选择"), lang.T("回车"), lang.T(desktop.RevealLabel)}
 	default:
 		pairs = []string{"↑↓", lang.T("选择"), "←→", lang.T("更改"), pick(typed, "0–9", lang.T("回车")), pick(typed, lang.T("输入"), lang.T("编辑"))}
 	}

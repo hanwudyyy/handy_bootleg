@@ -96,10 +96,13 @@ func (f *form) update(m *model, msg tea.Msg) tea.Cmd {
 		_, size.Height = m.room(0)
 		msg = size
 	}
-	if paste, ok := msg.(tea.PasteMsg); ok && f.fresh {
+	paste, pasted := msg.(tea.PasteMsg)
+	fresh := f.fresh
+	if pasted && fresh {
 		f.fresh = false
 		f.clear()
-	} else if ok { // 拖入的文件或文件夹替换原来的路径
+	}
+	if pasted && (!fresh || filepath.Separator == '\\') { // 拖入的文件或文件夹替换原来的路径
 		if path := expand(strings.Join(splitShell(paste.Content), " ")); path != "" {
 			if _, err := os.Stat(path); err == nil {
 				f.clear()
@@ -328,6 +331,8 @@ type picker struct {
 	filepicker.Model
 	title  string
 	many   bool
+	drives []string
+	drive  int
 	marked []string // 勾选的文件，按勾选的先后
 	done   func([]string)
 	width  int
@@ -370,7 +375,30 @@ func (d *picker) update(m *model, msg tea.Msg) (cmd tea.Cmd) {
 		}
 		return nil
 	case tea.KeyPressMsg:
-		switch halfWidth(msg.String()) {
+		k := halfWidth(msg.String())
+		if len(d.drives) > 0 && k != "esc" && k != "/" {
+			switch k {
+			case "up":
+				d.drive = max(0, d.drive-1)
+			case "down":
+				d.drive = min(len(d.drives)-1, d.drive+1)
+			case "home":
+				d.drive = 0
+			case "end":
+				d.drive = len(d.drives) - 1
+			case "enter", "right":
+				d.openDir(m, d.drives[d.drive])
+			}
+			return nil
+		}
+		switch k {
+		case "backspace", "left":
+			if filepath.Dir(d.CurrentDirectory) == d.CurrentDirectory {
+				if drives := driveRoots(); len(drives) > 0 {
+					d.drives, d.drive = drives, max(0, slices.Index(drives, d.CurrentDirectory))
+					return nil
+				}
+			}
 		case "esc":
 			m.remove(d)
 			return nil
@@ -416,14 +444,18 @@ func (d *picker) typePath(m *model) {
 		if info, err := os.Stat(path); err != nil || !info.IsDir() {
 			return media.Errorf("路径不存在：%s", text)
 		}
-		fresh := filepicker.New()
-		fresh.CurrentDirectory, fresh.AllowedTypes, fresh.KeyMap, fresh.Styles = path, d.AllowedTypes, d.KeyMap, d.Styles
-		fresh.ShowPermissions, fresh.AutoHeight = false, false
-		d.Model = fresh
-		d.size(m)
-		m.run(d.Init())
+		d.openDir(m, path)
 		return nil
 	})
+}
+
+func (d *picker) openDir(m *model, path string) {
+	fresh := filepicker.New()
+	fresh.CurrentDirectory, fresh.AllowedTypes, fresh.KeyMap, fresh.Styles = path, d.AllowedTypes, d.KeyMap, d.Styles
+	fresh.ShowPermissions, fresh.AutoHeight = false, false
+	d.Model, d.drives = fresh, nil
+	d.size(m)
+	m.run(d.Init())
 }
 
 func (d *picker) view(m *model) string {
@@ -433,6 +465,13 @@ func (d *picker) view(m *model) string {
 		names = append(names, "✓ "+filepath.Base(path))
 	}
 	list := strings.Split(strings.TrimSuffix(d.Model.View(), "\n"), "\n")
+	dir := short(d.CurrentDirectory)
+	if len(d.drives) > 0 {
+		dir = ""
+		first := max(0, d.drive-d.Height()+1)
+		list = slices.Clone(d.drives[first:min(len(d.drives), first+d.Height())])
+		list[d.drive-first] = t.paint("mint", "> "+d.drives[d.drive])
+	}
 	for i := range list {
 		list[i] = ansi.Truncate(list[i], d.width, "…")
 	}
@@ -441,7 +480,7 @@ func (d *picker) view(m *model) string {
 		hints = append([]string{lang.T("空格"), lang.T("勾选")}, hints...)
 	}
 	return m.frame(strings.Join([]string{
-		t.paint("bold lavender", d.title) + "  " + t.paint("muted", tail(short(d.CurrentDirectory), d.width-2-ansi.StringWidth(d.title))),
+		t.paint("bold lavender", d.title) + "  " + t.paint("muted", tail(dir, d.width-2-ansi.StringWidth(d.title))),
 		t.paint("mint", ansi.Truncate(strings.Join(names, "  "), d.width, "…")),
 		lipgloss.NewStyle().Height(d.Height()).Render(strings.Join(list, "\n")), "", m.hints(d.width, hints...)}, "\n"), d.width)
 }

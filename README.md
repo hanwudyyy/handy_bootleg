@@ -31,13 +31,18 @@ Apple M5、外接硬盘，文件已在系统缓存中，各跑两次取较快的
 
 ## 安装
 
-需要 Go ≥ 1.27.5 和 FFmpeg（macOS：`brew install go ffmpeg`；试听对齐用的 `ffplay` 包含在 FFmpeg 里）。[预览](#预览)另外用到 mpv，可以不装。在项目目录下：
+需要 Go ≥ 1.27.5、FFmpeg（包括 `ffprobe`、`ffplay`）和 [mpv](https://mpv.io)（在 0.42 上测试）：
+
+- **macOS**：`brew install go ffmpeg mpv`
+- **Windows**：安装 Go，再运行 `winget install Gyan.FFmpeg shinchiro.mpv`，然后新开一个终端，确认能运行 `ffmpeg` 和 `mpv`；不能的话，把它们所在的文件夹加入 `PATH`
+
+在项目目录下：
 
 ```bash
 go install ./cmd/bootleg
 ```
 
-程序装在 `~/go/bin/bootleg`。这个文件夹不在 `PATH` 里时，先加上：
+程序装在 `~/go/bin/bootleg`（Windows 是 `%USERPROFILE%\go\bin\bootleg.exe`，Go 的安装程序会把它加入 `PATH`）。这个文件夹不在 `PATH` 里时，先加上：
 
 ```bash
 export PATH="$HOME/go/bin:$PATH"
@@ -46,7 +51,7 @@ export PATH="$HOME/go/bin:$PATH"
 - 也可以装到已经在 `PATH` 里的文件夹，例如 `GOBIN=$HOME/.local/bin go install ./cmd/bootleg`。更新代码后要重新安装。
 - 第一次编译要联网下载依赖。
 - Python 版的虚拟环境激活时，`bootleg` 运行的是 Python 版。
-- 只在 macOS（Apple 芯片）上用过。其他系统没有试过，系统通知和“在访达中显示”不可用，重编码用较慢的软件编码。
+- 平时在 macOS（Apple 芯片）上使用。Windows 的部分用 Wine 在 Mac 上测试过，还没有在 Windows 电脑上运行过，播放画面的窗口在 Wine 里也打不开。
 
 ## 语言
 
@@ -113,14 +118,12 @@ F1 按键、F2 / F3 换页、F4 预览、F5 对齐、F6 导出（先到导出页
 
 ### 预览
 
-装有 [mpv](https://mpv.io) 时（在 0.42 上测试，终端里要能运行 `mpv`），按空格打开播放窗口，直接读原片，不生成片段：
+按空格打开 mpv 播放窗口，直接读原片，不生成片段：
 
 - 空格播放、暂停，可以一直放到结尾；键盘焦点留在终端里。
 - 光标跟着画面走，暂停时停在那一帧，可以直接切换视频源；播放中也可以按 1～4 切换，按晚了就用 `,` 把切换点往前挪；移动光标，画面也跳过去。
 - 改电平、要导出的声音、切换点或空档图片，播放窗口立即更新。
 - 画面不缩放到成片尺寸，规格不同的片段按原样显示；导出时才转换。
-
-没有 mpv 时，每次渲染光标后的 30 秒，用 FFmpeg 自带的 ffplay 播放。
 
 ## 命令行
 
@@ -185,8 +188,9 @@ bootleg export show.toml -o show.m4a --audio-bitrate 320
 ```
 
 - 视频：H.265 或 H.264，码率写 `high`、`mid`、`low` 或 Mbps 数，分辨率、位深只降不升，帧率可以减半。命令行只写了其他参数时用 H.265。
-- 默认用硬件编码。软件编码（`--video-encoder software`）慢得多：M5 上 4K 50 帧 4:2:2 10 bit 的原片，硬件约 1.3 倍实时，x264 约 0.3 到 0.4 倍，x265 约 0.13 倍。
-- 硬件编码的 H.264 只有 8-bit 4:2:0。HDR 的原片输出 8 bit 时转成普通画面。
+- 默认用硬件编码：Mac 用 VideoToolbox；其他电脑依次尝试 NVIDIA（NVENC）、Intel（Quick Sync）、AMD（AMF），各编码几帧，能用才列出。三家显卡都还没有在实机上试过。
+- 软件编码（`--video-encoder software`）慢得多：M5 上 4K 50 帧 4:2:2 10 bit 的原片，硬件约 1.3 倍实时，x264 约 0.3 到 0.4 倍，x265 约 0.13 倍。
+- 硬件编码的 H.264 只有 8-bit 4:2:0；H.265 的位深取决于显卡，AMD 没有 10-bit 4:2:2。HDR 的原片输出 8 bit 时转成普通画面。
 - 音频：PCM、FLAC、ALAC 或 AAC，采样率只降不升。32 bit float（只有 PCM）超过 0 dB 也完整保留，24 bit 和 16 bit 会削平。
 - 工程里保存了重编码、这次想原样导出时，用 `--video-codec copy --audio-codec source`。
 
@@ -237,7 +241,7 @@ bootleg export show.toml -o show.m4a --audio-bitrate 320
 - `internal/compress`：重编码的设置、码率换算和编码器
 - `internal/findings`：对齐结果，以及 `show` 的检查清单
 - `internal/media`、`internal/mp4`：ffmpeg / ffprobe 封装、MP4/MOV 索引的读取
-- `internal/settings`、`internal/temp`、`internal/desktop`：用户设置、中间文件、系统通知和访达
+- `internal/settings`、`internal/temp`、`internal/desktop`：用户设置、中间文件、系统通知和文件定位
 - `internal/number`：数字的统一写法
 - `internal/footage`：为测试生成素材
 - `internal/parity`、`internal/baseline`：逐项核对与 Python 版的结果

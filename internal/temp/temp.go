@@ -2,14 +2,12 @@
 package temp
 
 import (
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
-	"syscall"
 
 	"handy_bootleg/internal/settings"
 )
@@ -80,5 +78,3 @@ func Clean(folders []string) {
 		}
 	}
 }
-
-func running(pid int) bool { return !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) }

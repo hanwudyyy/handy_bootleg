@@ -5,12 +5,10 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"os/exec"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/media"
@@ -37,17 +35,6 @@ func Speed(fast bool) float64 {
 	return 4.6e8
 }
 
-// Encoders 是这台电脑上的 ffmpeg 支持的编码器。
-var Encoders = sync.OnceValue(func() []string {
-	out, _ := exec.Command("ffmpeg", "-hide_banner", "-encoders").Output()
-	return strings.Fields(string(out))
-})
-
-func has(encoder string) bool { return slices.Contains(Encoders(), encoder) }
-
-// Hardware 表示能不能用苹果的硬件编码。
-func Hardware() bool { return has("hevc_videotoolbox") }
-
 // Video 是画面的设置。
 type Video struct {
 	Codec          string  // h265 或 h264
@@ -56,14 +43,25 @@ type Video struct {
 	Depth          string  // VideoDepths 里的一项，空为最接近原片的规格
 	Half, Software bool    // 帧率减半；用软件编码
 	Height         int     // 短边的像素数，0 为原尺寸；比原片大时不放大
+	pending        bool
 }
 
 // VideoDepths 是位深和色度采样，从高到低。
 var VideoDepths = []string{"422-10", "420-10", "420-8"}
+var Pixels = map[string][2]string{ // 硬件、软件
+	"422-10": {"p210le", "yuv422p10le"}, "420-10": {"p010le", "yuv420p10le"}, "420-8": {"yuv420p", "yuv420p"},
+}
 var highDepth = regexp.MustCompile(`(10|12|14|16)(le|be)?$`)
 
 // Soft 表示用软件编码：选了它，或没有硬件编码器。
-func (v Video) Soft() bool { return v.Software || !Hardware() }
+func (v Video) Soft() bool { return v.family() == "" }
+
+func (v Video) family() string {
+	if v.Software {
+		return ""
+	}
+	return v.Hardware()
+}
 
 // Depths 是可选的位深：不高于原片，编码器也支持。
 func (v Video) Depths(s *media.Stream) []string {
@@ -71,10 +69,15 @@ func (v Video) Depths(s *media.Stream) []string {
 	if v.Codec == "h264" && !v.Soft() || !highDepth.MatchString(pix) {
 		return VideoDepths[2:]
 	}
+	choices := VideoDepths
 	if strings.HasPrefix(pix, "yuv420") || strings.HasPrefix(pix, "yuva420") || strings.HasPrefix(pix, "p0") {
-		return VideoDepths[1:]
+		choices = VideoDepths[1:]
 	}
-	return VideoDepths
+	family := v.family()
+	if family == "" || family == "videotoolbox" {
+		return choices
+	}
+	return slices.DeleteFunc(slices.Clone(choices), func(d string) bool { return !Supports(family, v.Codec, d) })
 }
 
 // PickedDepth 是实际用的位深。
@@ -130,7 +133,7 @@ func (v Video) Media(source *media.Media) *media.Media {
 	}
 	out := media.Stream{CodecType: "video", CodecName: names[v.Codec],
 		Width: number.Int(width*scale/2) * 2, Height: number.Int(height*scale/2) * 2,
-		FrameRateText: s.FrameRateText, PixelFormat: "yuv420p", ColorRange: s.ColorRange,
+		FrameRateText: s.FrameRateText, ColorRange: s.ColorRange,
 		ColorSpace: s.ColorSpace, ColorPrimaries: s.ColorPrimaries, ColorTransfer: s.ColorTransfer}
 	if out.ColorRange == "" {
 		out.ColorRange = "tv"
@@ -145,17 +148,9 @@ func (v Video) Media(source *media.Media) *media.Media {
 		out.TimeBase = fmt.Sprintf("1/%d", unit*((9999+unit)/unit))
 	}
 	depth := v.PickedDepth(s)
-	switch depth {
-	case "422-10":
-		out.PixelFormat = "p210le"
-		if v.Soft() {
-			out.PixelFormat = "yuv422p10le"
-		}
-	case "420-10":
-		out.PixelFormat = "p010le"
-		if v.Soft() {
-			out.PixelFormat = "yuv420p10le"
-		}
+	out.PixelFormat = Pixels[depth][0]
+	if v.Soft() {
+		out.PixelFormat = Pixels[depth][1]
 	}
 	if depth == "420-8" && (s.ColorTransfer == "arib-std-b67" || s.ColorTransfer == "smpte2084") {
 		out.ColorSpace, out.ColorPrimaries, out.ColorTransfer = "bt709", "bt709", "bt709"
@@ -165,9 +160,13 @@ func (v Video) Media(source *media.Media) *media.Media {
 
 // Encoder 是编码成 s 规格的 ffmpeg 参数。fast 让硬件编码器以速度优先：4K 快三分之一，画质几乎不变。
 func (v Video) Encoder(s *media.Stream, fast bool) []string {
-	rate := []string{"-b:v", strconv.Itoa(number.Int(v.Bandwidth(s) * 1e6))}
+	bits := number.Int(v.Bandwidth(s) * 1e6)
+	rate := []string{"-b:v", strconv.Itoa(bits)}
+	family := v.family()
 	switch {
-	case !v.Soft():
+	case family != "" && family != "videotoolbox":
+		return gpuArgs(family, v.Codec, v.PickedDepth(s), bits, fast)
+	case family == "videotoolbox":
 		profile := map[string]string{"422-10": "main42210", "420-10": "main10", "420-8": "main"}[v.PickedDepth(s)]
 		if v.Codec == "h264" {
 			profile = "high"

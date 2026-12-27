@@ -5,14 +5,12 @@ import (
 	"fmt"
 	"os/exec"
 	"sync"
-	"syscall"
 
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 
 	"handy_bootleg/internal/desktop"
 	"handy_bootleg/internal/lang"
-	"handy_bootleg/internal/media"
 	"handy_bootleg/internal/project"
 	"handy_bootleg/internal/render"
 	"handy_bootleg/internal/temp"
@@ -27,6 +25,7 @@ type job struct {
 	step     string
 	fraction float64
 	logs     []string
+	window   *render.Window // 已经打开、还没交给界面的窗口
 }
 
 type finished struct {
@@ -114,10 +113,13 @@ func (m *model) collect() {
 
 func (m *model) finish(f finished) {
 	m.collect()
-	label := m.job.label
+	label, window := m.job.label, m.job.window
 	m.job = nil
 	switch {
 	case m.quitting:
+		if window != nil {
+			window.Close()
+		}
 		m.run(tea.Quit)
 	case f.cancelled:
 		m.say(lang.T("已取消"))
@@ -156,7 +158,7 @@ var play = func(command []string) *player {
 
 func (m *model) stopPlayer() {
 	if m.player != nil {
-		m.player.cmd.Process.Signal(syscall.SIGTERM)
+		stop(m.player.cmd.Process)
 		<-m.player.done
 		m.player = nil
 	}
@@ -183,7 +185,7 @@ func (m *model) listen() {
 	if m.page == filesPage && m.ready && m.clip != nil && !m.clip.IsVideo() && len(m.originals()) > 0 {
 		m.check()
 	} else {
-		m.preview()
+		m.watch()
 	}
 }
 
@@ -194,46 +196,6 @@ func (m *model) originals() (out []string) {
 		}
 	}
 	return out
-}
-
-// preview 用常驻的播放窗口；没有 mpv 时渲染 30 秒再放。
-func (m *model) preview() {
-	if render.HasWindow() {
-		m.watch()
-		return
-	}
-	if m.busy() {
-		return
-	}
-	if !m.ready {
-		m.say(lang.T("未对齐"))
-		return
-	}
-	if len(m.p.Tracks()) == 0 {
-		m.fail(media.Errorf("没有音频，无法预览"))
-		return
-	}
-	o, err := render.OptionsOf(m.p)
-	if err != nil {
-		m.fail(err)
-		return
-	}
-	at := m.cursor
-	if m.page == filesPage && m.clip != nil {
-		at = m.clip.Position
-	}
-	p := m.p.Clone()
-	at = max(0, min(at, p.End()-1))
-	folder, err := m.previewFolder()
-	if err != nil {
-		m.fail(err)
-		return
-	}
-	m.start(lang.T("预览"), func(ctx context.Context, j *job) (func(), error) {
-		command, err := render.Preview(ctx, p, folder, at, 30, render.Request{
-			Options: render.Options{Audio: o.Audio, Mix: o.Mix, Fill: o.Fill}, Log: j.log, Run: media.Execute(j.progress)})
-		return func() { m.player = play(command) }, err
-	})
 }
 
 // check 试听对齐：文件页听选中的文件，电平页听选中的机位，其他页听要导出的机位。

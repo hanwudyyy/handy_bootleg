@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -149,18 +150,29 @@ func parse(text string) float64 {
 	return value
 }
 
-// CheckTools 确认装了 ffmpeg。
+// CheckTools 确认工具都装好了。
 func CheckTools() error {
 	var missing []string
-	for _, tool := range []string{"ffmpeg", "ffprobe"} {
-		if _, err := exec.LookPath(tool); err != nil {
+	for _, tool := range []string{"ffmpeg", "ffprobe", "mpv"} {
+		name := tool
+		if tool == "mpv" && runtime.GOOS == "windows" {
+			name = "mpv.exe"
+		}
+		if _, err := exec.LookPath(name); err != nil {
 			missing = append(missing, tool)
 		}
 	}
 	if len(missing) > 0 {
-		return Errorf("找不到 %s，请先安装 FFmpeg（macOS：brew install ffmpeg）", strings.Join(missing, lang.T(" 和 ")))
+		return missingTool(strings.Join(missing, lang.T("、")))
 	}
 	return nil
+}
+
+func missingTool(name string) error {
+	if runtime.GOOS == "windows" {
+		return Errorf("找不到 %s，请先安装并加入 PATH（Windows：winget install Gyan.FFmpeg shinchiro.mpv）", name)
+	}
+	return Errorf("找不到 %s，请先安装（macOS：brew install ffmpeg mpv）", name)
 }
 
 // Probe 读取一个文件的格式和各条流。
@@ -247,23 +259,35 @@ func (m *Media) Run(ctx context.Context, message string, output []string, reader
 	cmd := exec.CommandContext(running, "ffmpeg", args...)
 	var problem bytes.Buffer
 	cmd.Stderr = &problem
-	pipes, ends := make([]*os.File, len(readers)), make([]*os.File, len(readers))
-	for i := range readers {
-		r, w, err := os.Pipe()
-		if err != nil {
-			return err
-		}
-		defer r.Close()
-		defer w.Close()
-		pipes[i], ends[i] = r, w
+	first, stdout, err := os.Pipe()
+	if err != nil {
+		return err
 	}
-	cmd.Stdout, cmd.ExtraFiles = ends[0], ends[1:]
-	if err := cmd.Start(); err != nil {
+	defer first.Close()
+	defer stdout.Close()
+	cmd.Stdout = stdout
+	rest, started, exited, err := extra(cmd, len(readers)-1)
+	defer func() {
+		for _, r := range rest {
+			r.Close()
+		}
+	}()
+	if err != nil {
+		return err
+	}
+	pipes := append([]io.ReadCloser{first}, rest...)
+	err = cmd.Start()
+	stdout.Close() // 只留 ffmpeg 手里的写端，它退出后读端才会结束
+	started()
+	if err != nil {
 		return explain(ctx, err, message, "")
 	}
-	for _, w := range ends {
-		w.Close() // 只留 ffmpeg 手里的写端，它退出后读端才会结束
-	}
+	ended := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		exited(err)
+		ended <- err
+	}()
 	failed := make([]error, len(readers))
 	var group sync.WaitGroup
 	for i, read := range readers {
@@ -274,7 +298,7 @@ func (m *Media) Run(ctx context.Context, message string, output []string, reader
 		})
 	}
 	group.Wait()
-	err := cmd.Wait()
+	err = <-ended
 	if problem := errors.Join(failed...); problem != nil {
 		return problem
 	}
@@ -298,7 +322,7 @@ func explain(ctx context.Context, err error, message, problem string) error {
 		return cause
 	}
 	if errors.Is(err, exec.ErrNotFound) {
-		return Errorf("找不到 ffmpeg，请先安装（macOS：brew install ffmpeg）")
+		return missingTool("ffmpeg")
 	}
 	return Errorf("%s：%s", message, strings.TrimSpace(problem))
 }

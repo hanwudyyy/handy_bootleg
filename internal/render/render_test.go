@@ -132,12 +132,37 @@ func TestSourceIsNeverOverwritten(t *testing.T) {
 }
 
 func TestShellJoin(t *testing.T) {
-	if got := ShellJoin([]string{"ffmpeg", "-i", "it's 演出.mp4", "", "a=b"}); got != `ffmpeg -i 'it'"'"'s 演出.mp4' '' a=b` {
+	if got := shellJoin([]string{"ffmpeg", "-i", "it's 演出.mp4", "", "a=b"}, false); got != `ffmpeg -i 'it'"'"'s 演出.mp4' '' a=b` {
+		t.Error(got)
+	}
+}
+
+func TestConcatFile(t *testing.T) {
+	for path, want := range map[string]string{
+		`D:\a b\it's.mp4`:      `file 'file:D:/a b/it'\''s.mp4'`,
+		`\\server\share\a.mp4`: `file 'file://server/share/a.mp4'`,
+		`clips\a.mp4`:          `file 'clips/a.mp4'`,
+	} {
+		if got := concatFile(path, true); got != want {
+			t.Errorf("%q 写成了 %q", path, got)
+		}
+	}
+	if got := concatFile(`/a\b/c'd`, false); got != `file '/a\b/c'\''d'` {
+		t.Error(got)
+	}
+}
+
+func TestWindowsShellJoin(t *testing.T) {
+	args := []string{"ffmpeg", "-i", `C:\a b\it's 演出.mp4`, "", `a=b`, `a&b`, `C:\a b\`, `a\"b`}
+	if got := shellJoin(args, true); got != `ffmpeg -i "C:\a b\it's 演出.mp4" "" a=b "a&b" "C:\a b\\" "a\\\"b"` {
 		t.Error(got)
 	}
 }
 
 func TestSamePicture(t *testing.T) {
+	old := compress.Encoders
+	defer func() { compress.Encoders = old }()
+	compress.Encoders = func() []string { return []string{"hevc_videotoolbox", "h264_videotoolbox"} }
 	turn := func(degrees float64) func(*media.Stream) {
 		return func(s *media.Stream) {
 			s.SideData = append(s.SideData, struct {
@@ -165,8 +190,83 @@ func TestSamePicture(t *testing.T) {
 			FrameRateText: "50/1", PixelFormat: "yuv422p10le", SampleAspectRatio: "1:1", ColorRange: "tv", ColorSpace: "bt709"}}}
 		x.change(m.Video())
 		x.video.Software = false
-		if compress.Hardware() && samePicture(m.Video(), x.video.Media(m).Video()) != x.want {
+		if samePicture(m.Video(), x.video.Media(m).Video()) != x.want {
 			t.Error(i, x.video, m.Video())
+		}
+	}
+}
+
+func TestConvertEncoder(t *testing.T) {
+	old, probe := compress.Encoders, compress.Probe
+	defer func() { compress.Encoders, compress.Probe = old, probe }()
+	compress.Encoders = func() []string { return []string{"hevc_videotoolbox", "h264_videotoolbox"} }
+	s := &media.Stream{Width: 1920, Height: 1080, FrameRateText: "25/1"}
+	for _, x := range []struct{ codec, pix, encoder string }{
+		{"hevc", "yuv420p", "hevc_videotoolbox"}, {"hevc", "yuv420p10le", "hevc_videotoolbox"}, {"hevc", "p010le", "libx265"}, {"hevc", "yuv422p10le", "libx265"},
+		{"h264", "yuv420p", "h264_videotoolbox"}, {"h264", "yuv420p10le", "libx264"}, {"h264", "yuv422p10le", "libx264"}, {"prores", "yuv422p10le", "prores_ks"},
+	} {
+		s.CodecName, s.PixelFormat = x.codec, x.pix
+		for _, fast := range []bool{true, false} {
+			args := convertEncoder(s, fast)
+			if args[0] != x.encoder || slices.Contains(args, "-prio_speed") != (fast && strings.HasSuffix(x.encoder, "_videotoolbox")) {
+				t.Error(x, args)
+			}
+		}
+	}
+	compress.Encoders = func() []string { return []string{"hevc_nvenc", "hevc_qsv"} }
+	for _, ten := range []bool{true, false} {
+		compress.Probe = func(f, c, d string) bool { return f == "qsv" || d == "420-8" || ten && d == "420-10" }
+		s.CodecName, s.PixelFormat = "hevc", "yuv422p10le"
+		want := []string{"420-8"}
+		encoder := "libx265"
+		if ten {
+			want = []string{"420-10", "420-8"}
+			encoder = "hevc_nvenc"
+		}
+		if got := compress.DefaultVideo().Depths(s); !slices.Equal(got, want) || convertEncoder(s, true)[0] != "libx265" {
+			t.Fatal(got, convertEncoder(s, true))
+		}
+		s.PixelFormat = "yuv420p10le"
+		if got := convertEncoder(s, true)[0]; got != encoder {
+			t.Error(got)
+		}
+		s.CodecName, s.PixelFormat = "h264", "yuv420p"
+		if got := convertEncoder(s, true)[0]; got != "libx264" {
+			t.Error(got)
+		}
+	}
+}
+
+func TestConvertCommand(t *testing.T) {
+	old, probe := compress.Encoders, compress.Probe
+	defer func() { compress.Encoders, compress.Probe = old, probe }()
+	compress.Probe = func(f, c, d string) bool { return true }
+	path := footage.Video(t, filepath.Join(t.TempDir(), "x.mp4"), 0, 1, footage.H264)
+	source := &media.Media{Path: path, Streams: []media.Stream{{CodecType: "video", CodecName: "hevc", Width: 3840, Height: 2160, FrameRateText: "50/1", PixelFormat: "yuv422p10le", ColorPrimaries: "bt2020", ColorTransfer: "smpte2084", ColorSpace: "bt2020nc"}}}
+	clip := &project.Clip{Media: source, File: "x"}
+	for _, family := range []string{"videotoolbox", "nvenc", "qsv", "amf"} {
+		compress.Encoders = func() []string { return []string{"hevc_" + family, "h264_" + family} }
+		for _, codec := range []string{"h265", "h264"} {
+			v := compress.Video{Codec: codec, Rate: "mid"}
+			j := job{ctx: t.Context(), reference: v.Media(source)}
+			var cmd []string
+			j.Run = func(_ context.Context, args []string, _ string, _ float64, _ string) error { cmd = args; return nil }
+			if err := j.convert(clip, 0, 1, "o.mov", v.Encoder(j.reference.Video(), true), ""); err != nil {
+				t.Fatal(err)
+			}
+			if family == "videotoolbox" {
+				want := strings.Fields("ffmpeg -v error -hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld -i x -vf trim=start=0.000000,setpts=PTS-0.000000/TB,fps=50/1:start_time=0,tpad=stop_mode=clone:stop=1,setsar=1/1 -c:v hevc_videotoolbox -allow_sw 1 -profile:v main42210 -bf 0 -prio_speed 1 -b:v 32000000 -g 100 -color_range tv -color_primaries bt2020 -color_trc smpte2084 -colorspace bt2020nc -video_track_timescale 10000 -tag:v hvc1 -map 0:V:0 -frames:v 50 -y o.mov")
+				if codec == "h265" && !slices.Equal(cmd, want) {
+					t.Error(cmd)
+				}
+				continue
+			}
+			if !slices.Equal(cmd[3:5], []string{"-hwaccel", "auto"}) || slices.Contains(cmd, "-hwaccel_output_format") || cmd[slices.Index(cmd, "-g")+1] != "100" {
+				t.Error(cmd)
+			}
+			if i := slices.Index(cmd, "-header_spacing"); (i >= 0) != (family == "amf" && codec == "h264") || i >= 0 && cmd[i+1] != "100" {
+				t.Error(cmd)
+			}
 		}
 	}
 }

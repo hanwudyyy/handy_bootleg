@@ -56,8 +56,8 @@ func TestSync(t *testing.T) {
 type listened struct {
 	Project, Text string
 	Kind          string
-	A             any    // 试听：音轨；预览：起点
-	B             string // 试听：只听的文件；预览：音轨
+	A             any    // 音轨
+	B             string // 只听的文件
 	Log, Commands []string
 	Player        []string
 	Error         string
@@ -72,6 +72,9 @@ func TestListen(t *testing.T) {
 	}
 	ctx := context.Background()
 	for name, c := range cases[listened](t, "listen") {
+		if c.Kind != "check" {
+			continue
+		}
 		t.Run(name, func(t *testing.T) {
 			p, err := project.Load(ctx, c.Project)
 			if err == nil {
@@ -87,19 +90,14 @@ func TestListen(t *testing.T) {
 			keep := func(line string) { log = append(log, line) }
 			folder := t.TempDir()
 			os.WriteFile(file, nil, 0o644)
-			if c.Kind == "check" {
-				track, _ := c.A.(string)
-				var only *project.Clip
-				if c.B != "" {
-					if only, err = p.Find(c.B); err != nil {
-						t.Fatal(err)
-					}
+			var only *project.Clip
+			if c.B != "" {
+				if only, err = p.Find(c.B); err != nil {
+					t.Fatal(err)
 				}
-				player, err = render.Check(ctx, p, folder, track, only, keep)
-			} else {
-				player, err = render.Preview(ctx, p, folder, c.A.(float64), 8, render.Request{Options: render.Options{Audio: c.B},
-					Log: keep, Run: media.Execute(func(float64, string) {})})
 			}
+			track, _ := c.A.(string)
+			player, err = render.Check(ctx, p, folder, track, only, keep)
 			exact(t, "错误", c.Error, text(err))
 			exact(t, "消息", strings.Join(c.Log, "\n"), strings.Join(log, "\n"))
 			raw, _ := os.ReadFile(file)

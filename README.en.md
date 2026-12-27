@@ -32,13 +32,18 @@ Differences:
 
 ## Installation
 
-Requires Go ≥ 1.27.5 and FFmpeg (macOS: `brew install go ffmpeg`; `ffplay`, used to check the alignment, is part of FFmpeg). [Preview](#preview) also uses mpv, which is optional. In the project folder:
+Requires Go ≥ 1.27.5, FFmpeg (including `ffprobe` and `ffplay`) and [mpv](https://mpv.io) (tested with 0.42):
+
+- **macOS**: `brew install go ffmpeg mpv`
+- **Windows**: install Go and run `winget install Gyan.FFmpeg shinchiro.mpv`, then open a new terminal and check that `ffmpeg` and `mpv` run. If not, add their folders to `PATH`
+
+In the project folder:
 
 ```bash
 go install ./cmd/bootleg
 ```
 
-The program is installed as `~/go/bin/bootleg`. If that folder is not in `PATH`, add it:
+The program is installed as `~/go/bin/bootleg` (`%USERPROFILE%\go\bin\bootleg.exe` on Windows, which the Go installer adds to `PATH`). If that folder is not in `PATH`, add it:
 
 ```bash
 export PATH="$HOME/go/bin:$PATH"
@@ -47,7 +52,7 @@ export PATH="$HOME/go/bin:$PATH"
 - It can also be installed in a folder already in `PATH`, e.g. `GOBIN=$HOME/.local/bin go install ./cmd/bootleg`. Install again after updating the code.
 - The first build downloads the dependencies.
 - While the Python version's virtual environment is active, `bootleg` runs the Python version.
-- Used only on macOS (Apple silicon). Other systems are untested; system notifications and Show in Finder are not available there, and re-encoding uses the slower software encoders.
+- Used on macOS (Apple silicon). The Windows support has been tested on a Mac under Wine, but not on a Windows computer yet. The video window does not open under Wine.
 
 ## Language
 
@@ -114,14 +119,12 @@ Every change is saved to the project file immediately, including the export sett
 
 ### Preview
 
-With [mpv](https://mpv.io) installed (tested with 0.42; `mpv` must run from the terminal), Space opens a player window that reads the source files directly, without rendering a clip first:
+Space opens an mpv window that reads the source files directly, without rendering a clip first:
 
 - Space plays and pauses, and playback can run to the end. The keyboard focus stays in the terminal.
 - The cursor follows the picture and stays on the frame where you pause, ready for switching cameras. 1–4 also switches during playback; if you press it late, move the switch back with `,`. Moving the cursor moves the picture.
 - Changes to levels, the exported sound, switches or gap images show up in the player at once.
 - Pictures are not scaled to the output size; clips with other sizes appear as they are and are converted only on export.
-
-Without mpv, each preview renders the 30 seconds after the cursor and plays them with FFmpeg's ffplay.
 
 ## Command line
 
@@ -186,8 +189,9 @@ bootleg export show.toml -o show.m4a --audio-bitrate 320
 ```
 
 - Video: H.265 or H.264; the bitrate is `high`, `mid`, `low` or a number in Mbps; resolution and bit depth can only be reduced, and the frame rate can be halved. The command line uses H.265 when only other options are given.
-- Hardware encoding by default. Software encoding (`--video-encoder software`) is much slower: on an M5 with a 4K 50 fps 4:2:2 10-bit source, hardware runs at about 1.3× real time, x264 at 0.3 to 0.4× and x265 at 0.13×.
-- Hardware H.264 supports 8-bit 4:2:0 only. HDR sources become standard dynamic range in 8-bit.
+- Hardware encoding by default: VideoToolbox on Macs. Other computers try NVIDIA (NVENC), Intel (Quick Sync) and AMD (AMF) in that order by encoding a few frames, and list one only if it works. None of the three has been tried on real hardware yet.
+- Software encoding (`--video-encoder software`) is much slower: on an M5 with a 4K 50 fps 4:2:2 10-bit source, hardware runs at about 1.3× real time, x264 at 0.3 to 0.4× and x265 at 0.13×.
+- Hardware H.264 supports 8-bit 4:2:0 only. For H.265 the bit depths depend on the graphics card; AMD has no 10-bit 4:2:2. HDR sources become standard dynamic range in 8-bit.
 - Audio: PCM, FLAC, ALAC or AAC; the sample rate can only be reduced. 32-bit float (PCM only) keeps everything above 0 dB; 24-bit and 16-bit clip it.
 - If the project has re-encoding saved and you want a plain copy this time, use `--video-codec copy --audio-codec source`.
 
@@ -238,7 +242,7 @@ For AAC, MP3, FLAC and similar sources, exports with video use lossless compress
 - `internal/compress`: re-encoding settings, bitrate calculation and encoders
 - `internal/findings`: alignment result, and the checklist of `show`
 - `internal/media`, `internal/mp4`: ffmpeg / ffprobe wrapper, reading of MP4/MOV indexes
-- `internal/settings`, `internal/temp`, `internal/desktop`: user settings, temporary files, system notifications and Finder
+- `internal/settings`, `internal/temp`, `internal/desktop`: user settings, temporary files, system notifications and file managers
 - `internal/number`: consistent number formatting
 - `internal/footage`: generates footage for the tests
 - `internal/parity`, `internal/baseline`: item-by-item comparison with the results of the Python version

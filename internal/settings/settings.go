@@ -7,8 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
-	"syscall"
 )
 
 func file() string {
@@ -103,16 +101,6 @@ func Folder() (folder *string) {
 
 // SetFolder 记下新工程的文件夹；nil 为重新选。
 func SetFolder(folder *string) { save("folder", folder) }
-
-// Suggested 是建议的文件夹：素材在外接盘上就用同一块盘，不占主硬盘。footage 可以为空。
-func Suggested(footage string) string {
-	if parts := strings.Split(footage, "/"); len(parts) > 3 && parts[1] == "Volumes" {
-		if disk := filepath.Join("/Volumes", parts[2]); syscall.Access(disk, 2) == nil {
-			return filepath.Join(disk, "bootleg")
-		}
-	}
-	return "~/Movies/bootleg"
-}
 
 // Appearance 是 auto（跟随系统）、dark 或 light。
 func Appearance() string {

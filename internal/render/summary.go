@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 
 	"handy_bootleg/internal/compress"
 	"handy_bootleg/internal/lang"
@@ -184,7 +183,7 @@ func pictureRows(ctx context.Context, p *project.Project, output string, o Optio
 		how = lang.F("%d 段规格不同需转换（%s），其余不重编码", converted, Clock(turned))
 	}
 	rows := []Row{{lang.T("画面"), lang.F("%d 段，%s，%s", count, shape, how)}}
-	if video != nil {
+	if video != nil && video.Hardware() == "videotoolbox" {
 		seconds, err := EncodeTime(ctx, p, o.Start, stop, video, o.Fast)
 		if err != nil {
 			return nil, err
@@ -250,6 +249,9 @@ func silence(p *project.Project, o Options, mix []project.Gain, stop float64) st
 
 // Realtime 按参考画面估算编码速度（倍实时）。
 func Realtime(ctx context.Context, p *project.Project, video *compress.Video, fast bool) (float64, error) {
+	if video.Hardware() != "videotoolbox" {
+		return 0, nil
+	}
 	source, err := Source(ctx, p)
 	if err != nil {
 		return 0, err
@@ -314,13 +316,12 @@ func VideoBitrate(c *project.Clip) (float64, error) {
 	return max(0, float64(info.Size())*8/m.Duration-other), nil
 }
 
-// FreeSpace 是 output 所在的盘还能用多少；要覆盖的旧文件会让出来。文件夹不存在时 ok 为假。
+// FreeSpace 是 output 所在的盘还能用多少；要覆盖的旧文件会让出来。无法查询时 ok 为假。
 func FreeSpace(output string) (free float64, ok bool) {
-	var disk syscall.Statfs_t
-	if syscall.Statfs(filepath.Dir(output), &disk) != nil {
+	free, ok = available(filepath.Dir(output))
+	if !ok {
 		return 0, false
 	}
-	free = float64(disk.Bavail) * float64(disk.Bsize)
 	if info, err := os.Stat(output); err == nil {
 		free += float64(info.Size())
 	}

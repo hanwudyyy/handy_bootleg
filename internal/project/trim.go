@@ -262,15 +262,29 @@ type PickFile struct {
 }
 
 var slashes = regexp.MustCompile(`[/:]+`)
+var forbidden = regexp.MustCompile(`[<>:"/\\|?*\x00-\x1f]+`)
+
+func pickName(number, name string, windows bool) string {
+	bad := slashes
+	if windows {
+		bad = forbidden
+	}
+	runes := []rune(bad.ReplaceAllString(name, "-"))
+	// 编号也让 CON、NUL 等设备名不会单独成为文件名。
+	result := strings.TrimSpace(number + " " + string(runes[:min(len(runes), 80)]))
+	if windows {
+		result = strings.TrimRight(result, " .")
+	}
+	return result
+}
 
 // PickFiles 是每个选段一个文件时各自的路径：放在与 output 同名的文件夹里，编号加名称。
 func (p *Project) PickFiles(output string) (files []PickFile) {
 	ext := filepath.Ext(output)
 	folder := strings.TrimSuffix(output, ext)
 	for i, k := range p.Picks {
-		name := []rune(slashes.ReplaceAllString(k.Name, "-"))
-		name = name[:min(len(name), 80)]
-		files = append(files, PickFile{k, filepath.Join(folder, strings.TrimSpace(p.PickNumber(i)+" "+string(name))+ext)})
+		name := pickName(p.PickNumber(i), k.Name, filepath.Separator == '\\')
+		files = append(files, PickFile{k, filepath.Join(folder, name+ext)})
 	}
 	return files
 }

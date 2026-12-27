@@ -11,7 +11,7 @@ import (
 func TestVideoSettings(t *testing.T) {
 	old := Encoders
 	defer func() { Encoders = old }()
-	Encoders = func() []string { return []string{"hevc_videotoolbox"} }
+	Encoders = func() []string { return []string{"hevc_videotoolbox", "h264_videotoolbox"} }
 	m := &media.Media{Streams: []media.Stream{{CodecType: "video", Width: 3840, Height: 2160, FrameRateText: "50/1", ColorTransfer: "smpte2084", ColorSpace: "bt2020nc", ColorPrimaries: "bt2020"}}}
 	s := m.Video()
 	v := DefaultVideo()
@@ -27,12 +27,12 @@ func TestVideoSettings(t *testing.T) {
 		v.Depth = x.depth
 		out := v.Media(m).Video()
 		args := "hevc_videotoolbox -allow_sw 1 -profile:v " + x.profile + " -bf 0 -prio_speed 1 -b:v 32000000"
-		if out.PixelFormat != x.pix || out.ColorTransfer != x.transfer || strings.Join(v.Encoder(out, true), " ") != args || slices.Contains(v.Encoder(out, false), "-prio_speed") {
+		if out.PixelFormat != x.pix || out.ColorTransfer != x.transfer || strings.Join(v.Encoder(out, true), " ") != args || !slices.Equal(v.Encoder(out, false), strings.Fields(strings.Replace(args, "-prio_speed 1 ", "", 1))) {
 			t.Error(out, v.Encoder(out, true))
 		}
 	}
 	v.Codec, v.Depth = "h264", ""
-	if v.PickedDepth(s) != "420-8" {
+	if v.PickedDepth(s) != "420-8" || !slices.Equal(v.Encoder(s, false), strings.Fields("h264_videotoolbox -allow_sw 1 -profile:v high -bf 0 -b:v 48000000")) {
 		t.Fatal(v.Depths(s))
 	}
 	for _, soft := range []bool{true, false} {

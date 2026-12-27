@@ -46,13 +46,16 @@ func join(folder, path string) string {
 	if filepath.IsAbs(path) || folder == "." {
 		return path
 	}
+	if filepath.Separator == '\\' {
+		return filepath.Join(folder, path)
+	}
 	return strings.TrimSuffix(folder, "/") + "/" + path
 }
 
 // relative 让工程文件夹里的素材存相对路径，整个文件夹可以一起搬走。
 func (p *Project) relative(path string) string {
 	base, path := resolve(p.Folder()), resolve(path)
-	if rest, ok := strings.CutPrefix(path, strings.TrimSuffix(base, "/")+"/"); ok {
+	if rest, err := filepath.Rel(base, path); err == nil && filepath.IsLocal(rest) && rest != "." {
 		return rest
 	}
 	return path

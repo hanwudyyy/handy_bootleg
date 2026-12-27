@@ -85,15 +85,15 @@ func three(x float64) string { return strconv.FormatFloat(x, 'g', 3, 64) }
 // short 把主文件夹写成 ~。
 func short(path string) string {
 	if home, err := os.UserHomeDir(); err == nil {
-		if rest, ok := strings.CutPrefix(path, home+"/"); ok {
-			return "~/" + rest
+		if rest, ok := strings.CutPrefix(filepath.FromSlash(path), home+string(filepath.Separator)); ok {
+			return "~" + string(filepath.Separator) + rest
 		}
 	}
 	return path
 }
 
 func expand(path string) string {
-	if home, err := os.UserHomeDir(); err == nil && (path == "~" || strings.HasPrefix(path, "~/")) {
+	if home, err := os.UserHomeDir(); err == nil && (path == "~" || strings.HasPrefix(filepath.ToSlash(path), "~/")) {
 		return home + path[1:]
 	}
 	return path
@@ -207,7 +207,9 @@ func parsePaths(text string) []string {
 }
 
 // splitShell 按终端的写法拆开几个词；引号没有配对时返回空。
-func splitShell(text string) (words []string) {
+func splitShell(text string) []string { return splitPaths(text, filepath.Separator == '\\') }
+
+func splitPaths(text string, windows bool) (words []string) {
 	var word strings.Builder
 	quote, inside, escaped := rune(0), false, false
 	for _, r := range text {
@@ -218,7 +220,7 @@ func splitShell(text string) (words []string) {
 			}
 			word.WriteRune(r)
 			escaped = false
-		case r == '\\' && quote != '\'':
+		case !windows && r == '\\' && quote != '\'':
 			escaped, inside = true, true
 		case quote != 0:
 			if r == quote {
@@ -226,7 +228,7 @@ func splitShell(text string) (words []string) {
 			} else {
 				word.WriteRune(r)
 			}
-		case r == '\'' || r == '"':
+		case !windows && r == '\'' || r == '"':
 			quote, inside = r, true
 		case strings.ContainsRune(" \t\r\n", r):
 			if inside {

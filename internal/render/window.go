@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"handy_bootleg/internal/lang"
@@ -20,13 +19,10 @@ import (
 	"handy_bootleg/internal/temp"
 )
 
-// HasWindow 表示能不能用常驻的播放窗口，即装有 mpv；测试时换掉。
-var HasWindow = func() bool { _, err := exec.LookPath("mpv"); return err == nil }
-
 // WindowOptions 是 mpv 的参数；测试时换掉。
 var WindowOptions = []string{"--no-config", "--idle=yes", "--force-window=yes", "--keep-open=yes", "--pause=yes", "--hr-seek=yes",
-	"--hr-seek-demuxer-offset=0.01",                     // 正好跳到关键帧时，刚载入后可能越过它停到下一个
-	"--hwdec=auto-safe", "--hwdec-software-fallback=60", // 跳转后头几帧解不出是正常的，不要因此改用软件解码
+	"--hr-seek-demuxer-offset=0.01", // 正好跳到关键帧时，刚载入后可能越过它停到下一个
+	"--hwdec=auto-safe", "--hwdec-software-fallback=" + failures,
 	"--focus-on=never", "--ontop=yes", "--autofit=50%", "--auto-window-resize=no",
 	"--osc=no", "--osd-bar=no"} // 不显示进度条，位置看时间线
 
@@ -58,30 +54,11 @@ type Window struct {
 
 // OpenWindow 打开一个空的播放窗口。
 func OpenWindow() (*Window, error) {
-	syscall.ForkLock.RLock() // 两端都不能让别的子进程继承，否则程序退出后 mpv 不知道
-	ends, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
-	if err == nil {
-		syscall.CloseOnExec(ends[0])
-		syscall.CloseOnExec(ends[1])
-	}
-	syscall.ForkLock.RUnlock()
-	if err != nil {
+	w := &Window{out: make(chan []byte, 1000), done: make(chan struct{}), paused: true, asked: 1, answered: 1}
+	args := append(slices.Clone(WindowOptions), "--title="+lang.T("handy_bootleg 预览"))
+	if err := w.start(args); err != nil {
 		return nil, err
 	}
-	syscall.SetNonblock(ends[0], true)
-	ours, theirs := os.NewFile(uintptr(ends[0]), "mpv"), os.NewFile(uintptr(ends[1]), "mpv")
-	defer theirs.Close()
-	w := &Window{pipe: ours, out: make(chan []byte, 1000), done: make(chan struct{}), paused: true, asked: 1, answered: 1}
-	w.cmd = exec.Command("mpv", append(slices.Clone(WindowOptions), "--title="+lang.T("handy_bootleg 预览"), "--input-ipc-client=fd://3")...)
-	w.cmd.ExtraFiles = []*os.File{theirs}
-	if err := w.cmd.Start(); err != nil {
-		ours.Close()
-		return nil, err
-	}
-	go func() {
-		w.cmd.Wait()
-		close(w.done)
-	}()
 	go w.write()
 	go w.read()
 	w.send(0, "observe_property", 1, "time-pos")
@@ -456,4 +433,9 @@ func Watch(ctx context.Context, p *project.Project, o Options, log func(string))
 			w.Say(title(o.Audio))
 		}
 	}
+}
+
+func (w *Window) wait() {
+	w.cmd.Wait()
+	close(w.done)
 }
