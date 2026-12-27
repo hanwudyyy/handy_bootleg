@@ -2,7 +2,7 @@
 
 import json
 import math
-import shutil
+import os
 import socket
 import subprocess
 import threading
@@ -14,19 +14,18 @@ from .compress import Video
 from .ffmpeg import BootlegError
 from .lang import T
 from .project import ORIGINALS, TRACK_NAMES
+from .windows import WINDOWS, Pipe
 
 SILENT = {"sample_fmt": "s16", "sample_rate": 48000, "channels": 2}
 PCM = {"u8": "pcm_u8", "s16": "pcm_s16le", "s32": "pcm_s32le", "flt": "pcm_f32le", "dbl": "pcm_f64le"}
 FILL_SECONDS, FILL_FPS = 60, 10  # 黑场和图片做成一小段视频，不够长就重复
 OPTIONS = ["--no-config", "--idle=yes", "--force-window=yes", "--keep-open=yes", "--pause=yes", "--hr-seek=yes",
            "--hr-seek-demuxer-offset=0.01",  # 正好跳到关键帧时，刚载入后可能越过它停到下一个
-           "--hwdec=auto-safe", "--hwdec-software-fallback=60",  # 跳转后头几帧解不出是正常的，不要因此改用软件解码
+           # 解不出多少帧才改用软件解码：Mac 上跳转后头几帧解不出是正常的，不要因此改用软件；
+           # Windows 的显卡不支持这种素材时，这些帧会丢掉，设大了会停到后面的关键帧
+           "--hwdec=auto-safe", f"--hwdec-software-fallback={3 if WINDOWS else 60}",
            "--focus-on=never", "--ontop=yes", "--autofit=50%", "--auto-window-resize=no",
            "--osc=no", "--osd-bar=no"]  # 不显示进度条，位置看时间线
-
-
-def available():
-    return shutil.which("mpv") is not None
 
 
 def _entry(path, start, length):
@@ -154,12 +153,21 @@ class Player:
     """一个 mpv 窗口。读取线程只更新 time、paused 等状态，界面自己来取。"""
 
     def __init__(self, *options):
-        ours, theirs = socket.socketpair()
-        with theirs:
-            self.process = subprocess.Popen(
-                ["mpv", *OPTIONS, f"--title={T('handy_bootleg 预览')}", *options, f"--input-ipc-client=fd://{theirs.fileno()}"],
-                pass_fds=[theirs.fileno()], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.pipe = ours
+        command = ["mpv", *OPTIONS, f"--title={T('handy_bootleg 预览')}", *options]
+        quiet = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL)
+        if WINDOWS:  # 这里的 mpv 不能接过现成的管道，只能由它建一个，再连上去
+            pipe = rf"\\.\pipe\handy-bootleg-{os.getpid()}-{time.monotonic_ns()}"
+            self.process = subprocess.Popen([*command, f"--input-ipc-server={pipe}"], **quiet)
+            try:
+                self.pipe = Pipe(pipe, lambda: self.alive)
+            except OSError:
+                self.process.kill()
+                raise BootlegError(T("播放窗口没有打开，请检查 mpv 和素材文件")) from None
+        else:
+            self.pipe, theirs = socket.socketpair()
+            with theirs:
+                self.process = subprocess.Popen([*command, f"--input-ipc-client=fd://{theirs.fileno()}"],
+                                                pass_fds=[theirs.fileno()], **quiet)
         self.time, self.paused, self.ended = 0.0, True, False
         self.settled = False  # 载入或跳转已经完成；完成之前 time 是要去的地方
         self.next = None  # 上一次跳转还没完成时，接下来要去的地方

@@ -6,7 +6,7 @@ import time
 import numpy as np
 import pytest
 
-from bootleg import align, tui
+from bootleg import align, tui, windows
 
 
 @pytest.fixture(scope="module")
@@ -52,7 +52,8 @@ async def test_works_and_cancels_inside_the_interface(recordings):
 
 def test_long_recordings_do_not_fill_the_memory(monkeypatch):
     """内存不够同时放下两对时，逐对比对。"""
-    monkeypatch.setattr(align.os, "sysconf", lambda name: {"SC_PAGE_SIZE": 1, "SC_PHYS_PAGES": 8e9}[name])
+    monkeypatch.setattr(align.os, "sysconf", lambda name: {"SC_PAGE_SIZE": 1, "SC_PHYS_PAGES": 8e9}[name], raising=False)
+    monkeypatch.setattr(windows, "memory", lambda: 8e9)
     monkeypatch.setattr(align, "ProcessPoolExecutor", None)
     monkeypatch.setattr(align, "align", lambda a, b, on_progress: "ok")
     hour = np.zeros(align.RATE * 3600, np.int16)

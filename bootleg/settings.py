@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 
+from .windows import WINDOWS
+
 RECENT = 8
 
 
@@ -37,6 +39,11 @@ def folder():
 
 def suggested(footage=None):
     """建议的文件夹：素材在外接盘上就用同一块盘，不占主硬盘。"""
+    if WINDOWS:
+        drive = Path(footage).resolve().drive if footage else ""
+        if drive and drive != Path.home().drive and os.access(drive + "\\", os.W_OK):
+            return str(Path(drive + "\\", "bootleg"))
+        return r"~\Videos\bootleg"
     if footage:
         parts = Path(footage).resolve().parts
         if parts[1] == "Volumes" and os.access(Path(*parts[:3]), os.W_OK):

@@ -19,6 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import windows
 from .lang import T
 
 VERSION = 1  # 算法有变化、结果会不同时加 1，以前存下的比对结果就不再使用
@@ -98,7 +99,7 @@ def align_all(samples, pairs, on_progress=lambda fraction: None):
     workers = 1
     if len(pairs) > 1 and sum(seconds) > PARALLEL_FROM:
         # 每小时录音大约占 1.4 GB 内存，合计不超过内存的三分之一
-        memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 3
+        memory = (windows.memory() if windows.WINDOWS else os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")) / 3
         workers = min(WORKERS, len(pairs), int(memory / (max(seconds) / 3600 * 1.4e9 + 0.3e9)))
     if workers < 2:
         for n, (i, j) in enumerate(pairs):

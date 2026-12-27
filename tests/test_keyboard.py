@@ -186,7 +186,12 @@ async def test_help_log_and_preview(show, monkeypatch):
             app.go(page)
             await press(pilot, "space")
             await finish(app, pilot)
-            assert len(played) == page + 1 and played[-1][-1].endswith("preview.mkv" if page else "check.wav")
+            if page == 0:
+                assert played[0][-1].endswith("check.wav")
+            else:
+                assert not app.live.paused
+                await press(pilot, "space")
+                assert app.live.paused and len(played) == 1
         await press(pilot, "escape", "l")
         assert isinstance(app.screen, tui.LogView)
 

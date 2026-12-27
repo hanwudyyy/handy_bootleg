@@ -140,7 +140,7 @@ def test_float_keeps_what_is_over_zero(cameras, tmp_path, ext):
 
 
 def test_shape_of_the_picture(monkeypatch):
-    monkeypatch.setattr(compress, "hardware", lambda: True)
+    monkeypatch.setattr(compress, "hardware", lambda codec="h265": "videotoolbox")
 
     def media(**changes):
         stream = {"codec_name": "hevc", "width": 3840, "height": 2160, "pix_fmt": "yuv422p10le",
@@ -292,9 +292,9 @@ async def test_single_video_without_recording(show):
 def test_speed_first(cameras, tmp_path, capsys, monkeypatch):
     """硬件编码默认速度优先，可以改回标准；没有硬件编码时没有这个选项。"""
     stream = {"codec_name": "hevc", "pix_fmt": "yuv420p10le", "width": 3840, "height": 2160, "avg_frame_rate": "30/1"}
-    if compress.hardware():
+    if compress.hardware() == "videotoolbox":
         assert "-prio_speed" in render._convert_encoder(stream) and "-prio_speed" not in render._convert_encoder(stream, False)
-    monkeypatch.setattr(compress, "hardware", lambda: False)
+    monkeypatch.setattr(compress, "hardware", lambda codec="h265": None)
     assert "-prio_speed" not in compress.Video().encoder(stream)
     monkeypatch.undo()
 
@@ -309,7 +309,7 @@ def test_speed_first(cameras, tmp_path, capsys, monkeypatch):
     assert project.load(p.path).export.fast  # 只管这一次
 
 
-@pytest.mark.skipif(not compress.hardware(), reason="没有硬件编码")
+@pytest.mark.skipif(compress.hardware("h264") != "videotoolbox", reason="没有硬件编码")
 @pytest.mark.parametrize("size", [(110, 34), (80, 24)])
 async def test_speed_in_the_interface(show, size):
     app = tui.BootlegApp()
@@ -361,7 +361,7 @@ def test_half_rate_with_gap(tmp_path, codec, depth, pixels):
 
 
 def test_speed_and_bitrate(tmp_path, monkeypatch):
-    monkeypatch.setattr(compress, "hardware", lambda: True)
+    monkeypatch.setattr(compress, "_encoders", lambda: ["hevc_videotoolbox", "h264_videotoolbox"])
     clip = project.Clip(tmp_path / "source.mov", 0)
     clip.file.write_bytes(bytes(10000))
     clip.frames = (0, 10)

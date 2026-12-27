@@ -121,11 +121,11 @@ def test_preview_uses_saved_sound(run, show, monkeypatch):
     p.export.audio = "original"
     p.save()
     seen = []
-    monkeypatch.setattr(cli.render, "preview", lambda p, **options: seen.append(options))
+    monkeypatch.setattr(cli.player, "play", lambda p, at, duration, **options: seen.append((at, duration, options)))
     run("preview", "s.toml", "--at", "0:05")
     run("preview", "s.toml", "--audio", "mic1", "--fill", "original")
-    assert seen[0] == dict(at=5, duration=30, audio="original", mix=None, fill=False)
-    assert seen[1]["audio"] == "mic1" and seen[1]["fill"]
+    assert seen[0] == (5, None, dict(audio="original", mix=None, fill=False))
+    assert seen[1][2]["audio"] == "mic1" and seen[1][2]["fill"]
 
 
 def test_single_camera_encoding(run, show):

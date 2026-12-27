@@ -11,6 +11,7 @@ from scipy.io import wavfile
 from textual import events
 
 from bootleg import cli, ffmpeg, levels, project, settings, tui
+from bootleg.windows import WINDOWS
 from test_bootleg import SR, music, packets
 from test_project import ORIGIN, assert_synced, center_and_corner, folder, source, stereo  # noqa: F401
 
@@ -30,7 +31,7 @@ def files(folder, tmp_path):
 
 
 async def drop(app, pilot, *paths):
-    text = " ".join(str(p).replace(" ", "\\ ") for p in paths)
+    text = " ".join(f'"{p}"' if WINDOWS else str(p).replace(" ", "\\ ") for p in paths)
     app.post_message(events.Paste(text))  # 与真实终端一样，由 App 转给焦点控件
     await pilot.pause()
     await pilot.pause()
@@ -391,7 +392,7 @@ async def test_repair_mix_and_format(files):
     assert packets(app.outputs[0]) == packets(files / "A.mp4")[200:]
 
 
-async def test_preview_starts_at_cursor(files, monkeypatch):
+async def test_listening_again_stops_the_last(files, monkeypatch):
     played = []
 
     class Player:
@@ -412,15 +413,14 @@ async def test_preview_starts_at_cursor(files, monkeypatch):
     async with app.run_test(size=SIZE) as pilot:
         await aligned(app, pilot, files, *VIDEOS, "2.wav")
         app.go(tui.TIMELINE)
-        app.move_cursor(80)
         real = tui.subprocess.Popen
         monkeypatch.setattr(tui.subprocess, "Popen",
                             lambda c, **o: Player(c, **o) if c[0] == "ffplay" else real(c, **o))
-        await pilot.press("space")
+        await pilot.press("f7")
         await finish(app, pilot)
         first = app.player
-        assert played[0][0] == "ffplay" and 14 < played[0][1] < 21  # 80 秒到结尾，起点退到关键帧
-        await pilot.press("space")  # 再次预览会先关掉上一个
+        assert played[0][0] == "ffplay" and 5 < played[0][1] < 17
+        await pilot.press("f7")
         await finish(app, pilot)
         assert first.stopped and len(played) == 2
         folder = app.preview_folder.name
@@ -568,7 +568,7 @@ async def test_output_path(files, tmp_path):
         assert app.output == files / "own.mkv"
         other = tmp_path / "other place"
         other.mkdir()
-        await type_in(app, pilot, "output", str(other).replace(" ", "\\ "))  # 从访达拖入文件夹
+        await type_in(app, pilot, "output", str(other) if WINDOWS else str(other).replace(" ", "\\ "))  # 从访达拖入文件夹
         assert app.output == other / "A_synced.mkv"
         await type_in(app, pilot, "output", str(files / "own.avi"))
         assert "不支持的扩展名" in app.messages[-1]

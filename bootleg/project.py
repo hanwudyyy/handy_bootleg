@@ -24,6 +24,7 @@ from .compress import Sound, Video
 from .ffmpeg import BootlegError, rotation
 from .lang import T
 from .levels import measuring
+from .windows import WINDOWS, safe_name
 
 VIDEOS = ("video", "video2", "video3", "video4")  # 各路视频在工程里的名字
 MICS = ("mic1", "mic2", "mic3", "mic4")
@@ -461,7 +462,7 @@ class Project:
     def pick_files(self, output):
         """每个选段一个文件时，各自的路径：放在与 output 同名的文件夹里，编号加名称。[(Pick, 路径)]"""
         folder, digits = output.with_suffix(""), max(2, len(str(len(self.picks))))
-        names = [f"{i:0{digits}} {re.sub(r'[/:]+', '-', pick.name)[:80]}".strip() for i, pick in enumerate(self.picks, 1)]
+        names = [f"{i:0{digits}} {(safe_name(pick.name) if WINDOWS else re.sub(r'[/:]+', '-', pick.name))[:80]}".strip() for i, pick in enumerate(self.picks, 1)]
         return [(pick, folder / f"{name}{output.suffix}") for pick, name in zip(self.picks, names)]
 
     def edges(self):
@@ -993,9 +994,9 @@ def locate(project, log=print, on_progress=lambda fraction: None):
             if (i, j) in todo:
                 result = next(results)
                 text = json.dumps(result and vars(result), default=lambda x: x.item())
-                cache.save(path, lambda temp: temp.write_text(text))
+                cache.save(path, lambda temp: temp.write_text(text, encoding="utf-8"))
             else:
-                known = json.loads(path.read_text())
+                known = json.loads(path.read_text(encoding="utf-8"))
                 result = known and align.Alignment(**known)
             if result is None or result.confidence == "低":
                 continue

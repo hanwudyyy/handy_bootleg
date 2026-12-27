@@ -2,6 +2,7 @@
 
 import json
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -13,6 +14,7 @@ from pathlib import Path
 import numpy as np
 
 from .lang import T
+from .windows import WINDOWS
 
 # 每种输出容器能装、且常见播放器能读的编码；None 表示不限制
 VIDEO_CODECS = {
@@ -70,11 +72,16 @@ def frame_rate(stream):
 
 
 def check_tools():
-    missing = [t for t in ("ffmpeg", "ffprobe") if not shutil.which(t)]
+    missing = [t for t in ("ffmpeg", "ffprobe", "mpv") if not shutil.which(t)]
     if missing:
-        raise BootlegError(
-            T("找不到 {}，请先安装 FFmpeg（macOS：brew install ffmpeg）", T(" 和 ").join(missing))
-        )
+        raise BootlegError(T(
+            "找不到 {}，请先安装并加入 PATH（Windows：winget install Gyan.FFmpeg shinchiro.mpv）" if WINDOWS else
+            "找不到 {}，请先安装（macOS：brew install ffmpeg mpv）", T("、").join(missing)))
+
+
+def shown(cmd):
+    """命令写成能在终端里直接运行的样子。"""
+    return subprocess.list2cmdline(cmd) if WINDOWS else shlex.join(cmd)
 
 
 def probe(path):

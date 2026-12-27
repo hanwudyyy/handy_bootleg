@@ -1,6 +1,5 @@
 """命令行和界面共用的流程：导出工程、sync、cut。log 用来接收进度文字。"""
 
-import shlex
 from contextlib import suppress
 from pathlib import Path
 
@@ -136,7 +135,7 @@ def cut(video, output=None, start=None, end=None, dry_run=False, overwrite=False
 
     ffmpeg.check_output(output, [media.path], overwrite, dry_run)
     if dry_run:
-        log(T("命令    {}", shlex.join(cmd)))
+        log(T("命令    {}", ffmpeg.shown(cmd)))
         log(T("未生成文件（--dry-run）"))
         return output
     run(cmd, output, duration)

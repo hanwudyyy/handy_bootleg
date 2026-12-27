@@ -16,39 +16,29 @@ BIG = [*X264, "-vf", "scale=1920:1080", "-preset", "ultrafast"]
     ("h264", "yuv420p", "h264_videotoolbox"), ("h264", "yuv422p10le", "libx264"), ("prores", "yuv422p10le", "prores_ks")])
 def test_encoder_choice(monkeypatch, codec, pixels, encoder):
     stream = {"codec_name": codec, "pix_fmt": pixels, "width": 3840, "height": 2160, "avg_frame_rate": "30/1"}
-    monkeypatch.setattr(render, "hardware", lambda: True)
-    monkeypatch.setattr(compress, "hardware", lambda: True)
+    monkeypatch.setattr(render, "hardware", lambda codec="h265": "videotoolbox")
+    monkeypatch.setattr(compress, "hardware", lambda codec="h265": "videotoolbox")
     assert render._convert_encoder(stream)[0] == encoder
-    monkeypatch.setattr(render, "hardware", lambda: False)
+    monkeypatch.setattr(render, "hardware", lambda codec="h265": None)
     assert "videotoolbox" not in render._convert_encoder(stream)[0]
 
 
+def test_depth_fallback(monkeypatch):
+    monkeypatch.setattr(compress, "_encoders", lambda: ["hevc_nvenc", "hevc_qsv"])
+    monkeypatch.setattr(compress, "_probe", lambda family, codec, depth: family == "qsv" or depth != "422-10")
+    stream = dict(codec_name="hevc", pix_fmt="yuv422p10le", width=1920, height=1080, avg_frame_rate="25/1")
+    assert compress.Video().depths(stream) == ["420-10", "420-8"]
+    assert render._convert_encoder(stream)[0] == "libx265"
+    assert render._convert_encoder(dict(stream, pix_fmt="yuv420p10le"))[0] == "hevc_nvenc"
+    assert render._convert_encoder(dict(stream, codec_name="h264", pix_fmt="yuv420p"))[0] == "libx264"
+    monkeypatch.setattr(compress, "_probe", lambda *args: args[-1] == "420-8")
+    assert compress.Video().depths(stream) == ["420-8"]
+    assert render._convert_encoder(dict(stream, pix_fmt="yuv420p10le"))[0] == "libx265"
+
+
 def test_without_hardware_encoder(folder, tmp_path, monkeypatch):
-    monkeypatch.setattr(render, "hardware", lambda: False)
-    monkeypatch.setattr(compress, "hardware", lambda: False)
+    monkeypatch.setattr(render, "hardware", lambda codec="h265": None)
+    monkeypatch.setattr(compress, "hardware", lambda codec="h265": None)
     p, paths = make(folder, tmp_path, {"A": SMALL, "B": HEVC, "C": HEVC}, "mp4")
     out = render.export(p, tmp_path / "o.mp4", end=60)
     assert_same_picture(out, folder / "A.mp4", 0)
-
-
-def test_preview_is_small_only_where_needed(folder, tmp_path):
-    p, paths = make(folder, tmp_path, {"A": BIG, "B": X264, "C": X264}, "mp4")
-    p.size = p.sizes[1]  # 成片用大画面，后面两段要转换
-    assert p.chosen_size == "1920x1080" and len(p.converted) == 2
-    steps = []
-
-    def run(cmd, output, duration, step=""):
-        steps.append(step)
-        subprocess.run(cmd, check=True)
-
-    said = []
-    show = lambda at: render.render_preview(p, tmp_path, at, 10, log=said.append, run=run)
-    show(2)
-    video = ffmpeg.probe(tmp_path / "preview.mkv").video
-    assert video["height"] == 1080 and not any("压缩" in s for s in steps)  # 原样取出
-    assert not any("720p" in s for s in said)
-    show(50)
-    video = ffmpeg.probe(tmp_path / "preview.mkv").video
-    assert video["height"] == 720 and not any("转换" in s for s in steps) and any("720p" in s for s in said)
-    count = len(frames(tmp_path / "preview.mkv"))
-    assert abs(count - 10 * ffmpeg.frame_rate(video)) <= 2

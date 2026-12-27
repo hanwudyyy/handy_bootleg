@@ -1,7 +1,6 @@
 """把工程渲染成一个文件：视频原样拼接，空档插入黑场或图片，音轨按时间线合成。"""
 
 import math
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -12,10 +11,11 @@ import numpy as np
 from scipy.io import wavfile
 
 from . import ffmpeg, levels, mp4, temp
-from .compress import SPEED, Sound, Video, hardware, sound_for
+from .compress import PIXELS, SPEED, Sound, Video, gop, hardware, sound_for, supports
 from .ffmpeg import SEEK_MARGIN, BootlegError, frame_rate, rotation
 from .lang import T
 from .project import GAP, MICS, ORIGINALS, TRACK_NAMES, Level, look
+from .windows import WINDOWS
 
 SOUND_ONLY = {".wav": ("pcm",), ".flac": ("flac",), ".m4a": ("aac", "alac")}
 FILL_SECONDS = 10  # 空档画面只编码这么长，更长的空档重复使用
@@ -132,7 +132,7 @@ def export(project, output, audio="mic1", attach=(), mix=None, fill=False, start
                 cmd += ["-tag:v", "avc1" if codec == "h264" else "hvc1"]
         cmd += ["-t", f"{stop - base:.6f}", "-y", str(output)]
         if dry_run:
-            log(T("命令    {}", shlex.join(cmd)))
+            log(T("命令    {}", ffmpeg.shown(cmd)))
             if listing:
                 log(T("拼接列表\n") + listing.rstrip())
             log(T("未生成文件（--dry-run）"))
@@ -148,28 +148,10 @@ def export(project, output, audio="mic1", attach=(), mix=None, fill=False, start
     return output
 
 
-def render_preview(project, folder, at=0.0, duration=30.0, audio="mic1", mix=None, fill=False,
-                   log=print, run=ffmpeg.run):
-    """渲染一小段到 folder 里，走的就是正式导出的流程；返回播放它的命令。"""
-    _need_player()
-    others = [t for t in project.tracks if t != audio]
-    # 要转换规格的画面用原尺寸编码太慢，整段改用小画面
-    small = any(s.clip in project.converted and s.start < at + duration and s.end > at for s in project.scenes())
-    if small:
-        log(T("预览    这一段有画面要转换规格，先用 720p 显示，导出时仍是原尺寸"))
-    path = export(project, Path(folder, "preview.mkv"), audio, others, mix, fill,
-                  start=at, end=at + duration, overwrite=True, run=run,
-                  video={"codec": "h264", "rate": "high", "height": 720} if small else None,
-                  log=lambda text: None if text.startswith(T("输出")) else log(text))
-    names = " → ".join(T(TRACK_NAMES.get(t, "混音")) for t in [audio, *others])
-    log(T("预览    按 a 切换音轨（{}），左右方向键快进快退，q 关闭", names))
-    return ["ffplay", "-v", "error", "-nostats", "-autoexit", "-window_title", T("handy_bootleg 预览"),
-            str(path)]
-
-
 def _need_player():
     if not shutil.which("ffplay"):
-        raise BootlegError(T("找不到 ffplay，请安装完整版 FFmpeg（macOS：brew install ffmpeg）"))
+        raise BootlegError(T("找不到 ffplay，请安装完整版 FFmpeg 并加入 PATH（Windows：winget install Gyan.FFmpeg）" if WINDOWS
+                             else "找不到 ffplay，请安装完整版 FFmpeg（macOS：brew install ffmpeg）"))
 
 
 def render_check(project, folder, track=None, only=None, seconds=5.0, log=print):
@@ -229,11 +211,6 @@ def check(project, track=None):
         subprocess.run(render_check(project, tmp, track))
 
 
-def preview(project, **options):
-    with temp.Space(project.path.parent) as tmp:
-        subprocess.run(render_preview(project, tmp, **options))
-
-
 def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, start=None, end=None,
              video=None, sound=None, fast=True):
     """导出前的摘要：[(项目, 内容)]。需要先测量过电平。"""
@@ -274,7 +251,7 @@ def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, sta
                   if gaps else T("无"))]
         if len(project.lanes) > 1:
             scene.insert(1, (T("来源"), T("，").join(T("视频{} {}", n, clock(t)) for n, t in sorted(lanes.items()))))
-        if video:
+        if video and hardware(video.codec) == "videotoolbox":  # 用时是在 Mac 上测的，别的电脑估不准
             scene.insert(1, (T("用时"), T("大约 {}，视电脑而定", clock(encode_time(project, start, stop, video, fast)))))
     sources = lambda track: list(mix) if track == "mix" else [track]
     if not project.tracks:
@@ -314,6 +291,8 @@ def describe(project, output, audio="mic1", attach=(), mix=None, fill=False, sta
 
 def realtime(project, video, fast=True):
     """按参考画面估算编码速度（倍实时）。"""
+    if hardware(video.codec) != "videotoolbox":
+        return None
     source = _source(project)
     return 1 / _seconds(source.video, video.media(source).video, video, fast)
 
@@ -617,7 +596,9 @@ def _convert(clip, media, start, duration, output, run, encoder, step=None):
     # TS 等文件跳转可能落在后面的关键帧，所以从前一个关键帧之前开始解码，再裁到准确的起点
     lead = start - max(0.0, ffmpeg.keyframe_before(clip.media, start) - 1)
     direct = "videotoolbox" in encoder[0] and _same_picture(clip.media.video, media.video)
-    source = [*(["-hwaccel", "videotoolbox"] if "videotoolbox" in encoder[0] else []),
+    accel = "videotoolbox" if "videotoolbox" in encoder[0] else (
+        "auto" if encoder[0].endswith(("_nvenc", "_qsv", "_amf")) else None)
+    source = [*(["-hwaccel", accel] if accel else []),
               *(["-hwaccel_output_format", "videotoolbox_vld"] if direct else []),
               *(["-ss", f"{start - lead:.6f}"] if start > lead else []), "-i", str(clip.file)]
     chain = (f"trim=start={max(0.0, lead - 0.001):.6f},setpts=PTS-{lead:.6f}/TB,"
@@ -648,8 +629,14 @@ def _same_picture(source, target):
 def _convert_encoder(stream, fast=True):
     """转换真实画面用的编码器：能用硬件就用硬件，画质相近，4K 快十倍。"""
     codec, pixels = stream["codec_name"], stream["pix_fmt"]
-    if hardware() and pixels in {"h264": ["yuv420p"], "hevc": ["yuv420p", "yuv420p10le"]}.get(codec, ()):
-        return Video({"hevc": "h265"}.get(codec, codec), "high").encoder(stream, fast)
+    if codec in ("h264", "hevc"):
+        video = Video("h265" if codec == "hevc" else codec, "high")
+        family = hardware(video.codec)
+        depth = next((d for d, formats in PIXELS.items() if pixels in formats), None)
+        if family == "videotoolbox":  # 保留原来的转换范围
+            depth = depth if pixels in ("yuv420p", "yuv420p10le") else None
+        if family and depth and supports(family, video.codec, depth):
+            return video.encoder(stream, fast)
     return CONVERT_ENCODERS[codec]
 
 
@@ -816,7 +803,7 @@ def _encoder(media, source, chain, output, encoder, keyframe, color="", after=""
         chain += (f":out_color_matrix={matrix}" if matrix else "") + color
         chain += f",setsar={sar.replace(':', '/')},format={s['pix_fmt']}{after}"
     cmd = ["ffmpeg", "-v", "error", *source, "-vf", chain,
-           "-c:v", *encoder, "-g", str(max(1, round(frame_rate(s) * keyframe)))]
+           "-c:v", *encoder, *gop(encoder[0], max(1, round(frame_rate(s) * keyframe)))]
     for option, key in (("-color_range", "color_range"), ("-color_primaries", "color_primaries"),
                         ("-color_trc", "color_transfer"), ("-colorspace", "color_space")):
         if s.get(key) not in (None, "unknown", "reserved"):

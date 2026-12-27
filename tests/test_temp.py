@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from bootleg import cli, ffmpeg, pipeline, project, render, temp, tui
+from bootleg.windows import WINDOWS
 from test_multicam import cameras, show, source  # noqa: F401
 from test_settings import wait_dialog
 from test_tui import SIZE, aligned, assert_palette, reach, row, finish, screen_text
@@ -142,7 +143,7 @@ async def test_interface_asks_when_the_disk_is_full(show, monkeypatch, desktop_c
         await pilot.click("#yes")
         await finish(app, pilot)
         assert len(app.outputs) == 1 and "导出完成：A_synced.mov" in desktop_calls[-1]
-        assert app.focused.id == "reveal" and "在访达中显示" in screen_text(app)
+        assert app.focused.id == "reveal" and ("在资源管理器中显示" if WINDOWS else "在访达中显示") in screen_text(app)
         assert_palette(app)
         await pilot.press("enter")
         assert desktop_calls[-1] == ["open", "-R", str(app.outputs[0])]

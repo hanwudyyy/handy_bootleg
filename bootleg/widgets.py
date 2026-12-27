@@ -4,6 +4,7 @@
 mint 当前的值、已勾选、完成，amber 需要注意，coral 错误和削波。
 """
 
+import os
 import re
 import shlex
 from collections.abc import Callable
@@ -30,6 +31,7 @@ from .ffmpeg import BootlegError
 from .lang import T
 from .levels import clip_spots
 from .project import IMAGES, ORIGINALS, TRACK_NAMES
+from .windows import WINDOWS, drives, split_paths
 
 MEDIA = {
     ".mkv", ".mp4", ".mov", ".m4v", ".mts", ".m2ts", ".ts", ".avi", ".webm", ".toml",
@@ -61,11 +63,14 @@ THEMES = [
 ]
 
 
+QUOTES = " \t\"" if WINDOWS else None  # 拖进来的路径可能带着引号
+
+
 def parse_paths(text):
     """解析拖入或粘贴的路径（终端会给空格加反斜杠或引号）；不全是现存文件则返回 []。"""
     text = text.strip()
     try:
-        candidates = [[text], shlex.split(text)]
+        candidates = [[text], split_paths(text) if WINDOWS else shlex.split(text)]
     except ValueError:
         candidates = [[text]]
     for names in candidates:
@@ -269,7 +274,7 @@ class Rows(Widget, can_focus=True):
                 room = self.size.width - INDENT - label_width()
                 if row.id == "output" and 1 < room < cell_len(value):
                     tail = set_cell_size(value[::-1], room - 1)[::-1]
-                    value = "…" + (tail[tail.index("/"):] if "/" in tail else tail)
+                    value = "…" + (tail[tail.index(os.sep):] if os.sep in tail else tail)
             out.append((i, Content.assemble(
                 *self.mark(i), (set_cell_size(row.label, label_width() - 2), "$text" if now else "$secondary"),
                 left or " ", " ", *self.tick(row.check), (value, f"${tone}"), " " if right else "", right,
@@ -950,7 +955,7 @@ class Place(Dialog):
         self.choose()
 
     def choose(self):
-        text = self.query_one("#folder").value.strip()
+        text = self.query_one("#folder").value.strip(QUOTES)
         if text:
             self.dismiss(str(Path(text).expanduser().absolute()))
 
@@ -1069,7 +1074,14 @@ class Picker(Dialog):
 
     def action_up(self):
         tree = self.query_one(MediaTree)
-        tree.path = Path(tree.path).parent
+        here = Path(tree.path).absolute()
+        if WINDOWS and here.parent == here:  # 已经到盘的最上级，换一个盘
+            def change(drive):
+                if drive:
+                    tree.path = drive[0]
+            self.app.push_screen(Menu(T("磁盘"), [(d, d, "") for d in drives()], [str(here)]), change)
+        else:
+            tree.path = here.parent
 
     def on_input_submitted(self, event):
         """文件直接添加，文件夹则在下面打开。"""
@@ -1077,7 +1089,7 @@ class Picker(Dialog):
         text = event.value.strip()
         if paths := parse_paths(text):
             self.dismiss([p for p in paths if p.suffix.lower() in (self.extensions | IMAGES)])
-        elif text and (folder := Path(text).expanduser()).is_dir():
+        elif text and (folder := Path(text.strip(QUOTES)).expanduser()).is_dir():
             tree = self.query_one(MediaTree)
             tree.path = folder
             tree.focus()

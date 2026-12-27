@@ -4,6 +4,7 @@ import os
 import subprocess
 
 from .english import ENGLISH
+from .windows import WINDOWS, language
 
 LANGUAGES = ("zh", "en")
 current = "zh"
@@ -16,12 +17,14 @@ def use(name):
 
 
 def system():
-    """系统的语言：先看终端的 LC_ALL、LC_MESSAGES、LANG，都没有时看 macOS 的首选语言。"""
+    """系统的语言：先看终端的 LC_ALL、LC_MESSAGES、LANG，都没有时看 macOS、Windows 的首选语言。"""
     for key in ("LC_ALL", "LC_MESSAGES", "LANG"):
         locale = os.environ.get(key, "")
         if locale and not locale.startswith("C") and locale != "POSIX":
             break
     else:
+        if WINDOWS:
+            return "zh" if language().lower().startswith("zh") else "en"
         try:
             shown = subprocess.run(["defaults", "read", "-g", "AppleLanguages"], capture_output=True, text=True)
             locale = shown.stdout.strip('( \n"')

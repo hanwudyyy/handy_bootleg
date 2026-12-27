@@ -28,6 +28,6 @@ def desktop_calls(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def no_window(monkeypatch):
-    """测试不弹播放窗口，和没有安装 mpv 时一样；test_player 另外打开。"""
-    monkeypatch.setattr(player, "available", lambda: False)
+def quiet_window(monkeypatch):
+    """播放窗口照常打开，但画面和声音不送到屏幕和扬声器。"""
+    monkeypatch.setattr(player, "OPTIONS", [*player.OPTIONS, "--vo=null", "--ao=null", "--force-window=no"])

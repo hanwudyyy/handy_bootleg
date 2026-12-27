@@ -1,6 +1,9 @@
 """导出设置只用流信息来推算；只有最后一项会启动编码器。"""
 
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -22,21 +25,21 @@ def source(pixels="yuv422p10le", fps="50/1"):
     ("yuv420p10le", ["420-10", "420-8"]), ("p010le", ["420-10", "420-8"]),
     ("yuv422p", ["420-8"]), ("yuv420p", ["420-8"])])
 def test_depths(monkeypatch, pixels, choices):
-    monkeypatch.setattr(compress, "hardware", lambda: True)
+    monkeypatch.setattr(compress, "hardware", lambda codec="h265": "videotoolbox")
     stream = source(pixels).video
     for video in (Video(), Video(software=True), Video("h264", software=True)):
         assert video.depths(stream) == choices
         assert video.picked_depth(stream) == choices[0]
     assert Video(depth="422-10").picked_depth(stream) == choices[0]
     assert Video("h264").depths(stream) == ["420-8"]
-    monkeypatch.setattr(compress, "hardware", lambda: False)
+    monkeypatch.setattr(compress, "hardware", lambda codec="h265": None)
     assert Video("h264").soft and Video("h264").depths(stream) == choices
 
 
 @pytest.mark.parametrize("depth, pixels, profile", [
     ("422-10", "p210le", "main42210"), ("420-10", "p010le", "main10"), ("420-8", "yuv420p", "main")])
 def test_hardware(monkeypatch, depth, pixels, profile):
-    monkeypatch.setattr(compress, "hardware", lambda: True)
+    monkeypatch.setattr(compress, "hardware", lambda codec="h265": "videotoolbox")
     video = Video(depth=depth)
     stream = video.media(source()).video
     assert stream["pix_fmt"] == pixels
@@ -45,12 +48,126 @@ def test_hardware(monkeypatch, depth, pixels, profile):
     args = video.encoder(stream)
     assert args[0] == "hevc_videotoolbox" and args[args.index("-profile:v") + 1] == profile
     assert "-prio_speed" in args and "-prio_speed" not in video.encoder(stream, False)
+    for fast in (True, False):
+        assert video.encoder(stream, fast) == [
+            "hevc_videotoolbox", "-allow_sw", "1", "-profile:v", profile, "-bf", "0",
+            *(["-prio_speed", "1"] if fast else []), "-b:v", "32000000"]
+
+
+def test_mac_command(monkeypatch):
+    monkeypatch.setattr(compress, "_encoders", lambda: ["hevc_videotoolbox", "h264_videotoolbox"])
+    monkeypatch.setattr(ffmpeg, "keyframe_before", lambda *_: 0)
+    media, commands = source(), []
+    target = Video().media(media)
+    render._convert(SimpleNamespace(media=media, file=Path("x")), target, 0, 1, Path("o.mov"),
+                    lambda cmd, *_: commands.append(cmd), Video().encoder(target.video))
+    assert commands == [[
+        "ffmpeg", "-v", "error", "-hwaccel", "videotoolbox", "-hwaccel_output_format", "videotoolbox_vld",
+        "-i", "x", "-vf", "trim=start=0.000000,setpts=PTS-0.000000/TB,fps=50/1:start_time=0,"
+        "tpad=stop_mode=clone:stop=1,setsar=1/1", "-c:v", "hevc_videotoolbox", "-allow_sw", "1",
+        "-profile:v", "main42210", "-bf", "0", "-prio_speed", "1", "-b:v", "32000000", "-g", "100",
+        "-color_range", "tv", "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
+        "-video_track_timescale", "10000", "-tag:v", "hvc1", "-map", "0:V:0", "-frames:v", "50", "-y", "o.mov"]]
+    assert Video("h264").encoder(media.video, False) == [
+        "h264_videotoolbox", "-allow_sw", "1", "-profile:v", "high", "-bf", "0", "-b:v", "48000000"]
+
+
+def test_warm_up(monkeypatch):
+    started, resume, done = Event(), Event(), Event()
+
+    def probe(*args):
+        started.set()
+        return resume.wait(3)
+
+    monkeypatch.setattr(compress, "_encoders", lambda: ["hevc_nvenc"])
+    monkeypatch.setattr(compress, "_probe", probe)
+    compress.warm_up(done.set)
+    assert started.wait(2)
+    try:
+        assert Video().soft
+    finally:
+        resume.set()
+    assert done.wait(2) and compress.hardware() == "nvenc"
+    monkeypatch.setattr(compress, "Thread", lambda **kwargs: pytest.fail("unexpected probe"))
+    monkeypatch.setattr(compress, "_encoders", lambda: ["hevc_videotoolbox", "hevc_nvenc"])
+    compress.warm_up(done.set)
+
+
+def test_family_order(monkeypatch):
+    listed = ["h264_qsv", "hevc_nvenc", "hevc_qsv", "hevc_amf"]
+    calls = []
+    monkeypatch.setattr(compress, "_encoders", lambda: listed)
+    monkeypatch.setattr(compress, "_probe", lambda *args: calls.append(args) or args[0] == "qsv")
+    assert compress.hardware() == "qsv" and compress.hardware("h264") == "qsv"
+    assert calls == [("nvenc", "h265", "420-8"), ("qsv", "h265", "420-8"), ("qsv", "h264", "420-8")]
+    listed.append("hevc_videotoolbox")
+    assert compress.hardware() == "videotoolbox" and len(calls) == 3
+    listed.remove("h264_qsv")
+    assert Video("h264").soft and not Video().soft
+
+
+@pytest.mark.parametrize("family,formats,presets", [
+    ("nvenc", ["yuv420p", "p010le", "p210le"], ["p3", "p5"]),
+    ("qsv", ["nv12", "p010le", "y210le"], ["veryfast", "medium"]),
+    ("amf", ["nv12", "p010le"], ["speed", "balanced"])])
+def test_gpu(monkeypatch, family, formats, presets):
+    monkeypatch.setattr(compress, "_encoders", lambda: [f"hevc_{family}", f"h264_{family}"])
+    monkeypatch.setattr(compress, "_probe", lambda *args: True)
+    monkeypatch.setattr(ffmpeg, "keyframe_before", lambda *_: 0)
+    media = source()
+    assert Video().depths(media.video) == list(compress.PIXELS)[3 - len(formats):]
+    assert Video("h264").depths(media.video) == ["420-8"]
+    for codec in ("h264", "h265"):
+        for depth, pixels, profile in zip(reversed(compress.PIXELS), formats if codec == "h265" else formats[:1],
+                                          ["main" if codec == "h265" else "high", "main10", "rext"]):
+            video = Video(codec, 2, depth=depth)
+            target = video.media(media)
+            assert target.video["pix_fmt"] == compress.PIXELS[depth][0]
+            for fast, preset in zip((True, False), presets):
+                args = video.encoder(target.video, fast)
+                assert args[:9] == [f"{compress.NAMES[codec]}_{family}", "-pix_fmt", pixels, "-profile:v", profile,
+                                    "-bf", "0", "-flags:v", "+cgop-global_header"]
+                assert args[10] == preset and args[-6:] == ["-b:v", "2000000", "-maxrate", "3000000", "-bufsize", "3000000"]
+                assert args[args.index("-forced-idr" if family == "nvenc" else "-forced_idr") + 1] == "1"
+            commands = []
+            render._convert(SimpleNamespace(media=media, file=Path("x")), target, 0, 1, Path("o.mov"),
+                            lambda cmd, *_: commands.append(cmd), args)
+            cmd, = commands
+            assert cmd[cmd.index("-hwaccel") + 1] == "auto" and "-hwaccel_output_format" not in cmd
+            assert cmd[cmd.index("-g") + 1] == "100"
+            if args[0] == "h264_amf":
+                assert cmd[cmd.index("-header_spacing") + 1] == "100"
+            else:
+                assert "-header_spacing" not in cmd
+
+
+@pytest.mark.parametrize("result", [0, 1, OSError(), subprocess.TimeoutExpired("ffmpeg", 5)])
+def test_probe(monkeypatch, result):
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        if isinstance(result, Exception):
+            raise result
+        return subprocess.CompletedProcess(cmd, result)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    compress._probe.cache_clear()
+    try:
+        with ThreadPoolExecutor(4) as pool:
+            assert list(pool.map(lambda _: compress.supports("qsv", "h265", "422-10"), range(8))) == [result == 0] * 8
+        (cmd, kwargs), = calls
+        assert "color=s=640x360:r=25,format=y210le" in cmd and cmd[-3:] == ["-f", "null", "-"]
+        assert cmd[cmd.index("-c:v") + 1:cmd.index("-g")] == compress._args("qsv", "h265", "422-10", 1000000, True)
+        assert 0 < kwargs["timeout"] <= 10 and all(kwargs[k] == subprocess.DEVNULL for k in ("stdin", "stdout", "stderr"))
+    finally:
+        compress._probe.cache_clear()
 
 
 @pytest.mark.parametrize("codec, encoder", [("h264", "libx264"), ("h265", "libx265")])
 def test_software(monkeypatch, codec, encoder):
     for available in (True, False):
-        monkeypatch.setattr(compress, "hardware", lambda: available)
+        monkeypatch.setattr(compress, "hardware", lambda codec="h265": "videotoolbox" if available else None)
         video = Video(codec, software=available)
         stream = video.media(source()).video
         assert stream["pix_fmt"] == "yuv422p10le" and stream["color_transfer"] == "smpte2084"
@@ -113,7 +230,7 @@ def test_explicit_settings():
 
 
 def test_same_picture(monkeypatch):
-    monkeypatch.setattr(compress, "hardware", lambda: True)
+    monkeypatch.setattr(compress, "hardware", lambda codec="h265": "videotoolbox")
 
     def direct(video, **changes):
         media = source()
@@ -128,7 +245,7 @@ def test_same_picture(monkeypatch):
         assert not direct(Video(), **changes)
 
 
-@pytest.mark.skipif(not compress.hardware(), reason="没有硬件编码器")
+@pytest.mark.skipif(compress.hardware() != "videotoolbox", reason="没有硬件编码器")
 @pytest.mark.parametrize("codec, levels", [("libx264", "tv"), ("libx264", "pc"), ("ffv1", "tv")])  # FFV1 只能软件解码
 def test_frames_stay_on_gpu(tmp_path, monkeypatch, codec, levels):
     """帧留在显存里编码，成片与经过内存处理的一样。"""

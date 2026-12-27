@@ -13,18 +13,10 @@ from scipy.io import wavfile
 from scipy.signal import butter, sosfilt
 
 from bootleg import cli, levels, player, project, render, tui
+from bootleg.windows import WINDOWS
 from test_multicam import cameras, show as two_cameras  # noqa: F401
 from test_project import ORIGIN, SR, created, error_ms, folder, show, source, stereo  # noqa: F401
 from test_tui import SIZE, VIDEOS, aligned, files, finish, screen_text  # noqa: F401
-
-pytestmark = pytest.mark.skipif(not shutil.which("mpv"), reason="没有安装 mpv")
-QUIET = ["--vo=null", "--ao=null", "--force-window=no"]
-
-
-@pytest.fixture(autouse=True)
-def quiet_window(monkeypatch, no_window):
-    monkeypatch.setattr(player, "available", lambda: True)
-    monkeypatch.setattr(player, "OPTIONS", player.OPTIONS + QUIET)
 
 
 def until(test, seconds=10):
@@ -102,6 +94,7 @@ def test_mixed_tracks_stay_together_after_seeking(show, source, tmp_path):
         assert (sound[SR:2 * SR, 0] * expected).sum() > 0  # 极性已经统一
 
 
+@pytest.mark.skipif(WINDOWS, reason="Windows 不能暂停别的进程")
 def test_commands_do_not_run_into_each_other(show, tmp_path):
     """播放列表很长，发送要分好几次；这时别的线程发的命令不能插到中间。"""
     show.clips("mic1")[0].drift = 5e-5  # 切成很多小段，列表就长了

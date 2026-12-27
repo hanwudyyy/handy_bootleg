@@ -328,7 +328,8 @@ def test_frames_before_the_first_keyframe(cameras, source, tmp_path, ext):
     packets = ffmpeg._packets(ffmpeg.probe(cameras["hevc"] / "A.mp4"), 0, 5)
     second = [i for i, (_, key) in enumerate(packets) if key][1]
     first = min(t for t, _ in packets[second:])
-    assert first < packets[second][0]
+    if first >= packets[second][0]:
+        pytest.skip("这一版 x265 不生成这样的帧")
     subprocess.run(["ffmpeg", "-v", "error", "-i", str(cameras["hevc"] / "A.mp4"), "-ss", f"{first:.3f}", "-i",
                     str(cameras["hevc"] / "A.mp4"), "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-tag:v", "hvc1",
                     "-bsf:v", f"noise=drop='lt(n\\,{second})',setts=pts=PTS-{first}/TB:dts=DTS-{first}/TB",

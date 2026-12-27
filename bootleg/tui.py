@@ -3,6 +3,7 @@
 import copy
 import itertools
 import math
+import os
 import re
 import subprocess
 import threading
@@ -28,16 +29,17 @@ from .project import (
     EARLY, IMAGES, MICS, ORIGINALS, TRACKS, VIDEOS, Clip, Project, parse_time,
 )
 from .widgets import (
-    INDENT, MEDIA, PALETTES, THEMES, Ask, Bar, Canvas, Confirm, Field, Listing, LogView, Menu, Parts, Picker, Place,
+    INDENT, MEDIA, PALETTES, QUOTES, THEMES, Ask, Bar, Canvas, Confirm, Field, Listing, LogView, Menu, Parts, Picker, Place,
     Report, Row, Rows, Segment, Status, Timeline, Underline, Waves, bind, brief, keys, label_width, parse_paths,
     track_name,
 )
+from .windows import WINDOWS
 
 MOVES = {"<": -0.2, ">": 0.2, ",": -1, ".": 1, "LEFT": -5, "RIGHT": 5, "Shift+LEFT": -30, "Shift+RIGHT": 30}  # 播放窗口里移动光标的键，秒
 
 PAGES = ("文件", "电平", "时间线", "导出")
 FILES, LEVELS, TIMELINE, EXPORT = range(4)
-BUTTONS = {"align": "对齐", "export": "导出", "reveal": "在访达中显示"}
+BUTTONS = {"align": "对齐", "export": "导出", "reveal": "在资源管理器中显示" if WINDOWS else "在访达中显示"}
 FORMATS = ("mov", "mkv", "mp4")
 APPEARANCES = {"auto": "跟随系统", "dark": "深色", "light": "浅色"}
 TONGUES = {"auto": "跟随系统", "zh": "中文", "en": "English"}
@@ -114,7 +116,7 @@ def full_scale(value):
 
 def short(path):
     path, home = Path(path), Path.home()
-    return f"~/{path.relative_to(home)}" if path.is_relative_to(home) else str(path)
+    return f"~{os.sep}{path.relative_to(home)}" if path.is_relative_to(home) else str(path)
 
 
 def kilohertz(rate):
@@ -324,7 +326,7 @@ class BootlegApp(App):
         self.cancel = threading.Event()
         self.busy = self.quitting = self.reporting = False
         self.player = self.preview_folder = None
-        self.live = None  # 常驻的播放窗口；没有安装 mpv 时不用
+        self.live = None  # 常驻的播放窗口
         self.heard = None  # 在播放窗口里按 a 选的 (当时要导出的声音, 改听的)
         self.stale = self.updating = False  # 工程改过，播放窗口还没有跟上；正在更新
         self.outputs = []
@@ -357,6 +359,7 @@ class BootlegApp(App):
                 with Horizontal(classes="foot"):
                     yield Button(T(BUTTONS["export"]), id="export")
                     yield Button(T(BUTTONS["reveal"]), id="reveal")
+                    compress.warm_up(lambda: self.call_later(lambda: self.show_export() if self.page == EXPORT else None))
                     yield Static(id="estimate")
         yield Status(id="status")
         yield Static(id="keys")
@@ -1359,7 +1362,7 @@ class BootlegApp(App):
                         f"{brief(p.range[0])}–{brief(p.range[1])}") if p.picks else
             Row("range", T("范围"), f"{brief(parse_time(e.start or '0'))}–{brief(parse_time(e.end) if e.end else p.end)}",
                 enter=lambda: self.edit("options", f"{e.start or '0:00'} - {e.end or brief(p.end)}", self.set_range), typed=True),
-            Row("output", T("路径"), short(self.target.with_suffix("")) + "/" if p.split else short(self.target), enter=lambda: self.edit(
+            Row("output", T("路径"), short(self.target.with_suffix("")) + os.sep if p.split else short(self.target), enter=lambda: self.edit(
                 "options", str(self.target.with_suffix("") if p.split else self.target), self.set_output)),
         ])
         self.show_estimate()
@@ -1395,13 +1398,16 @@ class BootlegApp(App):
         depth = video_depth(stream.get("pix_fmt", ""))
         if video:
             encoders = [(True, T("软件编码"))]
-            if compress.hardware():
-                encoders.insert(0, (False, T("硬件编码")))
-            encoder = ("x265" if codec == "h265" else "x264") if video.soft else "VideoToolbox"
+            family = compress.hardware(codec)
+            if family:
+                label = T("硬件编码") if family == "videotoolbox" else T("硬件编码（{}）", compress.FAMILIES[family])
+                encoders.insert(0, (False, label))
+            encoder = ("x265" if codec == "h265" else "x264") if video.soft else (
+                "VideoToolbox" if family == "videotoolbox" else family.upper())
             speed = render.realtime(p, video, e.fast)
             yield self.choice("encoder", T("编码器"), encoders, video.soft,
                               lambda soft: self.compress("video", software=soft),
-                              T("{} · 约 {:g} 倍实时", encoder, round(speed, 2 if speed < 1 else 1)))
+                              T("{} · 约 {:g} 倍实时", encoder, round(speed, 2 if speed < 1 else 1)) if speed else encoder)
         if len(p.sizes) > 1:
             yield self.choice("size", T("规格"), [(s, readable(s)) for s in p.sizes], p.chosen_size, self.set_size)
         if not video:
@@ -1534,7 +1540,7 @@ class BootlegApp(App):
             self.query_one("#estimate").update(Content.assemble((str(e), "$coral")))
             return
         parts = [T("约 {}", render.show_size(size))]
-        if options.get("video") and p.videos:
+        if options.get("video") and p.videos and compress.hardware(Video(**options["video"]).codec) == "videotoolbox":
             ranges = [(k.start, k.end) for k in p.picks] if p.split else [(options["start"] or 0.0, min(options["end"] or p.end, p.end))]
             seconds = sum(render.encode_time(p, *span, Video(**options["video"]), options["fast"]) for span in ranges)
             parts.append(T("约 {:.1f} 小时", seconds / 3600) if seconds >= 7200 else
@@ -1624,8 +1630,8 @@ class BootlegApp(App):
         self.changed()
 
     def set_output(self, text):
-        path = Path(text or self.project.default_output).expanduser()
-        if "\\" in text and (folder := Path(text.replace("\\", ""))).is_dir():  # 从访达拖入的文件夹
+        path = Path(text.strip(QUOTES) or self.project.default_output).expanduser()
+        if not WINDOWS and "\\" in text and (folder := Path(text.replace("\\", ""))).is_dir():  # 从访达拖入的文件夹
             path = folder
         path = path.absolute()
         if self.project.split and path.suffix.lower()[1:] not in (*FORMATS, "wav", "flac", "m4a"):  # 填的是文件夹
@@ -1677,7 +1683,7 @@ class BootlegApp(App):
         self.write(T("导出完成  {}", output.name), "mint")
         desktop.notify(T("导出完成：{}", output.name))
         self.show_estimate()
-        if desktop.MAC:
+        if desktop.MAC or WINDOWS:
             self.query_one("#reveal").display = True
             if self.page == EXPORT and len(self.screen_stack) == 1 and not self.editing:
                 self.call_after_refresh(self.query_one("#reveal").focus)
@@ -1699,7 +1705,7 @@ class BootlegApp(App):
             self.action_preview()
 
     def action_preview(self):
-        """播放、暂停；没有 mpv 时渲染 30 秒再放。"""
+        """播放、暂停。"""
         if len(self.screen_stack) > 1:
             return
         if self.live and self.live.alive and not self.live.paused:
@@ -1712,41 +1718,33 @@ class BootlegApp(App):
             self.write(T("未对齐"))
             return
         p = copy.deepcopy(self.project)
-        window = player.available()
         try:
-            if not p.tracks and not window:
-                raise BootlegError(T("没有音频，无法预览"))
             options = self.listening()
         except BootlegError as e:
             self.write(str(e), "coral")
             return
         at, clip = self.cursor_time, self.clip if self.page == FILES else None
-        if clip and not (window and clip.position <= at < clip.to_timeline(clip.media.duration)):
+        if clip and not (clip.position <= at < clip.to_timeline(clip.media.duration)):
             at = clip.position
         at = max(0.0, min(at, p.end - 1))
         folder = self.player_folder()
-        if window:
-            if at != self.cursor_time:
-                self.move_cursor(at)
-            if self.live and self.live.alive:
-                self.live.play()
-            else:
-                self.start_job(T("预览"), lambda log, on_progress: self.open_window(
-                    p, folder, at, options, on_progress), self.watch_window)
-            return
-        self.start_job(T("预览"), lambda log, on_progress: render.render_preview(
-            p, folder, at, log=log, run=self.runner(on_progress), **options), self.play)
+        if at != self.cursor_time:
+            self.move_cursor(at)
+        if self.live and self.live.alive:
+            self.live.play()
+        else:
+            self.start_job(T("预览"), lambda log, on_progress: self.open_window(
+                p, folder, at, options, on_progress), self.watch_window)
 
     def listening(self):
         """现在要听的声音：与导出相同，在播放窗口里按过 a 就用选的那个。"""
         p = self.project
         options = {k: v for k, v in p.export_options().items() if k in ("audio", "mix", "fill")}
-        if player.available():
-            options["mix"] = {t: g for t, g in p.export.mix.items() if t in p.tracks}
-            if len(options["mix"]) < 2:
-                options["mix"] = None
-            if self.heard and self.heard[0] == p.sound and self.heard[1] in [*p.tracks, *["mix"] * bool(options["mix"])]:
-                options["audio"] = self.heard[1]
+        options["mix"] = {t: g for t, g in p.export.mix.items() if t in p.tracks}
+        if len(options["mix"]) < 2:
+            options["mix"] = None
+        if self.heard and self.heard[0] == p.sound and self.heard[1] in [*p.tracks, *["mix"] * bool(options["mix"])]:
+            options["audio"] = self.heard[1]
         return options
 
     def open_window(self, p, folder, at, options, on_progress):
@@ -1884,6 +1882,8 @@ class BootlegApp(App):
         self.busy = False
         self.query_one(Status).clear()
         if self.quitting:
+            if isinstance(result, player.Player):  # 刚打开、还没接手的窗口
+                result.close()
             self.exit()
         elif error:
             self.write(error, tone)

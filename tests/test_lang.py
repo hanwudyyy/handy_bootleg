@@ -9,6 +9,7 @@ import pytest
 from rich.cells import cell_len
 
 from bootleg import cli, lang, settings, tui
+from bootleg.windows import WINDOWS
 from bootleg.english import ENGLISH
 from test_project import folder, source  # noqa: F401
 from test_tui import SIZE, drop, files, finish, reach, screen_text, write  # noqa: F401
@@ -46,7 +47,7 @@ def test_translations():
 @pytest.mark.parametrize("env, found", [
     ({"LC_ALL": "zh_CN.UTF-8", "LANG": "en_US.UTF-8"}, "zh"), ({"LANG": "en_US.UTF-8"}, "en"),
     ({"LANG": "ja_JP.UTF-8"}, "en"), ({"LC_ALL": "C.UTF-8", "LANG": "zh_CN.UTF-8"}, "zh"),
-    ({}, "zh"),
+    pytest.param({}, "zh", marks=pytest.mark.skipif(WINDOWS, reason="读的是系统接口")),
 ])
 def test_system(monkeypatch, env, found):
     for key in ("LC_ALL", "LC_MESSAGES", "LANG"):

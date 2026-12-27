@@ -100,7 +100,7 @@ async def test_bitrate_steps(show):
 
 
 async def test_encoder_and_source(show, monkeypatch):
-    monkeypatch.setattr(compress, "hardware", lambda: True)
+    monkeypatch.setattr(compress, "_encoders", lambda: ["hevc_videotoolbox", "h264_videotoolbox"])
     app = tui.BootlegApp()
     async with app.run_test(size=(80, 24)) as pilot:
         await aligned(app, pilot, show, "A.mp4", "mic.wav")
@@ -126,11 +126,26 @@ async def test_encoder_and_source(show, monkeypatch):
         await reach(app, pilot, "vcodec")
         await pilot.press("right", "left", "left", "left", "right")
         assert app.project.export.video == vars(compress.Video("h265", 12.5, 1080, "420-10", True))
-        monkeypatch.setattr(compress, "hardware", lambda: False)
+        monkeypatch.setattr(compress, "_encoders", lambda: [])
         app.show_export()
-        assert not row(app, "encoder").usable and row(app, "encoder").note.startswith("x265 · ")
+        assert not row(app, "encoder").usable and row(app, "encoder").note == "x265"
         await pilot.press("down")
         assert app.focused.current.id == "vdepth"
+
+
+async def test_encoder_labels(show, monkeypatch):
+    app = tui.BootlegApp()
+    async with app.run_test(size=SIZE) as pilot:
+        await aligned(app, pilot, show, "A.mp4", "mic.wav")
+        app.go(tui.EXPORT)
+        monkeypatch.setattr(compress, "_probe", lambda *args: True)
+        for family, name in (("nvenc", "NVIDIA"), ("qsv", "Intel"), ("amf", "AMD")):
+            monkeypatch.setattr(compress, "_encoders", lambda: [f"h264_{family}"])
+            app.compress("video", codec="h264")
+            app.show_export()
+            assert row(app, "encoder").value == f"硬件编码（{name}）"
+            assert row(app, "encoder").note == family.upper()
+            assert "用时" not in dict(tui.pipeline.summary(app.project, **app.export_options()))
 
 
 async def test_old_settings(show):

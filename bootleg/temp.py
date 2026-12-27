@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 from . import settings
+from .windows import WINDOWS, running
 
 NAME = ".bootleg-tmp"
 SYSTEM = tempfile.gettempdir()
@@ -24,10 +25,10 @@ class Space(tempfile.TemporaryDirectory):
                 raise OSError
             parent = Path(folder).resolve() / NAME
             parent.mkdir(exist_ok=True)
-            super().__init__(prefix=f"{os.getpid()}-", dir=parent)
+            super().__init__(prefix=f"{os.getpid()}-", dir=parent, ignore_cleanup_errors=WINDOWS)  # 刚关掉的程序可能还占着文件
             settings.note_place(parent.parent)
         except OSError:
-            super().__init__(prefix=f"bootleg-{os.getpid()}-", dir=SYSTEM)
+            super().__init__(prefix=f"bootleg-{os.getpid()}-", dir=SYSTEM, ignore_cleanup_errors=WINDOWS)
 
     def __enter__(self):
         self.before = tempfile.tempdir, os.environ.get("TMPDIR")
@@ -74,6 +75,8 @@ def _remove_empty(parent):
 
 
 def _running(pid):
+    if WINDOWS:
+        return running(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

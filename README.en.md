@@ -9,13 +9,28 @@ Without video, export the audio alone, or combine it with black or images to mak
 
 ## Installation
 
-Requires Python ≥ 3.11 and FFmpeg (macOS: `brew install ffmpeg`). Use a virtual environment in the project folder:
+Requires Python ≥ 3.11, FFmpeg (including `ffprobe` and `ffplay`) and [mpv](https://mpv.io) (tested with 0.42):
+
+- **macOS**: `brew install ffmpeg mpv`
+- **Windows**: `winget install Gyan.FFmpeg shinchiro.mpv`, then open a new terminal and check that `ffmpeg` and `mpv` run. If not, add their folders to `PATH`
+
+Use a virtual environment in the project folder:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install .
 ```
+
+On Windows:
+
+```powershell
+py -m venv .venv
+.venv\Scripts\activate
+pip install .
+```
+
+Used on macOS (Apple silicon). The Windows support has been tested on a Mac under Wine, but not on a Windows computer yet. The video window does not open under Wine.
 
 If a pip mirror returns 403 for `audalign`, use the official index: `pip install --index-url https://pypi.org/simple .`
 
@@ -24,7 +39,7 @@ Python then skips it, and the `bootleg` module cannot be found.
 
 ### Use from any folder
 
-The `bootleg` command above works only while the virtual environment is active. To run it from anywhere, link `bootleg-py` from the project into a folder in `PATH`:
+The `bootleg` command above works only while the virtual environment is active. On macOS, to run it from anywhere, link `bootleg-py` from the project into a folder in `PATH`:
 
 ```bash
 ln -s "$PWD/bootleg-py" ~/.local/bin/bootleg-py
@@ -109,14 +124,12 @@ F1 keys, F2 / F3 change page, F4 preview, F5 align, F6 export (first press opens
 
 ### Preview
 
-With [mpv](https://mpv.io) installed (tested with 0.42; `mpv` must run from the terminal), Space opens a player window that reads the source files directly, without rendering a clip first:
+Space opens an mpv player window that reads the source files directly, without rendering a clip first:
 
 - Space plays and pauses, and playback can run to the end. The keyboard focus stays in the terminal.
 - The cursor follows the picture and stays on the frame where you pause, ready for switching cameras. Moving the cursor moves the picture.
 - Changes to levels, the exported sound, switches or gap images show up in the player at once.
 - Pictures are not scaled to the output size; clips with other sizes appear as they are and are converted only on export.
-
-Without mpv, each preview renders the 30 seconds after the cursor and plays them with FFmpeg's ffplay.
 
 ### Where files go
 
@@ -202,7 +215,7 @@ bootleg gap show.toml --image poster.jpg       # all gaps
 bootleg gap show.toml 2 --image encore.jpg     # only gap 2
 bootleg gap show.toml --black
 
-# Preview in a window up to the end; A switches tracks, Q closes (30 seconds only without mpv)
+# Preview in a window up to the end; A switches tracks, Q closes
 bootleg preview show.toml --at 12:30
 bootleg preview show.toml --at 12:30 --duration 20
 bootleg preview show.toml --check              # check the alignment: original left, recording right, 5 seconds at three points
@@ -226,7 +239,7 @@ bootleg export show.toml -o final.mkv --mix mic1=0 mic2=-3
 - **Clips in different formats** (size, codec, orientation, for example phone and camera together) can be combined. By default the result uses the format with the longest total duration in video 1.
   Another source format can be selected under Format on the Export page, or with `export --size 1280x720`.
   Clips in the same format are still copied; only those that differ are converted, scaled proportionally with black bars. The Export page lists each file, its target format and its length; so do `show` and the export summary.
-  Conversion uses the Mac's hardware encoder when available. Without mpv, previews of such clips use 720p and take a few seconds; exports keep the full size.
+  Conversion uses a hardware encoder when available.
   If only the time base or the H.265 parameters differ, no conversion is needed. Clips cannot be combined if none of them is H.264, H.265, ProRes or MJPEG.
 - **Gaps**: black or images can be inserted into H.264, H.265, ProRes and MJPEG. With other codecs, gaps hold the previous frame.
 - **`--gain auto`** brings the highest peak of the track to -1 dB without compressing the dynamics.
@@ -275,7 +288,9 @@ bootleg export show.toml -o show.m4a --audio-bitrate 320                      # 
 
 **Video**
 - **Codec**: H.265, which is smaller, or H.264, which works on more old devices. The command line uses H.265 when only other options are given.
-- **Encoder**: the Mac's hardware encoder by default. Software encoding (x265, x264; `--video-encoder software`) is much slower.
+- **Encoder**: a hardware encoder by default. Software encoding (x265, x264; `--video-encoder software`) is much slower.
+  Macs use VideoToolbox. Other computers try NVIDIA (NVENC), Intel (Quick Sync) and AMD (AMF) in that order by encoding a few frames, and list one only if it works.
+  The available bit depths depend on the graphics card; only usable ones are listed. AMD has no 10-bit 4:2:2. None of the three has been tried on real hardware yet.
   On an M5 with a 4K 50 fps 4:2:2 10-bit source, hardware runs at about 1.3× real time, x264 at 0.3 to 0.4× and x265 at 0.13×. Without a hardware encoder, only software encoding is available.
 - **Bit depth** (`--video-depth`): 10-bit 4:2:2, 10-bit 4:2:0 or 8-bit 4:2:0. The default is the closest to the source, and it can only be reduced. Hardware H.264 supports 8-bit 4:2:0 only.
   HDR sources stay HDR in 10-bit and become standard dynamic range in 8-bit.
@@ -295,7 +310,7 @@ bootleg export show.toml -o show.m4a --audio-bitrate 320                      # 
   32-bit float also keeps everything above 0 dB, which suits results that will be processed further; files are a third larger.
 - The sample rate can only be reduced; the interface lists only rates below that of the recording.
 
-The summary before exporting lists the estimated size, the size without re-encoding and the approximate time.
+The summary before exporting lists the estimated size, the size without re-encoding and the approximate time (measured on Macs; not shown on other computers).
 
 ## Without video
 
@@ -348,13 +363,14 @@ Except for a copied original, the result is always stereo: mono recordings are p
 - `bootleg/lang.py`, `bootleg/english.py`: language selection and the English translations; the source text is Chinese and serves as the lookup key
 - `bootleg/pipeline.py`: steps shared by the command line and the interface: export, summary, cut; sync is a project that is discarded after use
 - `bootleg/project.py`: projects with several files, reading and writing `show.toml`, joint alignment of all files
-- `bootleg/render.py`: export of projects, and preview without mpv
+- `bootleg/render.py`: export of projects
 - `bootleg/player.py`: the mpv player window: turns the timeline into a playlist and keeps position and levels in step
 - `bootleg/compress.py`: re-encoding settings, bitrate calculation and encoders
 - `bootleg/findings.py`: alignment result, and the checklist of `show`
 - `bootleg/levels.py`, `bootleg/wave.py`: level measurement and terminal waveforms
 - `bootleg/cache.py`: stores alignment and measurement results
 - `bootleg/settings.py`, `bootleg/temp.py`, `bootleg/desktop.py`: user settings and recent projects, temporary files, system notifications and Finder
+- `bootleg/windows.py`: system calls used only on Windows
 - `bootleg/mp4.py`: registers the codec description of H.265 gap pictures in MP4/MOV
 - `bootleg/align.py`: computes the offset of each window with [audalign](https://github.com/benfmiller/audalign), then combines them into the overall offset, drift and confidence
 - `bootleg/ffmpeg.py`: ffmpeg / ffprobe wrapper

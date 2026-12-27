@@ -289,25 +289,6 @@ def test_recording_gap_is_silent_or_filled(show, source, tmp_path):
     assert abs(error_ms(filled, source, 56, 56)) <= 1
 
 
-def test_preview_matches_export(show, tmp_path, monkeypatch):
-    kept = tmp_path / "preview.mkv"
-    real = subprocess.run
-
-    def fake(cmd, *args, **kwargs):
-        if cmd[0] == "ffplay":
-            kept.write_bytes(open(cmd[-1], "rb").read())
-            return None
-        return real(cmd, *args, **kwargs)
-    monkeypatch.setattr(render.subprocess, "run", fake)
-    render.preview(show, at=48, duration=10)
-    part = stereo(kept)
-    whole = stereo(render.export(show, tmp_path / "o.mkv"))
-    begin = round((47 - frame_times(kept)[0]) * SR)  # 48 秒退到 47 秒的关键帧
-    best = min(abs(whole[begin + s:begin + s + len(part)] - part).max() for s in range(-48, 49))
-    assert best < 1e-4
-    assert len(ffmpeg.probe(kept).audio) == 3
-
-
 def test_wave(show):
     lines = wave.draw(show, "mic1", 0, 95, 80)
     assert len(lines) == 8 and all(len(line) <= 82 for line in lines)

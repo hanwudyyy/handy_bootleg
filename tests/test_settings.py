@@ -6,6 +6,7 @@ import shutil
 import pytest
 
 from bootleg import cli, settings, tui
+from bootleg.windows import WINDOWS
 from test_multicam import cameras, show, source  # noqa: F401
 from test_tui import SIZE, aligned, assert_palette, drop, finish, reach, row, screen_text, type_in
 
@@ -73,7 +74,7 @@ async def test_change_the_folder(tmp_path):
         app.screen.query_one("#folder").value = str(tmp_path / "x")
         await pilot.click("#here")
         await pilot.pause()
-        assert settings.folder() == str(tmp_path / "x") and row(app, "folder").value.endswith("/x")
+        assert settings.folder() == str(tmp_path / "x") and row(app, "folder").value.endswith("x")
 
 
 async def test_same_names_from_different_shows(show, tmp_path):
@@ -108,6 +109,7 @@ async def test_folder_that_cannot_be_used(show, tmp_path):
         assert "不可用" in app.messages[-1] and app.project.path is None and settings.folder() is None
 
 
+@pytest.mark.skipif(WINDOWS, reason="盘符的写法在 test_windows 里测")
 def test_suggests_the_disk_the_footage_is_on(monkeypatch):
     monkeypatch.setattr(settings.os, "access", lambda path, mode: str(path) == "/Volumes/card")
     assert settings.suggested("/Volumes/card/show/A.mp4") == "/Volumes/card/bootleg"

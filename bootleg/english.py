@@ -92,7 +92,7 @@ ENGLISH = {
         "Output size: one of the source sizes when the videos differ, e.g. 1920x1080; without video, 1920x1080, 3840x2160 or photo (original image size); auto is the default",
     "工程：弹窗预览合成效果": "Project: preview the result in a window",
     "从哪里开始": "Where to start",
-    "播放多长，默认到结尾；没有安装 mpv 时默认 30 秒": "How long to play; default: to the end, or 30 seconds without mpv",
+    "播放多长，默认到结尾": "How long to play; default: to the end",
     "检查对齐：开头、中间、结尾各听几秒，左耳原声、右耳录音（用 --audio 选机位）":
         "Check the alignment: a few seconds at the start, middle and end, original in the left ear, recording in the right (choose the mic with --audio)",
     "工程：导出成片": "Project: export the result",
@@ -105,6 +105,7 @@ ENGLISH = {
     "起始时间，以时间线为准": "Start time (on the timeline)",
     "结束时间，以时间线为准": "End time (on the timeline)",
     "只打印 ffmpeg 命令": "Only print the ffmpeg commands",
+    "磁盘": "Drive",
     "磁盘空间不够时仍然继续": "Continue despite insufficient disk space",
     "copy 为原样复制": "copy leaves the video as is",
     "high、mid（默认）、low，按画面大小换算；或 Mbps 数，如 12":
@@ -182,8 +183,10 @@ ENGLISH = {
 
     # ffmpeg
     "无法解码 {} 的音频": "Cannot decode the audio of {}",
-    "找不到 {}，请先安装 FFmpeg（macOS：brew install ffmpeg）":
-        "{} not found; install FFmpeg first (macOS: brew install ffmpeg)",
+    "找不到 {}，请先安装（macOS：brew install ffmpeg mpv）":
+        "Cannot find {}; install it first (macOS: brew install ffmpeg mpv)",
+    "找不到 {}，请先安装并加入 PATH（Windows：winget install Gyan.FFmpeg shinchiro.mpv）":
+        "Cannot find {}; install it and add it to PATH (Windows: winget install Gyan.FFmpeg shinchiro.mpv)",
     "文件不存在：{}": "File not found: {}",
     "无法读取 {}": "Cannot read {}",
     "输出文件不能与素材相同": "The output file cannot be one of the source files",
@@ -198,7 +201,6 @@ ENGLISH = {
     "ffmpeg 执行失败：{}": "ffmpeg failed: {}",
     "无法读取 {} 的画面时长": "Cannot read the frame durations of {}",
     "无扩展名的文件": "files without an extension",
-    " 和 ": " and ",
     "已取消": "Cancelled",
 
     # 检查结果
@@ -371,8 +373,6 @@ ENGLISH = {
 
     # 导出
     "第 {} 个空档（{:.1f} 秒）": "gap {} ({:.1f} s)",
-    "预览    按 a 切换音轨（{}），左右方向键快进快退，q 关闭":
-        "Preview Press a to switch tracks ({}), left and right to seek, q to close",
     "handy_bootleg 预览": "handy_bootleg preview",
     "预览    空格暂停，a 切换音轨，左右方向键快进快退，q 关闭":
         "Preview Space pauses, a switches tracks, left/right arrows seek, q closes",
@@ -388,8 +388,8 @@ ENGLISH = {
     "时间范围无效：起点必须早于终点，且在总长 {:.3f} 秒以内":
         "Invalid time range: the start must be before the end and within the total length of {:.3f} seconds",
     "合成": "Render",
-    "预览    这一段有画面要转换规格，先用 720p 显示，导出时仍是原尺寸":
-        "Preview This section contains video to be converted; shown at 720p, exported at full size",
+    "找不到 ffplay，请安装完整版 FFmpeg 并加入 PATH（Windows：winget install Gyan.FFmpeg）":
+        "ffplay not found; install the full FFmpeg and add it to PATH (Windows: winget install Gyan.FFmpeg)",
     "找不到 ffplay，请安装完整版 FFmpeg（macOS：brew install ffmpeg）":
         "ffplay not found; install the full FFmpeg (macOS: brew install ffmpeg)",
     "{}没有与原声重叠的部分，无法试听对齐": "{} does not overlap the original sound; the alignment cannot be checked",
@@ -558,6 +558,7 @@ ENGLISH = {
     "导出": "Export",
     "对齐": "Align",
     "在访达中显示": "Show in Finder",
+    "在资源管理器中显示": "Show in Explorer",
     "跟随系统": "System",
     "深色": "Dark",
     "浅色": "Light",
@@ -644,7 +645,6 @@ ENGLISH = {
     "约 {} 秒": "≈ {} s",
     "约 {:.1f} 小时": "≈ {:.1f} h",
     "未设定范围，输出与源文件相同": "No range set; the output would equal the source",
-    "没有音频，无法预览": "No audio; preview is not available",
     "选择": "Select",
     "打开": "Open",
     "退出": "Quit",
@@ -679,6 +679,7 @@ ENGLISH = {
     "开": "On",
     "{} 段，图片 {} 张": "Sections: {}, images: {}",
     "硬件编码": "Hardware encoder",
+    "硬件编码（{}）": "Hardware encoder ({})",
     "软件编码": "Software encoder",
     "转码": "Converted",
     "静音": "Silent",

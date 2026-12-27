@@ -8,13 +8,28 @@
 
 ## 安装
 
-需要 Python ≥ 3.11 和 FFmpeg（macOS：`brew install ffmpeg`）。在项目目录下使用虚拟环境：
+需要 Python ≥ 3.11、FFmpeg（包括 `ffprobe`、`ffplay`）和 [mpv](https://mpv.io)（在 0.42 上测试）：
+
+- **macOS**：`brew install ffmpeg mpv`
+- **Windows**：`winget install Gyan.FFmpeg shinchiro.mpv`，然后新开一个终端，确认能运行 `ffmpeg` 和 `mpv`；不能的话，把它们所在的文件夹加入 `PATH`
+
+在项目目录下使用虚拟环境：
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install .
 ```
+
+Windows 上改为：
+
+```powershell
+py -m venv .venv
+.venv\Scripts\activate
+pip install .
+```
+
+平时在 macOS（Apple 芯片）上使用。Windows 的部分用 Wine 在 Mac 上测试过，还没有在 Windows 电脑上运行过，播放画面的窗口在 Wine 里也打不开。
 
 如果 pip 镜像下载 `audalign` 时报 403，改用官方源：`pip install --index-url https://pypi.org/simple .`
 
@@ -23,7 +38,7 @@ pip install .
 
 ### 在任意文件夹使用
 
-上面的 `bootleg` 只在激活虚拟环境后可用。把项目里的 `bootleg-py` 链接到 `PATH` 里的文件夹，就能在任何地方直接运行：
+上面的 `bootleg` 只在激活虚拟环境后可用。在 macOS 上，把项目里的 `bootleg-py` 链接到 `PATH` 里的文件夹，就能在任何地方直接运行：
 
 ```bash
 ln -s "$PWD/bootleg-py" ~/.local/bin/bootleg-py
@@ -108,14 +123,12 @@ F1 按键、F2 / F3 换页、F4 预览、F5 对齐、F6 导出（先到导出页
 
 ### 预览
 
-装有 [mpv](https://mpv.io) 时（在 0.42 上测试，终端里要能运行 `mpv`），按空格打开播放窗口，直接读原片，不生成片段：
+按空格打开 mpv 播放窗口，直接读原片，不生成片段：
 
 - 空格播放、暂停，可以一直放到结尾；键盘焦点留在终端里。
 - 光标跟着画面走，暂停时停在那一帧，可以直接切换视频源；移动光标，画面也跳过去。
 - 改电平、要导出的声音、切换点或空档图片，播放窗口立即更新。
 - 画面不缩放到成片尺寸，规格不同的片段按原样显示；导出时才转换。
-
-没有 mpv 时，每次渲染光标后的 30 秒，用 FFmpeg 自带的 ffplay 播放。
 
 ### 文件放在哪里
 
@@ -201,7 +214,7 @@ bootleg gap show.toml --image poster.jpg       # 所有空档
 bootleg gap show.toml 2 --image encore.jpg     # 只改第 2 个
 bootleg gap show.toml --black
 
-# 弹窗预览，放到结尾为止，按 a 切换音轨，q 关闭（没有 mpv 时只放 30 秒）
+# 弹窗预览，放到结尾为止，按 a 切换音轨，q 关闭
 bootleg preview show.toml --at 12:30
 bootleg preview show.toml --at 12:30 --duration 20
 bootleg preview show.toml --check              # 检查对齐：左耳原声、右耳录音，三处各听 5 秒
@@ -225,7 +238,7 @@ bootleg export show.toml -o final.mkv --mix mic1=0 mic2=-3
 - **各段视频规格不同**（尺寸、编码、横竖拍等，例如手机和相机混用）也能放在一起。成片默认以视频1 里总时长最长的规格为准，
   也可以在导出页的“规格”改选素材里的另一种；命令行用 `export --size 1280x720`。
   规格相同的片段照旧原样复制；只有规格不同的片段会转换，按比例缩放、补黑边。导出页会逐个列出文件、转成什么、多长；命令行的 `show` 和导出摘要也有。
-  转换优先用 Mac 的硬件编码；没有 mpv 时，预览遇到这种片段改用 720p，几秒就能看到，导出仍是原尺寸。
+  转换优先用硬件编码。
   如果只是时间基或 H.265 参数不同，则不需要转换。各段都不是 H.264、H.265、ProRes、MJPEG 时不支持混用。
 - **空档**：H.264、H.265、ProRes、MJPEG 可以插入黑场或图片，其他编码的空档会停在上一帧。
 - **`--gain auto`** 把整条音轨的最高峰值调到 -1 dB，不压缩动态。
@@ -274,7 +287,9 @@ bootleg export show.toml -o show.m4a --audio-bitrate 320                      # 
 
 **视频**
 - **编码**：体积更小的 H.265，或兼容更多老设备的 H.264。命令行只写了其他参数时用 H.265。
-- **编码器**：默认用 Mac 的硬件编码；也可以选软件编码（x265、x264，命令行 `--video-encoder software`），慢得多。
+- **编码器**：默认用硬件编码，也可以选软件编码（x265、x264，命令行 `--video-encoder software`），慢得多。
+  Mac 用 VideoToolbox；其他电脑依次尝试 NVIDIA（NVENC）、Intel（Quick Sync）、AMD（AMF），各编码几帧，能用才列出。
+  哪些位深可用取决于显卡，界面只列出可用的；AMD 没有 10-bit 4:2:2。三家显卡都还没有在实机上试过。
   M5 上 4K 50 帧 4:2:2 10 bit 的原片：硬件编码约 1.3 倍实时，x264 约 0.3 到 0.4 倍，x265 约 0.13 倍。没有硬件编码时只有软件编码。
 - **位深**（`--video-depth`）：10-bit 4:2:2、10-bit 4:2:0 或 8-bit 4:2:0，默认最接近原片，只降不升。硬件编码的 H.264 只有 8-bit 4:2:0。
   HDR 的原片输出 10 bit 时保留 HDR，输出 8 bit 时转成普通画面。
@@ -294,7 +309,7 @@ bootleg export show.toml -o show.m4a --audio-bitrate 320                      # 
   32 bit float 超过 0 dB 也完整保留，适合还要继续做后期的成片，文件大三分之一。
 - 采样率只降不升，界面只列出比录音低的。
 
-导出前的摘要会列出预计大小、不重编码时的大小和大约用时。
+导出前的摘要会列出预计大小、不重编码时的大小和大约用时（用时按 Mac 估算，其他电脑上不显示）。
 
 ## 没有视频
 
@@ -347,13 +362,14 @@ bootleg export live.toml -o live.mp4                      # 配上画面做成�
 - `bootleg/lang.py`、`bootleg/english.py`：语言的选择和英文译文；源码里写中文，译文按中文原文查
 - `bootleg/pipeline.py`：命令行和界面共用的流程：导出、摘要、cut；sync 是一个用完就丢的工程
 - `bootleg/project.py`：多段素材工程，`show.toml` 的读写与全部文件的统一对齐
-- `bootleg/render.py`：工程的导出，以及没有 mpv 时的预览
+- `bootleg/render.py`：工程的导出
 - `bootleg/player.py`：mpv 播放窗口：把时间线转成播放列表，同步位置和电平
 - `bootleg/compress.py`：重编码的设置、码率换算和编码器
 - `bootleg/findings.py`：对齐结果，以及命令行 `show` 的检查清单
 - `bootleg/levels.py`、`bootleg/wave.py`：电平测量与终端波形
 - `bootleg/cache.py`：存取比对和测量的结果
 - `bootleg/settings.py`、`bootleg/temp.py`、`bootleg/desktop.py`：用户设置和最近的工程、中间文件、系统通知和访达
+- `bootleg/windows.py`：只在 Windows 上用到的系统调用
 - `bootleg/mp4.py`：为 MP4/MOV 里的 H.265 空档画面补登编码说明
 - `bootleg/align.py`：用 [audalign](https://github.com/benfmiller/audalign) 计算各窗口的偏移，再汇总出整体偏移、漂移和置信度
 - `bootleg/ffmpeg.py`：ffmpeg / ffprobe 封装

@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock, Thread, local
 
 from .ffmpeg import BootlegError, Media, frame_rate, rotation
 from .lang import T
@@ -21,6 +22,7 @@ SPEED = {True: 6.8e8, False: 4.6e8}  # Apple M5 每秒大约能处理多少像�
 PIXELS = {"422-10": ("p210le", "yuv422p10le"), "420-10": ("p010le", "yuv420p10le"),
           "420-8": ("yuv420p", "yuv420p")}  # 硬件、软件
 HDR = ("arib-std-b67", "smpte2084")
+FAMILIES = {"videotoolbox": "Apple", "nvenc": "NVIDIA", "qsv": "Intel", "amf": "AMD"}
 
 
 @dataclass(frozen=True)
@@ -41,15 +43,15 @@ class Video:
 
     @property
     def soft(self):
-        return self.software or not hardware()
+        return self.software or not hardware(self.codec)
 
     def depths(self, stream):
         pixels = stream.get("pix_fmt", "")
         if (self.codec == "h264" and not self.soft) or not re.search(r"(10|12|14|16)(le|be)?$", pixels):
             return ["420-8"]
-        if pixels.startswith(("yuv420", "yuva420", "p0")):
-            return ["420-10", "420-8"]
-        return list(PIXELS)
+        choices = ["420-10", "420-8"] if pixels.startswith(("yuv420", "yuva420", "p0")) else list(PIXELS)
+        family = None if self.software else hardware(self.codec)
+        return [d for d in choices if not family or supports(family, self.codec, d)]
 
     def picked_depth(self, stream):
         choices = self.depths(stream)
@@ -90,8 +92,12 @@ class Video:
 
     def encoder(self, stream, fast=True):
         """fast 让硬件编码器以速度优先：4K 快三分之一，画质几乎不变。"""
-        rate = ["-b:v", f"{round(self.mbps(stream) * 1e6)}"]
-        if not self.soft:
+        bits = round(self.mbps(stream) * 1e6)
+        rate = ["-b:v", str(bits)]
+        family = None if self.software else hardware(self.codec)
+        if family and family != "videotoolbox":
+            return _args(family, self.codec, self.picked_depth(stream), bits, fast)
+        if family:
             profile = "high" if self.codec == "h264" else {
                 "422-10": "main42210", "420-10": "main10", "420-8": "main"}[self.picked_depth(stream)]
             return [f"{NAMES[self.codec]}_videotoolbox", "-allow_sw", "1", "-profile:v", profile, "-bf", "0",
@@ -175,13 +181,95 @@ def sound_for(saved, source, ext, touched=False):
     return replace(sound, codec=codec, depth=depth, rate=rate)
 
 
-def hardware():
-    return _has("hevc_videotoolbox")
+def _pixels(family, depth):
+    if family == "qsv" and depth == "422-10":
+        return "y210le"
+    if family in ("qsv", "amf") and depth == "420-8":
+        return "nv12"
+    return PIXELS[depth][0]
+
+
+def _args(family, codec, depth, bits, fast):
+    profile = "high" if codec == "h264" else {"420-8": "main", "420-10": "main10", "422-10": "rext"}[depth]
+    if family == "nvenc":
+        options = ["-preset", "p3" if fast else "p5", "-rc", "vbr", "-forced-idr", "1"]
+    elif family == "qsv":
+        # QSV 的峰值高于平均码率时用 VBR。
+        options = ["-preset", "veryfast" if fast else "medium", "-idr_interval", "0", "-forced_idr", "1"]
+    else:
+        options = ["-quality", "speed" if fast else "balanced", "-rc", "vbr_peak", "-forced_idr", "1"]
+        if codec == "h265":
+            options += ["-gops_per_idr", "1", "-header_insertion_mode", "idr"]
+    peak = str(round(bits * 1.5))
+    return [f"{NAMES[codec]}_{family}", "-pix_fmt", _pixels(family, depth), "-profile:v", profile,
+            "-bf", "0", "-flags:v", "+cgop-global_header", *options,
+            "-b:v", str(bits), "-maxrate", peak, "-bufsize", peak]
+
+
+def gop(encoder, frames):
+    # AMF 的 H.264 要让参数集与 IDR 同步插入。
+    return ["-g", str(frames), *(["-header_spacing", str(frames)] if encoder == "h264_amf" else [])]
+
+
+@lru_cache(maxsize=None)
+def _probe(family, codec, depth):
+    # 禁止自动换格式，否则不支持 10-bit 的编码器也可能成功。
+    source = f"color=s=640x360:r=25,format={_pixels(family, depth)}"
+    encoder = _args(family, codec, depth, 1000000, True)
+    cmd = ["ffmpeg", "-noauto_conversion_filters", "-f", "lavfi", "-i", source, "-frames:v", "3",
+           "-c:v", *encoder, *gop(encoder[0], 50), "-f", "null", "-"]
+    try:
+        return subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+_probe_lock = Lock()
+_ui = local()
+
+
+def supports(family, codec, depth):
+    if (codec == "h264" and depth != "420-8") or (family == "amf" and depth == "422-10"):
+        return False
+    if family == "videotoolbox":
+        return True
+    with _probe_lock:  # 缓存未命中时也只试一次
+        return _probe(family, codec, depth)
+
+
+def hardware(codec="h265"):
+    if codec in getattr(_ui, "pending", ()):  # 界面先显示软件编码，导出线程仍等探测结果
+        return None
+    for family in FAMILIES:
+        if _has(f"{NAMES[codec]}_{family}") and supports(family, codec, "420-8"):
+            return family
+
+
+def warm_up(refresh):
+    def check():
+        for codec in pending:
+            family = hardware(codec)
+            if family and codec == "h265":
+                for depth in PIXELS:
+                    supports(family, codec, depth)
+        pending.clear()
+        refresh()
+
+    pending = [codec for codec, name in NAMES.items() if not _has(f"{name}_videotoolbox")
+               and any(_has(f"{name}_{family}") for family in FAMILIES)]
+    if pending:
+        _ui.pending = pending
+        Thread(target=check, daemon=True).start()
 
 
 @lru_cache(maxsize=1)
 def _encoders():
-    return subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout.split()
+    try:
+        return subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, timeout=20).stdout.split()
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return []
 
 
 def _has(encoder):
