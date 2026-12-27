@@ -8,9 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
+	"handy_bootleg/internal/compress"
 	"handy_bootleg/internal/number"
 	"handy_bootleg/internal/project"
 	"handy_bootleg/internal/render"
@@ -125,6 +127,29 @@ func edit(ctx context.Context, p *project.Project, op []any) (string, error) {
 	case "switch":
 		at, err := p.Switch(ctx, num(1), int(num(2)))
 		return fmt.Sprintf("%.5f", at), err
+	case "in":
+		at, err := p.MarkIn(ctx, num(1))
+		return fmt.Sprintf("%.5f", at), err
+	case "out":
+		at, err := p.MarkOut(num(1))
+		return fmt.Sprintf("%.5f", at), err
+	case "unmark":
+		if len(p.Picks) > 0 {
+			p.Unmark(int(num(1)))
+		}
+		return "", nil
+	case "edge":
+		at, err := p.MoveEdge(ctx, project.Edge{Kind: slices.Index(edgeKinds, word(1)), Index: int(num(2))}, num(3))
+		return fmt.Sprintf("%.5f", at), err
+	case "encode":
+		if p.Export.Video != nil {
+			p.Export.Video = nil
+		} else {
+			video := compress.DefaultVideo()
+			video.Codec, video.Software = "h264", true
+			p.Export.Video = &video
+		}
+		return "", nil
 	case "unswitch":
 		p.Unswitch(num(1))
 		return "", nil
@@ -137,6 +162,9 @@ func edit(ctx context.Context, p *project.Project, op []any) (string, error) {
 	}})
 	return strings.Join(log, "\n"), err
 }
+
+// edgeKinds 是 Python 版的写法。
+var edgeKinds = []string{project.EdgeIn: "in", project.EdgeOut: "out", project.EdgePart: "part"}
 
 func state(ctx context.Context, p *project.Project) map[string]any {
 	out := map[string]any{"text": p.Text()}
@@ -164,6 +192,41 @@ func state(ctx context.Context, p *project.Project) map[string]any {
 		list = append(list, []any{round(v.Start), round(v.End), v.Picture})
 	}
 	put("visuals", list, err)
+	parts, err := p.Parts(ctx)
+	list = []any{}
+	for _, x := range parts {
+		video := 0
+		if x.Scene != nil {
+			video = x.Scene.Video
+		}
+		list = append(list, []any{round(x.Start), round(x.End), video, x.Picture})
+	}
+	put("parts", list, err)
+	edges, err := p.Edges(ctx)
+	list = []any{}
+	for _, e := range edges {
+		list = append(list, []any{round(e.Time), edgeKinds[e.Kind], e.Index})
+	}
+	put("edges", list, err)
+	list = []any{}
+	for _, f := range p.PickFiles(p.DefaultOutput()) {
+		list = append(list, f.Path)
+	}
+	out["files"] = list
+	list = []any{}
+	for _, track := range p.Tracks() {
+		loud, err := p.Loudness(ctx, track, p.End()*0.1037, p.End()*0.7519, 53)
+		if err != nil {
+			put("loud", nil, err)
+			return out
+		}
+		sum := 0.0
+		for _, x := range loud {
+			sum += x
+		}
+		list = append(list, number.Round(sum, 4))
+	}
+	out["loud"] = list
 	out["sizes"] = append([]string{p.ChosenSize()}, p.Sizes()...)
 	yes := map[bool]string{true: "True", false: "False"} // Python 的写法
 	out["sound"] = []string{p.Sound(), p.Format(), p.Extension(), yes[p.SoundOnly()], yes[p.CutOnly()], p.DefaultOutput()}

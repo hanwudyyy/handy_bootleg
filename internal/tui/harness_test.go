@@ -259,9 +259,11 @@ func (u *user) pick(name string) {
 	u.press("up", "up", "up", "up", "up", "up", "up", "up")
 	for range 10 {
 		for line := range strings.Lines(u.text()) {
-			if _, rest, ok := strings.Cut(line, "│"); ok && strings.HasPrefix(strings.TrimLeft(rest, " ┃│"), "> "+name) {
-				u.press("enter")
-				return
+			for _, rest := range strings.Split(line, "│")[1:] { // 时间线上的光标也是竖线
+				if strings.HasPrefix(strings.TrimLeft(rest, " ┃"), "> "+name) {
+					u.press("enter")
+					return
+				}
 			}
 		}
 		u.press("down")
@@ -343,7 +345,7 @@ func (u *user) neat() {
 func (u *user) colors(text string) (string, string) {
 	c := u.canvas()
 	name := func(c color.Color) string {
-		for _, name := range []string{"canvas", "text", "secondary", "muted", "line", "sel", "lavender", "orchid", "mint", "amber", "coral", "glacier"} {
+		for _, name := range []string{"canvas", "text", "secondary", "muted", "line", "sel", "lavender", "iris", "orchid", "mint", "amber", "coral", "glacier"} {
 			if palettes[u.theme.name][name] == hex(c) {
 				return name
 			}

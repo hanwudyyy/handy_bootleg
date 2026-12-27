@@ -34,7 +34,7 @@ func (p *Project) CutAt(time float64) int {
 // Scenes 是成片的画面，按时间排列。
 //
 // 每一刻用切换点指定的那一路；它没有画面时，按 1 到 4 的顺序用有画面的。
-// 从文件中间接入时只能从关键帧开始，前一段就用到那个关键帧为止。
+// 从文件中间接入时只能从关键帧开始，前一段就用到那个关键帧为止；要重新编码的不受限制。
 func (p *Project) Scenes(ctx context.Context) ([]Scene, error) {
 	lanes := p.Lanes()
 	var out []Scene
@@ -93,7 +93,6 @@ func (p *Project) Scenes(ctx context.Context) ([]Scene, error) {
 		}
 	}
 
-	standard := p.Reference().Look()
 	for _, scene := range wanted {
 		var last *Scene
 		if n := len(out) - 1; n >= 0 && out[n].End >= scene.Start-1e-6 {
@@ -103,13 +102,13 @@ func (p *Project) Scenes(ctx context.Context) ([]Scene, error) {
 			last.End = scene.End
 			continue
 		}
-		if scene.Start > scene.Clip.Position && scene.Clip.Look() == standard {
+		if scene.Start > scene.Clip.Position && !p.encoded(scene.Clip) {
 			// 前一段最多能往后延长到 spare，往前不能退过它的开头
 			spare, floor := scene.Start, scene.Start-0.001
 			if last != nil {
-				spare, floor = until[last.Clip], max(last.Start, scene.Start-early)
+				spare, floor = until[last.Clip], max(last.Start, scene.Start-Early)
 			}
-			before, after, err := scene.Clip.aroundKeyframes(ctx, scene.Start)
+			before, after, err := scene.Clip.aroundKeyframes(ctx, scene.Start, true)
 			if err != nil {
 				return nil, err
 			}

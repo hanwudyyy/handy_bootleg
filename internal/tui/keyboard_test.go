@@ -55,15 +55,11 @@ func TestMovingAlongTheTimeline(t *testing.T) {
 	d, u := files(t), sit(t, 100, 32)
 	u.align(d, "A.mp4", "C.mp4", "2.wav")
 	u.goTo(timePage)
-	edges := []float64{0, u.p.End()}
-	for _, s := range u.scenes() {
-		edges = append(edges, s.Start)
+	var edges []float64
+	for _, x := range u.model.parts() {
+		edges = append(edges, x.Start)
 	}
-	for _, v := range u.visuals() {
-		edges = append(edges, v.Start)
-	}
-	slices.Sort(edges)
-	edges = slices.Compact(edges)
+	edges = append(edges, u.p.End())
 	u.check(len(edges) > 3, "边界太少：%v", edges)
 	u.press("home")
 	for _, want := range edges[1:] {
@@ -74,8 +70,10 @@ func TestMovingAlongTheTimeline(t *testing.T) {
 		u.press("up")
 		u.check(abs(u.cursor-want) < 0.002, "光标在 %v，应在 %v", u.cursor, want)
 	}
+	u.goTo(levelPage)
 	u.press(".", ".", "，") // 中文逗号也算
-	u.check(u.cursor == 1, "光标在 %v", u.cursor)
+	u.check(abs(u.cursor-max(0.2, u.scale())) < 1e-6, "光标在 %v", u.cursor)
+	u.goTo(timePage)
 	u.press("g", "0", ":", "x", "enter")
 	u.sees("无效时间")
 	u.press("backspace", "backspace", "backspace", "0", "：", "0", "7", ".", "5", "enter")

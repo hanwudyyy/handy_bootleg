@@ -14,7 +14,7 @@ import (
 )
 
 // 不给用户看、不需要翻译的。
-var internal = []string{`[/\s,，]+`}
+var internal = []string{`[/\s,，]+`, `^\d+\s*[.、．)）]\s*`}
 
 func chinese(s string) bool {
 	return strings.ContainsFunc(s, func(r rune) bool {

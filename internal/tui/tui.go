@@ -40,7 +40,6 @@ const keys = `通用
   tab  shift+tab	下一页、上一页，首尾相接
   ↑ ↓	选择，首尾相接
   ← →	更改当前项；时间线和波形上移动光标
-  shift+← →	每次移动 10 格
   回车	编辑、确定
   0–9	直接输入当前项的数值
   esc	关闭对话框；处理中则取消任务
@@ -61,14 +60,20 @@ const keys = `通用
   n	下一处削波
 
 时间线
-  ↑ ↓	上一处、下一处边界：片段、空档、切换点
+  ↑ ↓	上一处、下一处边界
+  1–4	从光标处切换到该路视频，播放中也可以
+  i  o	从光标处开始、到光标处结束；可标多个选段
+  ,  .	光标在边界上时，边界一起移动
+  	播放中移动刚过的边界；无重编码按关键帧
+  v	列表：选段、段落
+  回车	编辑选段名称、空档画面、视频源
   n	下一空档
-  1–4	从光标处切换到该路视频
-  delete	删除光标处生效的切换点
+  delete	删除列表中当前的选段或切换点
 
 电平、时间线
+  ,  .	移动 1 秒，加 shift 为 0.2 秒
+  ← →	移动 5 秒，加 shift 为 30 秒；放大后减小
   + -	缩放
-  ,  .	移动 1 秒
   g	跳到指定时间
   home  end	开头、结尾
 
@@ -94,6 +99,10 @@ type model struct {
 	track         string        // 电平页选中的音轨
 	view          [2]float64    // 时间线和波形显示的范围
 	cursor        float64
+	showParts     bool                // 选段、段落都有时，列表显示段落
+	partHeight    int                 // 列表有几行高
+	tuned         *project.Edge       // 见 isTuned
+	waveforms     map[string]waveform // 时间线上各机位的声音
 
 	output    string                    // 用户自己填的导出路径
 	videos    map[string]compress.Video // 各编码上一次的参数
@@ -128,7 +137,7 @@ type model struct {
 
 func newModel() *model {
 	m := &model{p: project.New(""), track: "mic1", view: [2]float64{0, 1}, landing: -1, focus: "files", width: 80, height: 24,
-		videos: map[string]compress.Video{}, sounds: map[string]compress.Sound{}}
+		videos: map[string]compress.Video{}, sounds: map[string]compress.Sound{}, waveforms: map[string]waveform{}}
 	m.options.export = true
 	m.files.files = true
 	m.showAppearance()
@@ -195,6 +204,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.run(m.dialogs[top].update(m, msg))
 		} else if paths := parsePaths(msg.Content); len(paths) > 0 {
 			m.addFiles(paths)
+		} else if m.page == timePage && len(m.p.Picks) > 0 && strings.TrimSpace(msg.Content) != "" {
+			m.namePicks(msg.Content)
 		}
 	case tea.MouseClickMsg:
 		if top >= 0 {
@@ -248,7 +259,8 @@ func halfWidth(k string) string {
 	if len(chars) != 1 {
 		return k
 	}
-	if half, ok := map[rune]string{'？': "?", '＋': "+", '＝': "=", '－': "-", '、': "/", '，': ",", '。': "."}[chars[0]]; ok {
+	if half, ok := map[rune]string{'？': "?", '＋': "+", '＝': "=", '－': "-", '、': "/", '，': ",", '。': ".",
+		'《': "<", '》': ">"}[chars[0]]; ok {
 		return half
 	}
 	return strings.ToLower(k)
@@ -300,6 +312,8 @@ func (m *model) press(k string) {
 	case "delete", "backspace":
 		if m.page == filesPage {
 			m.removeClip()
+		} else if m.page == timePage && m.listed() == "picks" {
+			m.deletePick()
 		} else if m.page == timePage {
 			m.unswitch()
 		}
@@ -313,16 +327,22 @@ func (m *model) press(k string) {
 		m.zoom(2)
 	case "n":
 		m.next()
-	case ",":
-		m.nudge(-1)
-	case ".":
-		m.nudge(1)
+	case ",", ".", "<", ">":
+		if m.page == levelPage || m.page == timePage {
+			m.nudge(map[string]float64{",": -1, ".": 1, "<": -0.2, ">": 0.2}[k])
+		}
+	case "i", "o":
+		if m.page == timePage {
+			m.trim(pick(k == "i", project.EdgeIn, project.EdgeOut))
+		}
+	case "v":
+		m.swapList()
 	case "g":
 		m.jump()
 	case "shift+left":
-		m.slide(-10)
+		m.slide(-30)
 	case "shift+right":
-		m.slide(10)
+		m.slide(30)
 	case "home", "end":
 		if r := m.list(); r != nil {
 			r.edge(k == "end")
@@ -380,7 +400,7 @@ func (m *model) side(step int) {
 			m.switched(value)
 		}
 	case "waves", "timeline":
-		m.slide(float64(step))
+		m.slide(float64(step) * 5)
 	case "export", "reveal":
 		if m.canReveal() {
 			m.focus = pick(m.focus == "export", "reveal", "export")
@@ -492,6 +512,8 @@ func (m *model) click(x, y int) {
 		if dx >= margin {
 			m.moveCursor(m.view[0] + (float64(dx-margin)+0.5)*m.cellTime(margin))
 		}
+	case "parts":
+		m.clickPart(dy)
 	case "files", "level", "options":
 		r := m.list()
 		line := dy + r.view.YOffset()
@@ -605,9 +627,11 @@ func (m *model) layers() (out []*lipgloss.Layer) {
 		add("waves", m.drawWaves(height-rows-3), 0, top+2)
 		add("level", m.level.draw(t, m.focus == "level", width, rows), 0, top+height-rows)
 	case timePage:
-		lines := m.drawTimeline(height)
+		lines := m.drawTimeline(height - 1)
+		used := lipgloss.Height(lines)
 		add("timeline", lines, 0, top)
-		add("", m.drawScene(width), 0, top+lipgloss.Height(lines)+1)
+		add("parts", m.drawParts(width, height-1-used), 0, top+used)
+		add("", m.drawEdge(width), 0, top+height-1)
 	case exportPage:
 		m.options.compact = m.height < 26
 		add("options", m.options.draw(t, m.focus == "options", width, height-2), 0, top)
@@ -658,7 +682,20 @@ func (m *model) available() []string {
 			return append(pairs, more...)
 		}
 	case m.page == timePage:
-		pairs = []string{"←→", lang.T("移动"), "↑↓", lang.T("边界"), "+-", lang.T("缩放"), lang.T("回车"), lang.T("编辑")}
+		pairs = []string{"←→", lang.T("移动")}
+		if len(m.p.Lanes()) > 1 {
+			pairs = []string{"1–4", lang.T("切换")}
+		}
+		pairs = append(pairs, "↑↓", lang.T("边界"), ",.", lang.T("微调"), "io", pick(len(m.p.Picks) > 0, lang.T("标记"), lang.T("裁切")))
+		switch {
+		case m.listed() == "picks":
+			pairs = append(pairs, lang.T("回车"), lang.T("名称"))
+		case m.gap() > 0:
+			pairs = append(pairs, lang.T("回车"), lang.T("编辑"))
+		default:
+			pairs = append(pairs, "+-", lang.T("缩放"))
+		}
+		return slices.Concat(pairs, []string{lang.T("空格"), lang.T("播放")}, more)
 	case m.focus == "waves":
 		pairs = []string{"←→", lang.T("移动"), "+-", lang.T("缩放"), "n", lang.T("下一处削波")}
 	case m.page == levelPage:
@@ -757,12 +794,14 @@ func (m *model) cellTime(margin int) float64 {
 // stamp 是光标处的时间；放大后多显示一位小数。
 func (m *model) stamp(time float64) string { return brief(time, pick(m.view[1]-m.view[0] < 100, 1, 0)) }
 
-func (m *model) slide(cells float64) {
-	switch {
-	case m.focus == "waves" && len(m.p.Tracks()) > 0:
-		m.moveCursor(m.cursor + cells*m.cellTime(waveMargin))
-	case m.focus == "timeline":
-		m.moveCursor(m.cursor + cells*m.cellTime(lineMargin))
+// scale 在放大到一格不足 5 秒时小于 1，各档按比例缩小：左右键一次正好一格。
+func (m *model) scale() float64 {
+	return min(1, m.cellTime(pick(m.page == levelPage, waveMargin, lineMargin))/5)
+}
+
+func (m *model) slide(seconds float64) {
+	if m.focus == "waves" && len(m.p.Tracks()) > 0 || m.focus == "timeline" {
+		m.setCursor(m.cursor + seconds*m.scale())
 	}
 }
 
@@ -786,6 +825,7 @@ func (m *model) moveCursor(to float64) {
 
 // setCursor 把光标放在 to 处，播放窗口也跳过去。
 func (m *model) setCursor(to float64) {
+	m.tuned, m.stepped = nil, ""
 	m.showCursor(to)
 	if m.live.window != nil {
 		m.live.window.Seek(max(0, min(m.cursor, m.p.End()-0.1)))
@@ -802,27 +842,11 @@ func (m *model) showCursor(to float64) {
 	}
 }
 
-// toEdge 跳到上一处或下一处边界：片段、空档的开头，切换点，以及开头和结尾。
+// toEdge 跳到上一处或下一处边界：各段和选段的开头、结尾。
 func (m *model) toEdge(step int) {
-	edges := []float64{0, m.p.End()}
-	for _, s := range m.scenes() {
-		edges = append(edges, s.Start)
-	}
-	for _, v := range m.visuals() {
-		edges = append(edges, v.Start)
-	}
-	for _, c := range m.p.Cuts {
-		edges = append(edges, c.Start)
-	}
-	edges = slices.DeleteFunc(edges, func(t float64) bool { return (t-m.cursor)*float64(step) <= 0.001 })
+	edges := slices.DeleteFunc(m.edges(), func(e project.Edge) bool { return (e.Time-m.cursor)*float64(step) <= 0.001 })
 	if len(edges) > 0 {
-		m.setCursor(slices.MinFunc(edges, func(a, b float64) int { return cmp.Compare(abs(a-m.cursor), abs(b-m.cursor)) }))
-	}
-}
-
-func (m *model) nudge(seconds float64) {
-	if m.page == levelPage || m.page == timePage {
-		m.setCursor(m.cursor + seconds)
+		m.setCursor(slices.MinFunc(edges, func(a, b project.Edge) int { return cmp.Compare(abs(a.Time-m.cursor), abs(b.Time-m.cursor)) }).Time)
 	}
 }
 

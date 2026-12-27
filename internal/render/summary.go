@@ -421,14 +421,36 @@ func Sizes(ctx context.Context, p *project.Project, output string, o Options) (s
 
 // Shortage 在空间不够时返回说明，否则返回空文字。都是估算。
 func Shortage(ctx context.Context, p *project.Project, output string, o Options) (string, error) {
-	free, ok := FreeSpace(output)
+	return shortage(ctx, p, output, o, false)
+}
+
+// PicksShortage 是每个选段一个文件时的空间检查。
+func PicksShortage(ctx context.Context, p *project.Project, output string, o Options) (string, error) {
+	return shortage(ctx, p, output, o, true)
+}
+
+var freeSpace = FreeSpace
+
+func shortage(ctx context.Context, p *project.Project, output string, o Options, split bool) (string, error) {
+	path, sizes := output, Sizes
+	if split {
+		path, sizes = strings.TrimSuffix(output, filepath.Ext(output)), PicksSizes
+	}
+	free, ok := freeSpace(path)
 	if !ok {
 		return "", nil // 文件夹不存在，导出时会说明
 	}
 	if err := p.Check(); err != nil {
 		return "", err
 	}
-	size, err := Sizes(ctx, p, output, o)
+	size, err := sizes(ctx, p, output, o)
+	if split {
+		for _, f := range p.PickFiles(output) {
+			if info, err := os.Stat(f.Path); err == nil && info.Mode().IsRegular() {
+				free += float64(info.Size())
+			}
+		}
+	}
 	if err != nil || size.Film+size.Temporary <= free {
 		return "", err
 	}

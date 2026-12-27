@@ -143,7 +143,9 @@ func TestExport(t *testing.T) {
 		kind := strings.TrimSuffix(filepath.Base(file), ".json")
 		for name, c := range cases[exported](t, kind) {
 			t.Run(name, func(t *testing.T) {
-				t.Parallel()
+				if !strings.Contains(name, "/picks") { // 逐段导出试运行时也会占用同一个文件夹
+					t.Parallel()
+				}
 				once, _ := known.LoadOrStore(c.Project, sync.OnceValue(func() []*project.Clip {
 					p, err := project.Load(context.Background(), c.Project)
 					if err != nil {
@@ -178,7 +180,15 @@ func compareExport(t *testing.T, c exported, known []*project.Clip) {
 		if c.Ext == "wav" || c.Ext == "flac" || c.Ext == "m4a" {
 			options.Attach, options.Video = nil, nil
 		}
-		rows, problem := render.Summary(ctx, p, output, options)
+		summary, export := render.Summary, render.Export
+		if p.Split() {
+			summary = render.PicksSummary
+			export = func(ctx context.Context, p *project.Project, r render.Request) error {
+				_, err := render.ExportPicks(ctx, p, r)
+				return err
+			}
+		}
+		rows, problem := summary(ctx, p, output, options)
 		if text(problem) != c.SummaryError {
 			t.Errorf("摘要的错误\n  Python %s\n  Go     %s", c.SummaryError, text(problem))
 		}
@@ -190,7 +200,7 @@ func compareExport(t *testing.T, c exported, known []*project.Clip) {
 			got = append(got, r.Name+"："+clean(r.Text))
 		}
 		exact(t, "摘要", strings.Join(want, "\n"), strings.Join(got, "\n"))
-		err = render.Export(ctx, p, render.Request{Options: options, Output: output, DryRun: true,
+		err = export(ctx, p, render.Request{Options: options, Output: output, DryRun: true,
 			Log: func(line string) { log = append(log, clean(line)) }})
 	}
 	if text(err) != c.Error {

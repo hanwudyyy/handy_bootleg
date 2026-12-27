@@ -4,9 +4,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strings"
-
-	"github.com/charmbracelet/x/ansi"
 
 	"handy_bootleg/internal/lang"
 	"handy_bootleg/internal/media"
@@ -56,42 +53,12 @@ func pictureName(path string) string {
 // gapName 是“空档”或“画面”：没有视频时，全部画面都可以换。
 func (m *model) gapName() string { return pick(m.p.HasVideo(), lang.T("空档"), lang.T("画面")) }
 
-// drawScene 说明光标处的内容，两行。
-func (m *model) drawScene(width int) string {
-	p, t := m.p, m.theme
-	var rows []row
-	if gap := m.gap(); gap > 0 {
-		v := m.visuals()[gap-1]
-		rows = []row{{label: m.gapName(), value: fmt.Sprintf("%d/%d", gap, len(m.visuals())),
-			note: brief(v.Start, 0) + "–" + brief(v.End, 0) + " · " + brief(v.End-v.Start, 0)},
-			{label: pick(p.HasVideo(), lang.T("填充"), lang.T("内容")), value: pictureName(v.Picture)}}
-	} else if s, _ := m.scene(); s.Clip != nil {
-		rows = []row{{label: lang.T("片段"), value: s.Clip.Name(), note: brief(s.Start, 0) + "–" + brief(s.End, 0)}}
-		if len(p.Lanes()) > 1 {
-			var notes []string
-			wanted := 1
-			if i := p.CutAt(m.cursor); i >= 0 {
-				wanted = p.Cuts[i].Video
-				notes = append(notes, lang.F("切换点 %s", brief(p.Cuts[i].Start, 3)))
-			}
-			if s.Video != wanted {
-				notes = append(notes, lang.F("%s 无画面", laneName(true, wanted)))
-			}
-			rows = append(rows, row{label: lang.T("视频源"), value: laneName(true, s.Video), note: strings.Join(notes, " · ")})
-		}
-	}
-	var out []string
-	for i, r := range rows {
-		last := i == 1
-		out = append(out, ansi.Truncate(t.paint("line", "┃ ")+t.paint("bold orchid", pick(last, "> ", "  "))+
-			t.paint(pick(last, "text", "secondary"), fit(r.label, labelWidth()+2))+t.paint(pick(last, "mint", "text"), r.value)+
-			t.paint("muted", pick(r.note != "", "  "+r.note, "")), width, "…"))
-	}
-	return strings.Join(out, "\n")
-}
-
-// editScene 是回车：编辑光标处的空档、画面或视频源。
+// editScene 是回车：列着选段时填名称，否则编辑光标处的空档、画面或视频源。
 func (m *model) editScene() {
+	if m.listed() == "picks" {
+		m.editPick()
+		return
+	}
 	p, gap := m.p, m.gap()
 	if gap > 0 {
 		picture := m.visuals()[gap-1].Picture
@@ -148,32 +115,29 @@ func (m *model) switchTo(video int) {
 		m.fail(media.Errorf("没有%s", laneName(true, video)))
 		return
 	}
-	time, err := m.p.Switch(background, m.cursor, video)
+	now := m.now()
+	time, err := m.p.Switch(background, now, video)
 	if err != nil {
 		m.fail(err)
 		return
 	}
-	text := lang.F("切换点 %s %s", brief(time, 3), laneName(true, video))
-	if moved := time - m.cursor; abs(moved) >= 0.02 {
-		text += lang.F(" 对齐到关键帧，偏移 %+.2f 秒", moved)
-	}
-	m.save()
-	m.say(text)
-	m.setCursor(time + 1e-6)
-	m.refresh()
+	m.tune(time, project.EdgePart, lang.F("切换点 %s %s", brief(time, 3), laneName(true, video)), aligned(time-now))
 }
 
 func (m *model) unswitch() {
-	i := m.p.CutAt(m.cursor)
+	time := m.cursor
+	if e := m.edge(); m.isTuned(e) { // 刚切换过，光标可能还没到
+		time = max(time, e.Time)
+	}
+	i := m.p.CutAt(time)
 	if i < 0 || len(m.p.Lanes()) < 2 {
 		m.say(lang.T("光标处没有切换点"))
 		return
 	}
 	start := m.p.Cuts[i].Start
-	m.p.Unswitch(m.cursor)
-	m.save()
+	m.p.Unswitch(time)
 	m.say(lang.F("已删除切换点 %s", brief(start, 3)))
-	m.refresh()
+	m.save()
 }
 
 // setPicture 让第 gap 个空档或画面显示 path，空为黑场。

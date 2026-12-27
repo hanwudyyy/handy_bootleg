@@ -137,14 +137,16 @@ func (a *app) clip() *command {
 func (a *app) show() *command {
 	c := &command{name: "show", help: "工程：查看时间线、空档、电平和爆音"}
 	path := c.projectPath()
-	c.run = func(ctx context.Context) error {
-		p, err := project.Load(ctx, *path)
-		if err != nil {
-			return err
-		}
-		return a.printProject(ctx, p)
-	}
+	c.run = func(ctx context.Context) error { return a.showProject(ctx, *path) }
 	return c
+}
+
+func (a *app) showProject(ctx context.Context, path string) error {
+	p, err := project.Load(ctx, path)
+	if err != nil {
+		return err
+	}
+	return a.printProject(ctx, p)
 }
 
 func (a *app) wave() *command {
@@ -407,6 +409,12 @@ func (a *app) printProject(ctx context.Context, p *project.Project) error {
 	}
 	if err := a.printScenes(ctx, p); err != nil {
 		return err
+	}
+	if len(p.Picks) > 0 {
+		a.printf("选段")
+		for i, k := range p.Picks {
+			a.log(strings.TrimRight("  "+p.PickNumber(i)+"  "+clock(k.Start)+" → "+clock(k.End)+"  "+k.Name, " "))
+		}
 	}
 	for _, track := range p.Tracks() {
 		a.printf("%s %s", lang.T(project.TrackNames[track]), track)

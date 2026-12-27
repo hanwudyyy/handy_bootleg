@@ -38,7 +38,7 @@ const (
 
 	Gap      = 0.5  // 秒；短于此的画面空档直接停在上一帧，不插入画面
 	overlap  = 0.05 // 秒；同一路的画面重叠超过此值视为位置有误
-	early    = 5.0  // 秒；为了从关键帧接入，前一段最多提前这么久结束，再远就等下一个关键帧
+	Early    = 5.0  // 秒；为了从关键帧接入，前一段最多提前这么久结束，再远就等下一个关键帧
 	parallel = 1.0  // 秒；两个文件重叠超过此值，说明来自不同机位
 	seamless = 0.02 // 秒；两个录音首尾相距小于此值，说明是录音机自动分段，按无缝衔接处理
 
@@ -85,6 +85,12 @@ type Cut struct {
 	Video int
 }
 
+// Pick 是选段：时间线上 [Start, End)，可以单独导出成一个文件。
+type Pick struct {
+	Start, End float64
+	Name       string
+}
+
 // Gain 是混音时一条音轨的 dB 数。
 type Gain struct {
 	Track string
@@ -100,6 +106,7 @@ type Export struct {
 	Start, End string
 	Format     string          // 空表示没有特意选过；wav 表示只要声音
 	Fast       bool            // 画面需要编码时速度优先
+	Merge      bool            // 有选段时，从第一段开头到最后一段结尾导出成一个文件；否则每段一个
 	Video      *compress.Video // nil 表示原样复制
 	Sound      *compress.Sound // nil 表示按原声和容器决定
 }
@@ -115,7 +122,7 @@ func defaultExport() Export {
 func (e *Export) isDefault() bool {
 	d := defaultExport()
 	return e.Audio == "" && len(e.Attach) == 0 && slices.Equal(e.Mix, d.Mix) && !e.Fill && e.Start == "" &&
-		e.End == "" && e.Format == "" && e.Fast && e.Video == nil && e.Sound == nil
+		e.End == "" && e.Format == "" && e.Fast && !e.Merge && e.Video == nil && e.Sound == nil
 }
 
 type Project struct {
@@ -127,6 +134,7 @@ type Project struct {
 	Gaps     map[int]string    // 单独指定过的空档，编号从 1 开始
 	Pictures []Picture
 	Cuts     []Cut
+	Picks    []Pick // 选段，按时间排列、互不重叠；只有一段时不用它，用导出范围
 	Size     string // 成片尺寸，auto 或 Sizes 里的一个
 	Export   Export
 }
@@ -156,7 +164,7 @@ func (p *Project) Clone() *Project {
 	for track, l := range p.Levels {
 		q.Levels[track] = &Level{l.Gain, l.Left, l.Right, l.Declip, slices.Clone(l.Auto)}
 	}
-	q.Gaps, q.Pictures, q.Cuts = maps.Clone(p.Gaps), slices.Clone(p.Pictures), slices.Clone(p.Cuts)
+	q.Gaps, q.Pictures, q.Cuts, q.Picks = maps.Clone(p.Gaps), slices.Clone(p.Pictures), slices.Clone(p.Cuts), slices.Clone(p.Picks)
 	q.Export.Attach, q.Export.Mix = slices.Clone(p.Export.Attach), slices.Clone(p.Export.Mix)
 	return &q
 }
@@ -445,6 +453,9 @@ func (p *Project) Check() error {
 		for i := range p.Cuts {
 			p.Cuts[i].Start -= shift
 		}
+		for i := range p.Picks {
+			p.Picks[i].Start, p.Picks[i].End = p.Picks[i].Start-shift, p.Picks[i].End-shift
+		}
 	}
 	for _, lane := range p.Lanes() {
 		for i, b := range lane.Clips[1:] {
@@ -458,6 +469,7 @@ func (p *Project) Check() error {
 	if p.HasVideo() && len(p.Converted()) > 0 && !slices.Contains(convertible, p.Reference().Media.Video().CodecName) {
 		return media.Errorf("各段视频规格不同，又都不是能转换的编码（H.264、H.265、ProRes、MJPEG）")
 	}
+	p.tidyPicks()
 	return nil
 }
 

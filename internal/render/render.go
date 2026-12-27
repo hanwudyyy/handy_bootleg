@@ -65,6 +65,10 @@ func OptionsOf(p *project.Project) (Options, error) {
 		}
 		o.Video = saved.Video
 	}
+	if len(p.Picks) > 0 {
+		o.Start, o.End = p.Range()
+		return o, nil
+	}
 	var err error
 	if saved.Start != "" {
 		o.Start, err = project.ParseTime(saved.Start)

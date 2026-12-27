@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"time"
 
@@ -20,6 +21,9 @@ type live struct {
 	updating chan struct{} // 正在后台更新，做完后关闭
 	heard    [2]string     // 在播放窗口里按 a 选的：当时要导出的声音，改听的
 }
+
+// moves 是播放窗口里移动光标的键和秒数。
+var moves = map[string]float64{"<": -0.2, ">": 0.2, ",": -1, ".": 1, "LEFT": -5, "RIGHT": 5, "Shift+LEFT": -30, "Shift+RIGHT": 30}
 
 // followed 每 0.1 秒来一次，updated 是后台更新完了。
 type (
@@ -109,6 +113,7 @@ func (m *model) watch() {
 				m.live.window.Close()
 			}
 			m.live.window, m.live.pressed, m.live.stale = w, 0, true
+			w.Forward(append(slices.Collect(maps.Keys(moves)), "1", "2", "3", "4", "i", "o")...)
 			w.Play(true)
 			m.tick()
 			m.say(render.WindowHelp())
@@ -150,9 +155,30 @@ func (m *model) follow(w *render.Window) {
 			})
 		}
 	}
+	for len(m.dialogs) == 0 {
+		k := w.Typed()
+		if k == "" {
+			break
+		}
+		m.typed(k)
+	}
 	// 正在选择或输入时光标不动，切换点才会落在打开选单时的位置
 	if at, ok := w.Moved(); ok && len(m.dialogs) == 0 {
 		m.showCursor(at)
+	}
+}
+
+// typed 处理在播放窗口里按的键。
+func (m *model) typed(k string) {
+	switch seconds, move := moves[k]; {
+	case !move && (k == "i" || k == "o"):
+		m.trim(pick(k == "i", project.EdgeIn, project.EdgeOut))
+	case !move:
+		m.switchTo(int(k[0] - '0'))
+	case abs(seconds) >= 5: // 方向键
+		m.setCursor(m.cursor + seconds*m.scale())
+	default:
+		m.nudge(seconds)
 	}
 }
 

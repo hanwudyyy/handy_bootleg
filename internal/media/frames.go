@@ -57,6 +57,17 @@ func (m *Media) KeyframeBefore(ctx context.Context, time float64) (float64, erro
 	return 0, nil
 }
 
+// keyframes 是 [begin, end]（秒，从文件开头算起）里的全部关键帧。
+func (m *Media) keyframes(ctx context.Context, begin, end float64) (times []float64, err error) {
+	found, err := m.packets(ctx, begin, end)
+	for _, p := range found {
+		if p.key {
+			times = append(times, p.time)
+		}
+	}
+	return times, err
+}
+
 // entries 是 [begin, end]（秒，从文件开头算起）里可以接在别的画面后面的关键帧。
 //
 // 开放 GOP 的关键帧不算：它的画面序号沿用前面的，接在别的画面后面时，播放器会把前后几帧排错。
@@ -64,13 +75,7 @@ func (m *Media) entries(ctx context.Context, begin, end float64) ([]float64, err
 	var times []float64
 	types := map[string]string{"h264": "5", "hevc": "16-20"}[m.Video().CodecName]
 	if types == "" {
-		found, err := m.packets(ctx, begin, end)
-		for _, p := range found {
-			if p.key {
-				times = append(times, p.time)
-			}
-		}
-		return times, err
+		return m.keyframes(ctx, begin, end)
 	}
 	begin = max(0, begin)
 	out, err := Output(ctx, lang.F("无法读取 %s 的关键帧", m.Path), "ffmpeg", "-v", "error", "-copyts",
@@ -93,11 +98,15 @@ func (m *Media) entries(ctx context.Context, begin, end float64) ([]float64, err
 	return times, nil
 }
 
-// KeyframesAround 是 time 前后最近的、能从中间接入的关键帧（秒，从文件开头算起）：
-// 正好或之前的，和之后的；没有则为 NaN。
-func (m *Media) KeyframesAround(ctx context.Context, time float64) (before, after float64, err error) {
+// KeyframesAround 是 time 前后最近的关键帧（秒，从文件开头算起）：正好或之前的，和之后的；没有则为 NaN。
+// joined 时只算能接在别的画面后面的。
+func (m *Media) KeyframesAround(ctx context.Context, time float64, joined bool) (before, after float64, err error) {
 	for _, reach := range []float64{2, 30, 300} {
-		times, err := m.entries(ctx, time-reach, time+reach)
+		find := m.keyframes
+		if joined {
+			find = m.entries
+		}
+		times, err := find(ctx, time-reach, time+reach)
 		if err != nil {
 			return 0, 0, err
 		}

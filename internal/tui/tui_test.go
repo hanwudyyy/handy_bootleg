@@ -111,7 +111,7 @@ func TestWholeFlow(t *testing.T) {
 		u.neat()
 		u.press("home", "n")
 		u.check(abs(u.cursor-20) < 0.01 && u.gap() == 1, "光标在 %g", u.cursor)
-		u.sees("0:20–0:30 · 0:10")
+		u.sees("0:20.000  空档  黑场 · 0:10", "> 2  黑场")
 		u.drop(d, "poster.png")
 		u.check(filepath.Base(u.visuals()[0].Picture) == "poster.png", "图片没有放进空档")
 		u.sees("poster.png")
@@ -635,7 +635,7 @@ func TestSwitchingCameras(t *testing.T) {
 		u.align(d, "P.mp4", "C.mp4", "A.mp4", "B.mp4", "2.wav")
 		u.sees("视频 1", "视频 2", "机位 1")
 		u.press("tab", "tab")
-		u.sees("视频 1", "视频 2", " P ", "输出", "0:00:00", "视频源")
+		u.sees("视频 1", "视频 2", " P ", "输出", "╷0:30", "0:00.000  开头")
 		u.neat()
 		p := 1 + slices.IndexFunc(u.p.Videos[:], func(c []*project.Clip) bool { return names(c) == "P.mp4" })
 		other := 3 - p
@@ -687,7 +687,7 @@ func TestMainCameraAndSingleCamera(t *testing.T) {
 	}
 	u.goTo(timePage)
 	u.press("2")
-	u.check(u.last() == "没有视频 2" && !strings.Contains(u.text(), "视频源"), "只有一路")
+	u.check(u.last() == "没有视频 2" && !strings.Contains(u.text(), "输出"), "只有一路")
 	u.press("enter")
 	u.check(len(u.dialogs) == 0 && strings.Contains(u.last(), "没有可编辑"), "没有可以编辑的")
 }
@@ -706,7 +706,7 @@ func TestEverythingAtOnce(t *testing.T) {
 		u.align(d, all...)
 		u.check(len(u.p.Lanes()) == 4 && len(u.p.Tracks()) == 8, "%d 路视频，%d 条音轨", len(u.p.Lanes()), len(u.p.Tracks()))
 		u.goTo(timePage)
-		u.sees("视频 4", "输出", "机位 4", "0:00:00", "视频源")
+		u.sees("视频 4", "输出", "机位 4", "╷0:30", "0:00.000  开头")
 		u.neat()
 		u.goTo(levelPage)
 		u.sees(u.tracks.names...)

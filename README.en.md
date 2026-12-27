@@ -75,14 +75,21 @@ There are four pages; switch with Tab / Shift+Tab. Everything can be done from t
    The first time, you are asked for the project folder. The alignment result is shown once. With a file selected, Space plays an alignment check; Enter reassigns it, sets its start position or removes it from the project.
    For files that could not be matched, set the start position or remove them before continuing. When no files have been added, this page lists recent projects and settings.
 2. **Levels**: waveforms of the left and right channels, with clipping in red. Gain, balance and declipping are adjusted below.
-3. **Timeline**: where the video and each mic start and end. Drag an image into a gap; switch between videos when there are several; set the pictures when there is no video.
+3. **Timeline**: the output, each video and the sound of each mic on top. Below, a list appears as needed: parts when there are multiple videos or gaps, and selections when there are any; when both exist, switch with V. With one video and no selections, there is no list.
+   ↑↓ move to the previous or next boundary: every part, and the start or end of each selection; the cursor follows. The bottom line shows the exact time of the cursor and the boundary it is on, or the selection and video it is in. Switch between videos here when there are several.
+   The cursor moves in four steps: Shift+`,` `.` 0.2 s, `,` `.` 1 s, ←→ 5 s, Shift+←→ 30 s. When zoomed in so that one cell is less than 5 s, the steps shrink in proportion and ←→ moves exactly one cell. The keys also work in the player window.
+   When the cursor is on a boundary, `,` `.` (with or without Shift) move the boundary with it; during playback they move the boundary just passed, without interrupting playback.
+   Without re-encoding, selection starts and switches stay on keyframes and move by at least one keyframe; re-encoded or converted video and the end move by the steps above.
+   I and O can mark multiple places, including during playback. One mark trims the start and end; the second mark creates a selection. Within a selection, I and O change its start and end; between selections, I starts a new selection and O extends the previous one. Enter fills in the name; pasting multiple lines fills all names in order. Delete removes the current selection.
+   Drag an image into a gap; set the pictures here when there is no video.
 4. **Export**: three groups, Video, Audio and Container. Video can be No re-encoding, H.265, H.264 or Off (audio only); audio keeps the format of the source by default. Grey parameters describe the source and cannot be changed.
+   When there are selections, an additional Output row offers Separate files (one per selection in one folder, named `01 name.mov`; encoding and level settings are shared) or One file (from the start of the first selection to the end of the last, retaining unselected parts in between).
 
 | Key | Action |
 |---|---|
 | Tab, Shift+Tab | Cycle forward or backward through pages. Each page remembers its focus. Tab does not submit dialogs |
-| ↑ ↓ | Cycle through items. On the timeline, jump to the previous or next clip boundary, gap boundary or camera switch |
-| ← → | Change the current item; move the cursor on the timeline and waveform, 10 cells at a time with Shift |
+| ↑ ↓ | Cycle through items. On the timeline, move to the previous or next boundary |
+| ← → | Change the current item; move the cursor on the timeline and waveform by 5 s, or 30 s with Shift; less when zoomed in |
 | Enter | Edit or confirm. Numeric values are selected when editing starts |
 | 0–9 | Replace gain, channel balance, video bitrate, mix gain or export range. Press Enter to confirm |
 | Space | On the Files page with a recording selected, check the alignment: 5 seconds each at the start, middle and end, original on the left, recording on the right; no echo means they are aligned. Elsewhere, play and pause at the cursor; see [Preview](#preview). In the player, A switches tracks and Q closes |
@@ -90,10 +97,12 @@ There are four pages; switch with Tab / Shift+Tab. Everything can be done from t
 | Ctrl+Z | Undo, repeatable; changes made before the interface was closed cannot be undone |
 | A | Files: add files; Levels: set the current item to auto |
 | N | Timeline: next gap (next picture when there is no video); Levels: next clipping |
-| 1–4 | Timeline: switch to that video from the cursor |
-| Delete | Files: remove from the project, keeping the file; Timeline: remove the switch in effect at the cursor |
+| 1–4 | Timeline: switch to that video from the cursor, also during playback |
+| I, O | Timeline: mark the start or end of a selection; one mark trims the output |
+| V | Timeline: switch between the selection and part lists |
+| Delete | Files: remove from the project, keeping the file; Timeline: remove the current selection or switch |
 | + -, Home, End | Timeline and Levels: zoom, start, end |
-| `,` `.` | Timeline and Levels: move back or forward one second |
+| `,` `.` | Timeline and Levels: move the cursor by 1 s, or 0.2 s with Shift; on the timeline, a boundary under the cursor moves with it |
 | G | Timeline and Levels: jump to a time such as `42:10` or `1:02:03.5` |
 | T | Appearance: system, dark, light |
 | L | Log |
@@ -108,7 +117,7 @@ Every change is saved to the project file immediately, including the export sett
 With [mpv](https://mpv.io) installed (tested with 0.42; `mpv` must run from the terminal), Space opens a player window that reads the source files directly, without rendering a clip first:
 
 - Space plays and pauses, and playback can run to the end. The keyboard focus stays in the terminal.
-- The cursor follows the picture and stays on the frame where you pause, ready for switching cameras. Moving the cursor moves the picture.
+- The cursor follows the picture and stays on the frame where you pause, ready for switching cameras. 1–4 also switches during playback; if you press it late, move the switch back with `,`. Moving the cursor moves the picture.
 - Changes to levels, the exported sound, switches or gap images show up in the player at once.
 - Pictures are not scaled to the output size; clips with other sizes appear as they are and are converted only on export.
 
@@ -150,7 +159,9 @@ bootleg export show.toml -o final.mkv --audio mic1 --attach original mic2
 bootleg export show.toml -o final.mkv --mix mic1=0 mic2=-3
 ```
 
-Options not given to `export` use the settings saved in the project. Options given apply to that run only and are not saved.
+- With selections, `bootleg export show.toml` exports one file per selection by default; `--merge` merges them into one file. Giving `--start` or `--end` exports one file.
+- `bootleg info show.toml` and `bootleg show show.toml` list the selections. There is currently no command to mark selections; mark them in the interface, or write `[[pick]]` in the project file with `start` and `end` in seconds and `name` as the name.
+- Options not given to `export` use the settings saved in the project. Options given apply to that run only and are not saved.
 
 **Without video**, list only the recordings:
 
@@ -206,7 +217,7 @@ For AAC, MP3, FLAC and similar sources, exports with video use lossless compress
 ## Good to know
 
 - **The start of a trim moves back to the previous keyframe**, possibly a few seconds earlier than requested; the log shows the actual start. This does not apply when re-encoding.
-- **Video switches also happen only at keyframes**: a switch moves to the nearest keyframe of the new video, usually less than half a second away. The sound does not follow the video.
+- **Video switches also happen only at keyframes** (except when re-encoding): a switch moves to the nearest keyframe of the new video, usually less than half a second away. The sound does not follow the video.
 - **`sync` stops when the confidence is low** and writes no file. Set the offset with `--offset`, or add `--force` to continue.
 - **Drift** is always detected and corrected, unless it adds up to less than 1 ms over the whole length.
 - **Parts not covered by a recording** are silent by default; `export --fill original` fills them with the original sound.

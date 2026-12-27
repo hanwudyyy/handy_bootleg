@@ -192,8 +192,27 @@ func TestSwitchingWhilePlaying(t *testing.T) {
 	cut := w.p.Cuts[len(w.p.Cuts)-1].Start
 	w.until("继续播放", func() bool { return w.cursor > cut+0.3 })
 	w.check(w.cursor < cut+5 && w.call("get_property", "pause") == false, "切换后应当从切换点附近继续放：%.3f", w.cursor)
-	w.press("ctrl+z")
-	w.wait()
+	// 微调刚才的切换点：不管光标过没过去，都不打断播放；在播放窗口里按也一样
+	for _, x := range []struct {
+		key  string
+		sent bool
+	}{{",", false}, {".", true}, {".", true}} {
+		was, shown := w.p.Cuts[len(w.p.Cuts)-1].Start, w.get("path")
+		if x.sent {
+			w.call("keypress", x.key)
+		} else {
+			w.press(x.key)
+		}
+		w.until("微调", func() bool { // 重新载入时 path 有一瞬间是空的
+			path := w.get("path")
+			_, settled := w.live.window.Moved()
+			return path != "" && path != shown && settled
+		})
+		now := w.p.Cuts[len(w.p.Cuts)-1].Start
+		w.check(abs(abs(now-was)-2) < 0.01 && w.call("get_property", "pause") == false && abs(w.cursor-now) > 0.05, "%s：%v → %v，光标 %v", x.key, was, now, w.cursor)
+	}
+	w.p.Cuts = nil
+	w.save()
 	w.until("撤销后恢复", func() bool { return w.get("path") == before })
 	real := play
 	defer func() { play = real }()

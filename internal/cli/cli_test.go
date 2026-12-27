@@ -2,13 +2,16 @@ package cli
 
 import (
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"handy_bootleg/internal/compress"
 	"handy_bootleg/internal/footage"
+	"handy_bootleg/internal/media"
 	"handy_bootleg/internal/project"
 	"handy_bootleg/internal/render"
 )
@@ -89,14 +92,15 @@ func TestEncodingIsInferred(t *testing.T) {
 	}
 }
 
-// TestWholeWorkflow 只用命令行走完整个流程。
-func TestWholeWorkflow(t *testing.T) {
-	a, _, _, _ := footage.Show(t, footage.H264)
-	t.Chdir(filepath.Dir(a))
+func commandLine(t *testing.T) func(int, string) string {
+	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("COLUMNS", "80")
 	t.Setenv("BOOTLEG_LANG", "zh")
-	run := func(want int, line string) string {
+	encoders := compress.Encoders
+	t.Cleanup(func() { compress.Encoders = encoders })
+	compress.Encoders = func() []string { return nil } // 只用软件编码
+	return func(want int, line string) string {
 		t.Helper()
 		said, err := os.Create(filepath.Join(t.TempDir(), "said"))
 		if err != nil {
@@ -113,6 +117,13 @@ func TestWholeWorkflow(t *testing.T) {
 		}
 		return string(raw)
 	}
+}
+
+// TestWholeWorkflow 只用命令行走完整个流程。
+func TestWholeWorkflow(t *testing.T) {
+	a, _, _, _ := footage.Show(t, footage.H264)
+	t.Chdir(filepath.Dir(a))
+	run := commandLine(t)
 	contains := func(text string, parts ...string) {
 		t.Helper()
 		for _, part := range parts {
@@ -157,4 +168,47 @@ func TestWholeWorkflow(t *testing.T) {
 	contains(run(1, "info none.mp4"), "文件不存在")
 	contains(run(2, "nothing"), "没有 nothing 这条命令")
 	contains(run(0, "gap -h"), "用法：bootleg gap PROJECT [N]")
+}
+
+func TestPicks(t *testing.T) {
+	t.Chdir(t.TempDir())
+	run := commandLine(t)
+	footage.WAV(t, "mic.wav", footage.Sound(0, 20), 0.7)
+	p, err := project.Create(t.Context(), "p.toml", project.Sources{Auto: []string{"mic.wav"}}, false, project.Report{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Export.Format = "wav"
+	p.Picks = []project.Pick{{Start: 6, End: 8.5, Name: "a/b:c"}, {Start: 12, End: 16}}
+	if err := p.Save(); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"info", "show"} {
+		if got := run(0, cmd+" p.toml"); !strings.Contains(got, "选段\n  01  00:00:06.000 → 00:00:08.500  a/b:c\n  02  00:00:12.000 → 00:00:16.000\n") {
+			t.Error(got)
+		}
+	}
+	const args = "export p.toml -o songs.wav"
+	if got := run(0, args+" --dry-run"); !strings.Contains(got, "01 a-b-c.wav  0:06.000") || !strings.Contains(got, "02.wav        0:12.000") {
+		t.Error(got)
+	}
+	if _, err := os.Stat("songs"); !os.IsNotExist(err) {
+		t.Fatal("试运行留下了文件夹")
+	}
+	run(0, args)
+	for _, f := range p.PickFiles("songs.wav") {
+		if _, err := os.Stat(f.Path); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := os.Stat("songs.wav"); !os.IsNotExist(err) {
+		t.Fatal("逐段导出不应生成合并文件")
+	}
+	run(0, args+" -y --force")
+	for flags, want := range map[string]float64{"--merge": 10, "--start 0": 16, "--end 9": 3} {
+		run(0, args+" -y --force "+flags)
+		if m, err := media.Probe(t.Context(), "songs.wav"); err != nil || math.Abs(m.Duration-want) > 0.001 {
+			t.Error(flags, m, err)
+		}
+	}
 }

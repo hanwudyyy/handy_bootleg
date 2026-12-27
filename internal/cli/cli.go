@@ -174,15 +174,6 @@ func clock(seconds float64) string {
 	return fmt.Sprintf("%s%02d:%02d:%02d.%03d", sign, ms/3600000, ms/60000%60, ms/1000%60, ms%1000)
 }
 
-// pad 用空格补到 8 格宽，英文 12 格。
-func pad(text string) string {
-	width := 8
-	if lang.Now() == lang.English {
-		width = 12
-	}
-	return text + strings.Repeat(" ", max(0, width-ansi.StringWidth(text)))
-}
-
 const timeMeta = "TIME"
 
 // written 是写出文件的命令共有的参数。
@@ -211,6 +202,12 @@ func (a *app) info() *command {
 	c.place("FILE", "视频或录音文件", all(&files)).several()
 	c.run = func(ctx context.Context) error {
 		for _, f := range files {
+			if media.Ext(f) == ".toml" {
+				if err := a.showProject(ctx, f); err != nil {
+					return err
+				}
+				continue
+			}
 			m, err := media.Probe(ctx, f)
 			if err != nil {
 				return err
@@ -345,11 +342,12 @@ func (a *app) export() *command {
 	var w written
 	var e encoding
 	var attach []string
-	force := false
+	var force, merge bool
 	s.add(c)
 	c.option("--attach", "TRACK", "附带的其他音轨，可在播放器里切换；none 为不附带", all(&attach)).several().
 		only(append(slices.Clone(project.AllTracks), "none")...)
 	w.add(c, "输出路径，默认在工程旁边（.mov / .mkv / .mp4；.wav、.flac、.m4a 只要声音）", "时间线")
+	c.toggle("--merge", "从第一段开头到最后一段结尾导出成一个文件", &merge)
 	c.toggle("--force", "磁盘空间不够时仍然继续", &force)
 	e.add(c)
 	c.run = func(ctx context.Context) error {
@@ -380,15 +378,33 @@ func (a *app) export() *command {
 		if err := p.MeasureAll(ctx, a.report(lang.T("测量"))); err != nil {
 			return err
 		}
-		rows, err := render.Summary(ctx, p, w.output, o)
+		split := p.Split() && !merge && w.start == nil && w.end == nil
+		summary := render.Summary
+		if split {
+			summary = render.PicksSummary
+		}
+		rows, err := summary(ctx, p, w.output, o)
 		if err != nil {
 			return err
 		}
-		for _, r := range rows {
-			a.printf("%s%s", pad(r.Name), r.Text)
+		width := 8
+		if split {
+			width = 0
+			for _, row := range rows {
+				width = max(width, ansi.StringWidth(row.Name)+2)
+			}
+		} else if lang.Now() == lang.English {
+			width = 12
+		}
+		for _, row := range rows {
+			a.printf("%s%s%s", row.Name, strings.Repeat(" ", max(0, width-ansi.StringWidth(row.Name))), row.Text)
 		}
 		r := a.request(w.output, nil, nil, w.overwrite, w.dryRun, force)
 		r.Options = o
+		if split {
+			_, err := render.ExportPicks(ctx, p, r)
+			return err
+		}
 		return render.Export(ctx, p, r)
 	}
 	return c

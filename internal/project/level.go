@@ -263,6 +263,49 @@ func (p *Project) Adjust(ctx context.Context, track string, a Adjustment) error 
 	return nil
 }
 
+// Loudness 把时间线 [start, end) 分成 count 格，返回每格声音的大小，1 为这条音轨里响的段落；用来看出哪里是歌、哪里是间隙。
+func (p *Project) Loudness(ctx context.Context, track string, start, end float64, count int) ([]float64, error) {
+	out, top := make([]float64, count), 0.0
+	for _, c := range p.Clips(track) {
+		m, err := p.Measure(ctx, c, p.Levels[track].Declip, Report{})
+		if err != nil {
+			return nil, err
+		}
+		total := make([]float64, len(m.Peaks)+1) // 前几格峰值的和
+		for i, x := range m.Peaks {
+			total[i+1] = total[i] + float64(max(x[0], x[1]))
+		}
+		second := max(1, int(math.RoundToEven(m.Rate)))
+		var seconds []float64
+		for i := second; i < len(total); i += second {
+			seconds = append(seconds, (total[i]-total[i-second])/float64(second))
+		}
+		if len(seconds) > 0 {
+			slices.Sort(seconds)
+			at := 0.95 * float64(len(seconds)-1)
+			low := int(at)
+			top = max(top, seconds[low]+(at-float64(low))*(seconds[min(low+1, len(seconds)-1)]-seconds[low]))
+		} else {
+			top = max(top, total[len(total)-1]/float64(len(total)))
+		}
+		at := func(i int) int {
+			return int((c.ToFile(start+float64(i)*((end-start)/float64(count))) - m.Start) * m.Rate)
+		}
+		for i := range count {
+			low, high := min(max(0, at(i)), len(m.Peaks)), min(max(0, at(i+1)+1), len(m.Peaks))
+			if high > low {
+				out[i] = max(out[i], (total[high]-total[low])/float64(high-low))
+			}
+		}
+	}
+	if top > 0 {
+		for i := range out {
+			out[i] /= top
+		}
+	}
+	return out, nil
+}
+
 // Envelope 把时间线 [start, end) 分成 count 格，返回每格处理后的峰值和有没有削顶。
 func (p *Project) Envelope(ctx context.Context, track string, start, end float64, count int) ([][2]float64, []bool, error) {
 	l := p.Levels[track]

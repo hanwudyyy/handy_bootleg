@@ -98,6 +98,12 @@ func (p *Project) Text() string {
 			line("[[cut]]\nstart = %.6f\nvideo = %d", c.Start, c.Video)
 		}
 	}
+	if len(p.Picks) > 0 {
+		line("\n# 选段：start 到 end（秒），各自导出成一个文件")
+		for _, k := range p.Picks {
+			line("[[pick]]\nstart = %.6f\nend = %.6f\nname = %s", k.Start, k.End, quote(k.Name))
+		}
+	}
 	for _, track := range AllTracks {
 		if l := p.Levels[track]; !l.IsDefault() {
 			line("\n[levels.%s]\ngain = %s\nleft = %s\nright = %s\ndeclip = %t\nauto = %s", track,
@@ -132,8 +138,8 @@ func (p *Project) Text() string {
 			sound = fmt.Sprintf("codec = %s, kbps = %d, depth = %d, rate = %d", quote(s.Codec), s.KBPS, s.Depth, s.Rate)
 		}
 		line("\n# 界面导出页的设置\n[export]\naudio = %s\nattach = %s\nmix = { %s }\nfill = %t\nstart = %s\nend = %s\n"+
-			"format = %s\nfast = %t\nvideo = { %s }\nsound = { %s }", quote(e.Audio), quoteAll(e.Attach),
-			strings.Join(mix, ", "), e.Fill, quote(e.Start), quote(e.End), quote(e.Format), e.Fast, video, sound)
+			"format = %s\nfast = %t\nmerge = %t\nvideo = { %s }\nsound = { %s }", quote(e.Audio), quoteAll(e.Attach),
+			strings.Join(mix, ", "), e.Fill, quote(e.Start), quote(e.End), quote(e.Format), e.Fast, e.Merge, video, sound)
 	}
 	return out.String()
 }
@@ -164,6 +170,7 @@ type (
 		Mix                       map[string]float64
 		Fill                      bool
 		Fast                      *bool
+		Merge                     bool
 		Video                     *struct {
 			Codec          *string
 			Rate           any
@@ -184,6 +191,10 @@ type (
 		Cut                    []struct {
 			Start *float64
 			Video int
+		}
+		Pick []struct {
+			Start, End *float64
+			Name       string
 		}
 		Levels  map[string]*Level
 		Gaps    map[string]string
@@ -325,6 +336,16 @@ func parse(path, text string) (*Project, error) {
 		p.Cuts = append(p.Cuts, Cut{*c.Start, c.Video})
 	}
 	slices.SortStableFunc(p.Cuts, func(a, b Cut) int { return cmp.Compare(a.Start, b.Start) })
+	for _, k := range f.Pick {
+		if k.Start == nil || k.End == nil {
+			return nil, lang.Error("[[pick]] 的 end 须晚于 start，各段不能重叠")
+		}
+		p.Picks = append(p.Picks, Pick{*k.Start, *k.End, k.Name})
+	}
+	sortPicks(p.Picks)
+	if err := checkPicks(p.Picks); err != nil {
+		return nil, err
+	}
 	if f.Export != nil {
 		return p, f.Export.apply(&p.Export, meta)
 	}
@@ -333,6 +354,7 @@ func parse(path, text string) (*Project, error) {
 
 func (f *fileExport) apply(e *Export, meta toml.MetaData) error {
 	e.Audio, e.Attach, e.Fill, e.Start, e.End, e.Format = f.Audio, f.Attach, f.Fill, f.Start, f.End, f.Format
+	e.Merge = f.Merge
 	if f.Fast != nil {
 		e.Fast = *f.Fast
 	}

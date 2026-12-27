@@ -38,15 +38,20 @@ type Clip struct {
 	keyframes   *keyframes
 }
 
+type moment struct {
+	time   float64
+	joined bool
+}
+
 // keyframes 记住查过的关键帧，界面反复用到。
 type keyframes struct {
 	mu    sync.Mutex
-	known map[float64][2]float64
+	known map[moment][2]float64
 }
 
 // open 探测文件；之后的计算都不用再读它。
 func (c *Clip) open(ctx context.Context) (err error) {
-	c.keyframes = &keyframes{known: map[float64][2]float64{}}
+	c.keyframes = &keyframes{known: map[moment][2]float64{}}
 	if c.Media, err = media.Probe(ctx, c.File); err == nil && c.Media.Video() != nil {
 		c.First, c.Last, err = c.Media.VideoSpan(ctx)
 	}
@@ -83,14 +88,14 @@ func (c *Clip) Matching() string {
 // Place 手动指定位置。
 func (c *Clip) Place(seconds float64) { c.Position, c.Placed, c.Match = seconds, true, Manual }
 
-// aroundKeyframes 是时间线上 time 前后最近的关键帧；没有则为 NaN。
-func (c *Clip) aroundKeyframes(ctx context.Context, time float64) (before, after float64, err error) {
-	key := number.Round(c.ToFile(time), 4)
+// aroundKeyframes 是时间线上 time 前后最近的关键帧，见 media.KeyframesAround；没有则为 NaN。
+func (c *Clip) aroundKeyframes(ctx context.Context, time float64, joined bool) (before, after float64, err error) {
+	key := moment{number.Round(c.ToFile(time), 4), joined}
 	c.keyframes.mu.Lock()
 	defer c.keyframes.mu.Unlock()
 	found, ok := c.keyframes.known[key]
 	if !ok {
-		if before, after, err = c.Media.KeyframesAround(ctx, key); err != nil {
+		if before, after, err = c.Media.KeyframesAround(ctx, key.time, joined); err != nil {
 			return 0, 0, err
 		}
 		found = [2]float64{before, after}

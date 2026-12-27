@@ -12,14 +12,14 @@ import (
 	"handy_bootleg/internal/lang"
 )
 
-// 每种颜色只管一件事：lavender 标题和视频，glacier 音频，orchid 按键正在作用的地方，
+// 每种颜色只管一件事：lavender 标题和视频（iris 是它深一档，相邻的视频源用来区分），glacier 音频，orchid 按键正在作用的地方，
 // mint 当前的值、已勾选、完成，amber 需要注意，coral 错误和削波。
 var palettes = map[string]map[string]string{
 	"dark": {"canvas": "#141318", "line": "#393442", "text": "#EAE6F0", "secondary": "#A19BAE", "muted": "#706A7E",
-		"lavender": "#B69CFF", "orchid": "#F18BC3", "mint": "#82D8B5", "amber": "#E9BF80", "coral": "#F08091",
+		"lavender": "#B69CFF", "iris": "#8E78CC", "orchid": "#F18BC3", "mint": "#82D8B5", "amber": "#E9BF80", "coral": "#F08091",
 		"glacier": "#8DBCE8", "sel": "#2A2635", "ink": "#141318"},
 	"light": {"canvas": "#F7F4EF", "line": "#D5CEDA", "text": "#312B3A", "secondary": "#5F576B", "muted": "#82798C",
-		"lavender": "#7952BD", "orchid": "#B44483", "mint": "#287D60", "amber": "#94621C", "coral": "#B94259",
+		"lavender": "#7952BD", "iris": "#5B3A96", "orchid": "#B44483", "mint": "#287D60", "amber": "#94621C", "coral": "#B94259",
 		"glacier": "#386DA5", "sel": "#E9E0F4", "ink": "#F7F4EF"},
 }
 

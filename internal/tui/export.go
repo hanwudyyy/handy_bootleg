@@ -59,21 +59,30 @@ func (m *model) showExport() {
 	} else {
 		items = append(items, choice(m, "format", lang.T("格式"), containers, mapped(containers, strings.ToUpper), p.Format(), func(f string) { e.Format = f; m.changed() }))
 	}
-	start, end := 0.0, p.End()
-	if e.Start != "" {
-		start, _ = project.ParseTime(e.Start)
+	start, end := p.Range()
+	span := brief(start, 0) + "–" + brief(end, 0)
+	if len(p.Picks) > 0 {
+		merge := choice(m, "merge", lang.T("输出"), []bool{false, true}, []string{lang.T("逐段"), lang.T("合并范围")}, e.Merge, func(merge bool) { e.Merge = merge; m.changed() })
+		if merge.note = span; p.Split() {
+			total := 0.0
+			for _, k := range p.Picks {
+				total += k.End - k.Start
+			}
+			merge.note = lang.F("%d 个文件 · 共 %s", len(p.Picks), brief(total, 0))
+		}
+		items = append(items, merge)
+	} else {
+		items = append(items, row{id: "range", label: lang.T("范围"), value: span, enter: func() {
+			m.edit(lang.T("范围"), lang.T("开始 - 结束，如 3:10 - 1:45:00；留空为全长"), or(e.Start, "0:00")+" - "+or(e.End, brief(p.End(), 0)), m.setRange)
+		}, typed: true})
 	}
-	if e.End != "" {
-		end, _ = project.ParseTime(e.End)
+	where := m.target()
+	if p.Split() {
+		where = strings.TrimSuffix(where, filepath.Ext(where))
 	}
-	m.options.show(append(items,
-		row{id: "range", label: lang.T("范围"), value: brief(start, 0) + "–" + brief(end, 0),
-			enter: func() {
-				m.edit(lang.T("范围"), lang.T("开始 - 结束，如 3:10 - 1:45:00；留空为全长"), or(e.Start, "0:00")+" - "+or(e.End, brief(p.End(), 0)), m.setRange)
-			}, typed: true},
-		row{id: "output", label: lang.T("路径"), value: short(m.target()), tail: true, enter: func() {
-			m.edit(lang.T("路径"), lang.T("扩展名可用 mov、mkv、mp4、wav、flac、m4a；留空恢复默认"), m.target(), m.setOutput)
-		}}))
+	m.options.show(append(items, row{id: "output", label: lang.T("路径"), value: short(where) + pick(p.Split(), "/", ""), tail: true, enter: func() {
+		m.edit(lang.T("路径"), lang.T("扩展名可用 mov、mkv、mp4、wav、flac、m4a；留空恢复默认"), where, m.setOutput)
+	}}))
 	m.showEstimate()
 }
 
@@ -411,18 +420,26 @@ func (m *model) estimated() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := render.Summary(background, p, output, o); err != nil { // 检查设置
+	check, sizes, ranges := render.Summary, render.Sizes, []project.Pick{{Start: o.Start, End: min(o.End, p.End())}}
+	if p.Split() {
+		check, sizes, ranges = render.PicksSummary, render.PicksSizes, p.Picks
+	}
+	if _, err := check(background, p, output, o); err != nil { // 检查设置
 		return "", err
 	}
-	size, err := render.Sizes(background, p, output, o)
+	size, err := sizes(background, p, output, o)
 	if err != nil {
 		return "", err
 	}
 	parts := []string{lang.F("约 %s", render.ShowSize(size.Film))}
 	if o.Video != nil && p.HasVideo() {
-		seconds, err := render.EncodeTime(background, p, o.Start, min(o.End, p.End()), o.Video, o.Fast)
-		if err != nil {
-			return "", err
+		seconds := 0.0
+		for _, k := range ranges {
+			more, err := render.EncodeTime(background, p, k.Start, k.End, o.Video, o.Fast)
+			if err != nil {
+				return "", err
+			}
+			seconds += more
 		}
 		parts = append(parts, estimateTime(seconds))
 	}
@@ -570,6 +587,9 @@ func (m *model) setRange(text string) error {
 func (m *model) setOutput(text string) error {
 	normal := m.p.DefaultOutput()
 	path := absolute(or(text, normal))
+	if ext := strings.TrimPrefix(media.Ext(path), "."); m.p.Split() && !contains(containers, ext) && !contains([]string{"wav", "flac", "m4a"}, ext) { // 填的是文件夹
+		path += "." + m.p.Extension()
+	}
 	if info, err := os.Stat(path); err == nil && info.IsDir() {
 		path = filepath.Join(path, filepath.Base(normal))
 	}
@@ -608,7 +628,8 @@ func (m *model) export() {
 		err = media.Errorf("未设定范围，输出与源文件相同")
 	}
 	if err == nil {
-		_, err = render.Summary(background, p, output, o) // 先发现设置错误，免得白问一次覆盖
+		check := pick(p.Split(), render.PicksSummary, render.Summary)
+		_, err = check(background, p, output, o) // 先发现设置错误，免得白问一次覆盖
 	}
 	if err != nil {
 		m.fail(err)
@@ -616,12 +637,17 @@ func (m *model) export() {
 	}
 	begin := func() {
 		m.start(lang.T("导出"), func(ctx context.Context, j *job) (func(), error) {
-			err := render.Export(ctx, p, render.Request{Options: o, Output: output, Overwrite: true, Force: true, Log: j.log, Run: media.Execute(j.progress)})
-			return func() { m.exported(output) }, err
+			r := render.Request{Options: o, Output: output, Overwrite: true, Force: true, Log: j.log, Run: media.Execute(j.progress)}
+			if p.Split() {
+				folder, err := render.ExportPicks(ctx, p, r)
+				return func() { m.exported(folder) }, err
+			}
+			return func() { m.exported(output) }, render.Export(ctx, p, r)
 		})
 	}
 	enough := func() {
-		if lack, err := render.Shortage(background, p, output, o); err != nil {
+		shortage := pick(p.Split(), render.PicksShortage, render.Shortage)
+		if lack, err := shortage(background, p, output, o); err != nil {
 			m.fail(err)
 		} else if lack != "" {
 			m.confirm(lang.T("磁盘空间不够"), lack, lang.T("仍然导出"), begin)
@@ -629,7 +655,17 @@ func (m *model) export() {
 			begin()
 		}
 	}
-	if _, err := os.Stat(output); err == nil {
+	var old []string
+	if p.Split() {
+		for _, f := range p.PickFiles(output) {
+			if _, err := os.Stat(f.Path); err == nil {
+				old = append(old, f.Path)
+			}
+		}
+	}
+	if len(old) > 0 {
+		m.confirm(lang.F("%d 个文件已存在，是否覆盖？", len(old)), short(filepath.Dir(old[0])), lang.T("覆盖"), enough)
+	} else if _, err := os.Stat(output); err == nil && !p.Split() {
 		m.confirm(lang.T("文件已存在，是否覆盖？"), short(output), lang.T("覆盖"), enough)
 	} else {
 		enough()

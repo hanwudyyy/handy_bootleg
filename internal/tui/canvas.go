@@ -1,7 +1,11 @@
 package tui
 
 import (
+	"fmt"
+	"math"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -103,8 +107,8 @@ func (m *model) span(start, end float64, width int) (low, high int, ok bool) {
 	return low, high, end > m.view[0] && high > low
 }
 
-// block 画一段素材；末尾留一道细缝，与下一段分开。
-func (m *model) block(l lane, start, end float64, name, color, ink string) {
+// block 画一段素材；末尾留一道细缝，与下一段分开。窄得放不下名称时只写编号。
+func (m *model) block(l lane, start, end float64, name, color, ink, number string) {
 	low, high, ok := m.span(start, end, len(l.cells))
 	if !ok {
 		return
@@ -113,55 +117,236 @@ func (m *model) block(l lane, start, end float64, name, color, ink string) {
 	if high-low > 1 {
 		l.cells[high-1] = cell{"▊", color}
 	}
-	if room := high - low - 3; room >= min(4, ansi.StringWidth(name)) {
-		l.put(low+1, ansi.Truncate(name, room, "…"))
+	room := high - low - 3
+	if number != "" && room < len(number)+5 {
+		name = ""
 	}
+	name = strings.TrimSpace(number + " " + name)
+	if name != "" && room >= min(4, ansi.StringWidth(name)) {
+		l.put(low+1, ansi.Truncate(name, room, "…"))
+	} else if number != "" && high-low > len(number) {
+		l.put(low, number)
+	}
+}
+
+// ---- 时间线：刻度，输出，各路视频，各个机位的声音；放大时最后一行标出现在看的是全长的哪一部分 ----
+
+// micTracks 是有录音的机位。
+func (m *model) micTracks() []string {
+	return slices.DeleteFunc(slices.Clone(m.p.Tracks()), project.IsOriginal)
+}
+
+// plan 是每个机位几行、轨道之间空不空一行：先保证下面的列表有几行，再给波形和间隔；列表放得下，多出来的都给波形。
+func (m *model) plan(height int) (rows int, spaced bool) {
+	mics, lanes, listed := len(m.micTracks()), 1, m.partCount()
+	if n := len(m.p.Lanes()); n > 1 {
+		lanes += n
+	}
+	spare := max(0, height-2-lanes-mics-min(listed, 6))
+	if mics > 0 {
+		rows = 1 + min(2, spare/mics)
+		spare -= (rows - 1) * mics
+	}
+	spaced = spare >= lanes+mics // 各轨道之间，以及与列表之间
+	if spaced && mics > 0 {
+		rows += min(6, max(0, spare-lanes-mics-max(0, listed-5))/mics)
+	}
+	return rows, spaced
 }
 
 func (m *model) drawTimeline(height int) string {
 	p, width := m.p, m.columns(lineMargin)
-	var out []lane
-	add := func(name string) lane {
-		out = append(out, newLane(name, width))
-		return out[len(out)-1]
-	}
-	several := len(p.Lanes()) > 1
-	if several {
-		for _, x := range p.Lanes() {
-			l := add(laneName(true, x.Number))
+	rows, spaced := m.plan(height)
+	groups := [][]lane{{m.drawOutput(width)}}
+	if lanes := p.Lanes(); len(lanes) > 1 {
+		for _, x := range lanes {
+			l := newLane(laneName(true, x.Number), width)
 			for _, c := range x.Clips {
-				m.block(l, c.Position, c.End(), stem(c.File), "sel", "text")
+				m.block(l, c.Position, c.End(), stem(c.File), "sel", "text", "")
 			}
+			groups = append(groups, []lane{l})
 		}
 	}
-	main := add(pick(several, lang.T("输出"), pick(p.HasVideo(), lang.T("视频"), lang.T("画面"))))
+	for _, t := range m.micTracks() {
+		groups = append(groups, m.drawSound(t, width, rows))
+	}
+	cursor := min(width-1, max(0, m.column(m.cursor, width)))
+	out := []lane{m.drawTicks(width, cursor)}
+	for i, group := range groups {
+		if spaced && i > 0 {
+			out = append(out, newLane("", width))
+		}
+		out = append(out, group...)
+	}
+	for _, l := range out[1:] {
+		l.mark(cursor)
+	}
+	out = append(out, m.drawWhole(width))
+	if spaced {
+		out = append(out, newLane("", width))
+	}
+	var lines []string
+	for _, l := range out {
+		lines = append(lines, l.draw(m.theme, lineMargin))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// mark 画光标：空处画细线；正好在名称的字上时只反衬那个字。
+func (l lane) mark(at int) {
+	if l.cells[at].text == "" { // 全角字的后一半
+		at--
+	}
+	c := &l.cells[at]
+	_, ground, _ := strings.Cut(c.style, " on ")
+	if !strings.Contains(" ▊╌", c.text) && (c.text < "⠀" || c.text > "⣿") {
+		c.style = "ink on orchid"
+		return
+	}
+	c.text = "│"
+	switch ground {
+	case "":
+		c.style = "orchid"
+	case "lavender", "iris":
+		c.style = "ink on " + ground
+	default:
+		c.style = "orchid on " + ground
+	}
+}
+
+var tickSteps = []int{1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600} // 秒；刻度的间隔
+
+// drawTicks 是整分、整秒的刻度，和光标处的时间。
+func (m *model) drawTicks(width, cursor int) lane {
+	l := newLane("", width)
+	l.fill(0, width, " ", "muted")
+	step := tickSteps[len(tickSteps)-1]
+	for _, s := range tickSteps {
+		if float64(s)/(m.view[1]-m.view[0])*float64(width) >= 11 {
+			step = s
+			break
+		}
+	}
+	for time := int(math.Ceil(m.view[0]/float64(step))) * step; time <= int(m.view[1]); time += step {
+		if text := "╷" + brief(float64(time), 0); m.column(float64(time), width)+ansi.StringWidth(text) <= width {
+			l.put(m.column(float64(time), width), text)
+		}
+	}
+	text := " " + m.stamp(m.cursor) + " "
+	low := max(0, min(width-len(text), cursor-len(text)/2))
+	high := low + len(text)
+	for i := low; i > 0 && l.cells[i-1].text != " "; i-- { // 不留下半截刻度
+		l.cells[i-1].text = " "
+	}
+	for i := high; i < width && l.cells[i].text != " " && l.cells[i].text != "╷"; i++ {
+		l.cells[i].text = " "
+	}
+	l.fill(low, high, " ", "orchid")
+	l.put(low, text)
+	return l
+}
+
+func (m *model) drawWhole(width int) lane {
+	l, end := newLane("", width), m.p.End()
+	if m.view[1]-m.view[0] > end-0.001 {
+		return l
+	}
+	l.name = lang.T("全长")
+	l.fill(0, width, "─", "line")
+	low := min(width-1, int(m.view[0]/end*float64(width)))
+	l.fill(low, min(width, max(low+1, int(math.Round(m.view[1]/end*float64(width))))), "━", "secondary")
+	l.cells[min(width-1, int(m.cursor/end*float64(width)))] = cell{"┃", "orchid"}
+	return l
+}
+
+// drawOutput 是成片的每一段，或每个选段，标着列表里的编号；不导出的部分是暗的。
+func (m *model) drawOutput(width int) lane {
+	p, listed, several := m.p, m.listed(), len(m.p.Lanes()) > 1
+	l := newLane(pick(several, lang.T("输出"), pick(p.HasVideo(), lang.T("视频"), lang.T("画面"))), width)
 	for _, s := range m.scenes() {
-		m.block(main, s.Start, s.End, pick(several, laneName(true, s.Video), stem(s.Clip.File)), "lavender", "ink")
+		m.block(l, s.Start, s.End, "", "sel", "muted", "")
 	}
-	here := m.gap()
-	for i, v := range m.visuals() {
-		if v.Picture != "" {
-			m.block(main, v.Start, v.End, stem(v.Picture), "line", "text")
-		} else if low, high, ok := m.span(v.Start, v.End, width); ok {
-			main.fill(low, high, "╌", pick(i+1 == here, "text", "muted"))
-		}
+	ranges := p.Picks
+	if len(ranges) == 0 {
+		start, end := p.Range()
+		ranges = []project.Pick{{Start: start, End: end}}
 	}
-	for _, t := range p.Tracks() {
-		if project.IsMic(t) {
-			l := add(title(t))
-			for _, c := range p.Clips(t) {
-				m.block(l, c.ToTimeline(0), c.ToTimeline(c.Media.Duration), stem(c.File), "sel", "glacier")
+	numbered := map[int]bool{} // 已经写过编号的段落
+	for n, k := range ranges {
+		titled := false
+		for i, x := range m.parts() {
+			a, b := max(x.Start, k.Start), min(x.End, k.End)
+			if b-a < 0.001 {
+				continue
+			}
+			name, number := "", ""
+			switch {
+			case listed == "picks":
+				if !titled {
+					number, name, titled = p.PickNumber(n), k.Name, true
+				}
+			case x.Scene != nil && !several:
+				name = stem(x.Scene.Clip.File)
+			case x.Scene == nil && x.Picture != "":
+				name = filepath.Base(x.Picture)
+			}
+			if listed == "parts" && !numbered[i] {
+				number, numbered[i] = strconv.Itoa(i+1), true
+			}
+			if x.Scene != nil {
+				m.block(l, a, b, name, pick(x.Scene.Video%2 == 0, "iris", "lavender"), "ink", number)
+			} else if x.Picture != "" {
+				m.block(l, a, b, name, "line", "text", number)
+			} else if low, high, ok := m.span(a, b, width); ok {
+				l.fill(low, high, "╌", "secondary")
+				label := or(number, pick(listed == "", lang.T("黑场"), "")) // 没有列表时，写明是什么画面
+				if label != "" && high-low > ansi.StringWidth(label)+1 {
+					l.put(low+1, label)
+				}
 			}
 		}
 	}
-	if 2*len(out)+5 <= height { // 放得下就隔行
-		spaced := make([]lane, 0, 2*len(out))
-		for _, l := range out {
-			spaced = append(spaced, l, newLane("", width))
-		}
-		out = spaced
+	return l
+}
+
+// waveform 是画好的波形；key 不变时不用重算。
+type waveform struct {
+	key   string
+	lines []string
+}
+
+// drawSound 是机位的声音，有录音的地方有底色。
+func (m *model) drawSound(track string, width, rows int) (out []lane) {
+	p := m.p
+	clips := p.Clips(track)
+	key := fmt.Sprint(m.view, width, rows, p.Levels[track].Declip)
+	for _, c := range clips {
+		key += fmt.Sprint(c.File, c.Zero(), c.Drift)
 	}
-	return m.canvas(out, lineMargin, "orchid")
+	if m.waveforms[track].key != key {
+		loud, err := p.Loudness(background, track, m.view[0], m.view[1], width*2)
+		if err != nil {
+			loud = make([]float64, width*2)
+		}
+		m.waveforms[track] = waveform{key, wave.Braille(loud, rows)}
+	}
+	for i, line := range m.waveforms[track].lines {
+		l, letters := newLane(pick(i == (rows-1)/2, title(track), ""), width), []rune(line)
+		for n, c := range clips {
+			low, high, ok := m.span(c.ToTimeline(0), c.ToTimeline(c.Media.Duration), width)
+			if !ok {
+				continue
+			}
+			for x := low; x < high; x++ {
+				l.cells[x] = cell{string(letters[x]), "glacier on sel"}
+			}
+			if high-low > 1 && n < len(clips)-1 {
+				l.cells[high-1] = cell{"▊", "sel"}
+			}
+		}
+		out = append(out, l)
+	}
+	return out
 }
 
 func (m *model) drawWaves(height int) string {

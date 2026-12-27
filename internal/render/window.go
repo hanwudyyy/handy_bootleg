@@ -25,8 +25,10 @@ var HasWindow = func() bool { _, err := exec.LookPath("mpv"); return err == nil 
 
 // WindowOptions 是 mpv 的参数；测试时换掉。
 var WindowOptions = []string{"--no-config", "--idle=yes", "--force-window=yes", "--keep-open=yes", "--pause=yes", "--hr-seek=yes",
+	"--hr-seek-demuxer-offset=0.01",                     // 正好跳到关键帧时，刚载入后可能越过它停到下一个
 	"--hwdec=auto-safe", "--hwdec-software-fallback=60", // 跳转后头几帧解不出是正常的，不要因此改用软件解码
-	"--focus-on=never", "--ontop=yes", "--autofit=50%", "--auto-window-resize=no"}
+	"--focus-on=never", "--ontop=yes", "--autofit=50%", "--auto-window-resize=no",
+	"--osc=no", "--osd-bar=no"} // 不显示进度条，位置看时间线
 
 // Window 是常驻的 mpv 播放窗口：把整条时间线交给它，直接读原片；播放、跳转和当前位置通过管道来往。
 type Window struct {
@@ -44,6 +46,7 @@ type Window struct {
 	next     *float64 // 上一次跳转还没完成时，接下来要去的地方
 	target   *float64 // 跳转以后还没有播放过：要去的地方，画面停在离它最近的一帧
 	pressed  int      // 在播放窗口里按了几次 a
+	typed    []string // 在播放窗口里按的、要由界面处理的键
 	list     string
 	tracks   map[string]int // 音轨名 → mpv 的编号；载入完成之前为空
 	sound    []Heard
@@ -166,6 +169,8 @@ func (w *Window) receive(r reply) {
 	case r.Event == "client-message":
 		if slices.Equal(r.Args, []string{"next-track"}) {
 			w.pressed++
+		} else if len(r.Args) == 2 && r.Args[0] == "key" {
+			w.typed = append(w.typed, r.Args[1])
 		}
 	case r.Event == "end-file":
 		w.failed = w.failed || r.Reason == "error"
@@ -349,6 +354,23 @@ func (w *Window) Play(on bool) {
 	defer w.mu.Unlock()
 	w.paused = !on
 	w.send(0, "set_property", "pause", !on)
+}
+
+// Forward 让播放窗口在前面时，这些键也交给界面；按住时连续送。
+func (w *Window) Forward(keys ...string) {
+	for _, k := range keys {
+		w.send(0, "keybind", k, "repeatable script-message key "+k)
+	}
+}
+
+// Typed 取出最早按的一个要由界面处理的键；没有时为空。
+func (w *Window) Typed() (key string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.typed) > 0 {
+		key, w.typed = w.typed[0], w.typed[1:]
+	}
+	return key
 }
 
 // Say 在画面上显示一行字。

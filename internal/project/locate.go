@@ -433,6 +433,9 @@ func (m *matcher) place(r Report) {
 	for i := range m.p.Cuts {
 		m.p.Cuts[i].Start += shift
 	}
+	for i := range m.p.Picks {
+		m.p.Picks[i].Start, m.p.Picks[i].End = m.p.Picks[i].Start+shift, m.p.Picks[i].End+shift
+	}
 	worst := 0.0
 	for _, e := range edges {
 		for _, x := range e.points {

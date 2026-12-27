@@ -319,7 +319,7 @@ func (m *model) realign(path string) {
 		}
 		return func() {
 			settings.Remember(path)
-			m.p.Path, m.p.Cuts, m.p.Videos, m.p.Mics = path, p.Cuts, p.Videos, p.Mics
+			m.p.Path, m.p.Cuts, m.p.Picks, m.p.Videos, m.p.Mics = path, p.Cuts, p.Picks, p.Videos, p.Mics
 			m.clip = nil
 			m.reporting = len(p.Files()) > 1
 			m.settle(lang.T("对齐完成"), "mint")

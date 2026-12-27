@@ -17,14 +17,21 @@ func (o Options) copyAll(p *project.Project, output string) bool {
 	return p.CutOnly() && !isSoundOnly(output) && o.Video == nil && o.Sound == nil
 }
 
+func (r Request) checkSpace(ctx context.Context, p *project.Project, split bool) error {
+	if r.DryRun || r.Force {
+		return nil
+	}
+	short, err := shortage(ctx, p, r.Output, r.Options, split)
+	if short != "" {
+		return media.Errorf("%s。确定要继续请加 --force", short)
+	}
+	return err
+}
+
 // Export 导出工程。单段视频且声画都原样复制时走裁剪流程。
 func Export(ctx context.Context, p *project.Project, r Request) error {
-	if !r.DryRun && !r.Force {
-		if short, err := Shortage(ctx, p, r.Output, r.Options); err != nil {
-			return err
-		} else if short != "" {
-			return media.Errorf("%s。确定要继续请加 --force", short)
-		}
+	if err := r.checkSpace(ctx, p, false); err != nil {
+		return err
 	}
 	if !r.copyAll(p, r.Output) {
 		return render(ctx, p, r)
