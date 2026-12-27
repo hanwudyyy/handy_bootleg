@@ -1,12 +1,13 @@
 """命令行和界面共用的流程：导出工程、sync、cut。log 用来接收进度文字。"""
 
 import shlex
+from contextlib import suppress
 from pathlib import Path
 
 from . import align, ffmpeg, render, temp
 from .ffmpeg import SEEK_MARGIN, BootlegError
 from .lang import T
-from .project import Clip, Project, solve
+from .project import Clip, Project, _stamp, solve
 
 
 def _copy_all(project, output, options):
@@ -26,6 +27,50 @@ def export(project, output, overwrite=False, dry_run=False, log=print, run=ffmpe
     return cut(project.videos[0].file, output, options["start"], options["end"], dry_run, overwrite, log, run)
 
 
+def export_picks(project, output, overwrite=False, dry_run=False, log=print, run=ffmpeg.run, force=False, **options):
+    """每个选段导出成一个文件，放在与 output 同名的文件夹里；先检查完全部再开始。返回文件夹。"""
+    project.check()
+    files = project.pick_files(Path(output))
+    folder, sources = files[0][1].parent, [c.file for c in project.files]
+    ffmpeg.check_output(folder, sources, overwrite=folder.is_dir())
+    for _, path in files if folder.is_dir() else ():
+        ffmpeg.check_output(path, sources, overwrite, dry_run)
+    if not dry_run and not force and (short := shortage(project, output, split=True, **options)):
+        raise BootlegError(T("{}。确定要继续请加 --force", short))
+    picks_summary(project, output, **options)
+
+    created = not folder.exists()
+    folder.mkdir(exist_ok=True)
+    try:
+        for i, (pick, path) in enumerate(files, 1):
+            log(T("选段 {:02}/{:02} {}", i, len(files), path.name))
+            numbered = lambda cmd, output, duration, step="": run(cmd, output, duration, f"{i}/{len(files)} {step}")
+            export(project, path, overwrite, dry_run, log, numbered, force=True, **{**options, "start": pick.start, "end": pick.end})
+    finally:
+        if created:
+            with suppress(OSError):
+                folder.rmdir()  # 试运行，或第一个就没做成：不留空文件夹
+    return folder
+
+
+def picks_summary(project, output, **options):
+    """逐段检查导出设置：[(文件名, 起止和时长)]。"""
+    project.check()
+    rows = []
+    for pick, path in project.pick_files(Path(output)):
+        summary(project, path, **{**options, "start": pick.start, "end": pick.end})
+        rows.append((path.name, f"{_stamp(pick.start)} → {_stamp(pick.end)}  ({_stamp(pick.end - pick.start)})"))
+    return rows
+
+
+def picks_needs(project, output, **options):
+    """成片全部保留，中间文件只需留出最大一段的空间。"""
+    project.check()
+    sizes = [needs(project, path, **{**options, "start": pick.start, "end": pick.end})
+             for pick, path in project.pick_files(Path(output))]
+    return sum(size for size, _ in sizes), max(extra for _, extra in sizes)
+
+
 def needs(project, output, **options):
     """估算 (成片, 中间文件) 的字节数。"""
     project.check()
@@ -38,13 +83,15 @@ def needs(project, output, **options):
     return size, extra
 
 
-def shortage(project, output, **options):
-    """空间不够时返回说明，否则返回空文字。都是估算。"""
+def shortage(project, output, split=False, **options):
+    """空间不够时返回说明，否则返回空文字；split 为每个选段一个文件。都是估算。"""
     output = Path(output)
     if not output.parent.is_dir():
         return ""  # 导出时会说明
-    size, extra = needs(project, output, **options)
-    free = render.free_space(output)
+    size, extra = (picks_needs if split else needs)(project, output, **options)
+    free = render.free_space(output.with_suffix("") if split else output)
+    if split:  # 要覆盖的旧文件会让出来
+        free += sum(path.stat().st_size for _, path in project.pick_files(output) if path.is_file())
     return "" if size + extra <= free else (
         T("空间不够：大约需要 {}", render.show_size(size + extra))
         + (T("（其中中间文件 {}，用完就删）", render.show_size(extra)) if extra else "")

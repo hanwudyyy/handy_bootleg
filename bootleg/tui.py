@@ -25,12 +25,15 @@ from .ffmpeg import BootlegError
 from .lang import T
 from .levels import clip_spots
 from .project import (
-    IMAGES, MICS, ORIGINALS, TRACKS, VIDEOS, Clip, Project, parse_time,
+    EARLY, IMAGES, MICS, ORIGINALS, TRACKS, VIDEOS, Clip, Project, parse_time,
 )
 from .widgets import (
-    INDENT, MEDIA, PALETTES, THEMES, Ask, Bar, Canvas, Confirm, Field, Listing, LogView, Menu, Picker, Place,
-    Report, Row, Rows, Segment, Status, Timeline, Underline, Waves, bind, keys, label_width, parse_paths, track_name,
+    INDENT, MEDIA, PALETTES, THEMES, Ask, Bar, Canvas, Confirm, Field, Listing, LogView, Menu, Parts, Picker, Place,
+    Report, Row, Rows, Segment, Status, Timeline, Underline, Waves, bind, brief, keys, label_width, parse_paths,
+    track_name,
 )
+
+MOVES = {"<": -0.2, ">": 0.2, ",": -1, ".": 1, "LEFT": -5, "RIGHT": 5, "Shift+LEFT": -30, "Shift+RIGHT": 30}  # 播放窗口里移动光标的键，秒
 
 PAGES = ("文件", "电平", "时间线", "导出")
 FILES, LEVELS, TIMELINE, EXPORT = range(4)
@@ -49,7 +52,6 @@ KEYS = """\
   tab  shift+tab    下一页、上一页，首尾相接
   ↑ ↓               选择，首尾相接
   ← →               更改当前项；时间线和波形上移动光标
-  shift+← →         每次移动 10 格
   回车              编辑、确定
   0–9               直接输入当前项的数值
   esc               取消编辑；处理中则取消任务
@@ -70,28 +72,26 @@ KEYS = """\
   n                 下一处削波
 
 时间线
-  ↑ ↓               上一处、下一处边界：片段、空档、切换点
+  ↑ ↓               上一处、下一处边界
+  1–4               从光标处切换到该路视频，播放中也可以
+  i  o              从光标处开始、到光标处结束；可标多个选段
+  ,  .              光标在边界上时，边界一起移动
+                    播放中移动刚过的边界；无重编码按关键帧
+  v                 列表：选段、段落
+  回车              编辑选段名称、空档画面、视频源
   n                 下一空档
-  1–4               从光标处切换到该路视频
-  delete            删除光标处生效的切换点
+  delete            删除列表中当前的选段或切换点
 
 电平、时间线
+  ,  .              移动 1 秒，加 shift 为 0.2 秒
+  ← →               移动 5 秒，加 shift 为 30 秒；放大后减小
   + -               缩放
-  ,  .              移动 1 秒
   g                 跳到指定时间
   home  end         开头、结尾
 
 功能键
   F1 按键  F2 上一页  F3 下一页  F4 预览
   F5 对齐  F6 导出    F7 试听对齐"""
-
-
-def brief(seconds, digits=0):
-    """0:12.340、42:10、1:24:45。"""
-    seconds, sign = round(abs(seconds), digits), "-" if round(seconds, digits) < 0 else ""
-    hours, minutes, rest = int(seconds // 3600), int(seconds // 60 % 60), seconds % 60
-    rest = f"{rest:0{digits + 3 if digits else 2}.{digits}f}"
-    return f"{sign}{hours}:{minutes:02}:{rest}" if hours else f"{sign}{minutes}:{rest}"
 
 
 def number(text, unit="dB"):
@@ -180,6 +180,8 @@ class Page(Vertical):
     BINDINGS = [
         bind("plus,equals_sign", "zoom(0.5)"), bind("minus", "zoom(2.0)"), bind("n", "next"),
         bind("comma", "nudge(-1)"), bind("full_stop", "nudge(1)"), bind("g", "jump"),
+        bind("less_than_sign", "nudge(-0.2)"), bind("greater_than_sign", "nudge(0.2)"),
+        bind("i", "trim(0)"), bind("o", "trim(1)"), bind("v", "swap"),
         *(Binding(str(i), f"switch({i})") for i in range(1, len(VIDEOS) + 1)),
         Binding("delete,backspace", "delete"),
     ]
@@ -190,7 +192,15 @@ class Page(Vertical):
 
     def action_nudge(self, seconds):
         if self.query(Canvas):
-            self.app.move_cursor(self.app.cursor_time + seconds)
+            self.app.attempt(self.app.nudge, seconds)
+
+    def action_trim(self, side):
+        if self.id == "page2":
+            self.app.attempt(self.app.trim, side)
+
+    def action_swap(self):
+        if self.id == "page2" and self.app.both:
+            self.app.swap_list()
 
     def action_jump(self):
         if self.query(Canvas):
@@ -209,7 +219,7 @@ class Page(Vertical):
         if self.id == "page0":
             self.app.action_remove()
         elif self.id == "page2":
-            self.app.action_unswitch()
+            self.app.delete_pick() if self.app.listed == "picks" else self.app.action_unswitch()
 
 
 class BootlegApp(App):
@@ -254,7 +264,8 @@ class BootlegApp(App):
     Canvas { text-wrap: nowrap; }
     Timeline { height: auto; }
     Waves { height: 1fr; min-height: 5; margin-bottom: 1; }
-    #scene { height: 2; margin-top: 1; text-wrap: nowrap; text-overflow: ellipsis; }
+    Parts { height: 1fr; text-wrap: nowrap; }
+    #edge { height: 1; dock: bottom; text-wrap: nowrap; text-overflow: ellipsis; }
     .foot { height: 1; margin: 1 0; }
     #page3 .foot { margin-bottom: 0; }
     .foot Static { width: 1fr; text-wrap: nowrap; text-overflow: ellipsis; color: $secondary; }
@@ -300,6 +311,9 @@ class BootlegApp(App):
         self.track = "mic1"  # 电平页选中的音轨
         self.view = (0.0, 1.0)
         self.cursor_time = 0.0
+        self.preferred = "picks"  # 选段、段落都有时，列表显示哪一种
+        self.hinted = None  # 底部的按键是按什么情况写的
+        self.tuned = None  # 刚切换或微调过的边界 (种类, 编号)；播放时光标可能还没到或已经过了它，接着微调的仍是它
         self.output = None  # 用户自己填的导出路径
         self.compression = {}  # 各编码上一次的参数
         self.container = ""  # 只输出音频前的容器
@@ -335,7 +349,8 @@ class BootlegApp(App):
                 yield Rows(id="level")
             with Page(id="page2"):
                 yield Timeline(id="timeline")
-                yield Static(id="scene")
+                yield Parts(id="parts")
+                yield Static(id="edge")
             with Page(id="page3"):
                 with VerticalScroll(can_focus=False):
                     yield Rows(id="options")
@@ -550,8 +565,10 @@ class BootlegApp(App):
             pairs = [("↑↓", T("选择")), (T("回车"), T("对齐") if focus and focus.id == "align" else T("编辑")), ("a", T("添加")),
                      *[(T("空格"), T("试听")), ("tab", T("换页"))] * self.ready, more]
         elif self.page == TIMELINE:
-            pairs = [("←→", T("移动")), ("↑↓", T("边界")), ("+-", T("缩放")),
-                     (T("回车"), T("编辑")), (T("空格"), T("预览")), ("tab", T("换页")), more]
+            pairs = [("1–4", T("切换")) if len(self.project.lanes) > 1 else ("←→", T("移动")), ("↑↓", T("边界")), (",.", T("微调")),
+                     ("io", T("标记") if self.project.picks else T("裁切")),
+                     (T("回车"), T("名称")) if self.listed == "picks" else (T("回车"), T("编辑")) if self.gap else ("+-", T("缩放")),
+                     (T("空格"), T("播放")), more]
         elif isinstance(focus, Waves):
             pairs = [("←→", T("移动")), ("+-", T("缩放")), ("n", T("下一处削波")), (T("空格"), T("试听")), ("tab", T("换页")), more]
         elif isinstance(focus, Button):
@@ -710,6 +727,8 @@ class BootlegApp(App):
         paths = parse_paths(event.text)
         if paths and len(self.screen_stack) == 1:
             self.add_files(paths)
+        elif len(self.screen_stack) == 1 and self.page == TIMELINE and self.project.picks and event.text.strip():
+            self.name_picks(event.text)
 
     def add_files(self, paths):
         if self.refuse_while_busy():
@@ -957,6 +976,7 @@ class BootlegApp(App):
     def move_cursor(self, time, reach=0.0):
         """移动光标；reach 秒以内有空档、又没有正好落在空档里时，落到那个空档的开头。"""
         end = self.project.end
+        self.tuned = self.stepped = None
         self.cursor_time = min(max(0.0, time), end)
         if reach and not self.gap:
             near = [a for a, b, _ in self.project.visuals()
@@ -994,35 +1014,178 @@ class BootlegApp(App):
         return next((i for i, (a, b, _) in enumerate(self.project.visuals(), 1)
                      if a <= time < b or time >= b >= end), 0)
 
-    def show_scene(self):
-        """光标处的内容，两行。"""
+    @property
+    def both(self):
+        """选段和段落都有，列表可以切换。"""
+        return bool(self.project.picks) and len(self.project.parts()) > 1
+
+    @property
+    def listed(self):
+        """列表里是 picks 还是 parts；一段视频、没有选段时没有列表。"""
+        if self.both:
+            return self.preferred
+        return "picks" if self.project.picks else "parts" if len(self.project.parts()) > 1 else ""
+
+    def swap_list(self):
+        self.preferred = "parts" if self.preferred == "picks" else "picks"
+        self.show_scene()
+
+    @property
+    def edge(self):
+        """正在调的边界 (时间, 种类, 编号)：刚切换、标记或微调过的，否则是光标处或前面最近的一处。"""
+        edges, time = self.project.edges(), self.cursor_time
+        if tuned := next((e for e in edges if e[1:] == self.tuned), None):
+            before = max((t for t, *_ in edges if t < tuned[0] - 0.002), default=0.0)
+            after = min((t for t, *_ in edges if t > tuned[0] + 0.002), default=math.inf)
+            if before <= time < after:
+                return tuned
+        last = max((t for t, *_ in edges if t <= time + 1e-6), default=edges[0][0])
+        order = ("part", "in", "out") if self.listed == "parts" else ("in", "out", "part")
+        return min((e for e in edges if last - 0.0005 <= e[0] <= last), key=lambda e: order.index(e[1]))
+
+    @property
+    def row_at(self):
+        """列表里的第几行：光标所在的，或前面最近的。"""
+        starts = [k.start for k in self.project.picks] if self.listed == "picks" else [a for a, *_ in self.project.parts()]
+        _, kind, i = self.edge
+        if self.tuned and (kind == "part") == (self.listed == "parts") and self.edge[1:] == self.tuned:
+            return i
+        return max(0, sum(t <= self.cursor_time + 1e-6 for t in starts) - 1)
+
+    def edge_name(self, kind, i):
+        """(名称, 说明)。"""
+        p = self.project
+        if kind != "part":
+            place = T("开头") if kind == "in" else T("结尾")
+            if p.picks:
+                pick = p.picks[i]
+                return f"{T('选段')} {i + 1:02} {place}", " · ".join(filter(None, (pick.name, brief(pick.end - pick.start))))
+            start, end = p.range
+            cut = start if kind == "in" else p.end - end
+            return place, T("裁切 {}", brief(cut, 3)) if cut > 0.0005 else ""
+        parts = p.parts()
+        a, b, scene, picture = parts[i]
+        if not scene:
+            return T("空档") if p.videos else T("画面"), f"{picture.name if picture else T('黑场')} · {brief(b - a)}"
+        if len(p.lanes) < 2:
+            return T("素材"), scene.clip.file.name
+        last, video = parts[i - 1][2], T("视频 {}", scene.video)
+        if last:
+            video = T("视频 {} → {}", last.video, scene.video)
+        # 切换点挪到关键帧上时，与这一段的开头可能差几秒
+        ours = any(c.video == scene.video and abs(c.start - scene.start) < EARLY and c.start < scene.end for c in p.cuts)
+        return T("切换点") if ours else T("自动切换"), video + self.lost(scene)
+
+    def lost(self, scene):
+        """选的那一路在这里没有画面、自动换成了别的时，写明。"""
+        cut = self.project.cut_at(scene.start)
+        wanted = cut.video if cut else 1
+        return T(" · 视频 {} 无画面", wanted) if scene.video != wanted else ""
+
+    @property
+    def place(self):
+        """光标不在边界上时，它在哪个选段、哪路画面里。"""
         p, time = self.project, self.cursor_time
-        gaps, gap = p.visuals(), self.gap
-        if gap:
-            a, b, picture = gaps[gap - 1]
-            rows = [(T("空档") if p.videos else T("画面"), f"{gap}/{len(gaps)}", f"{brief(a)}–{brief(b)} · {brief(b - a)}"),
-                    (T("填充") if p.videos else T("内容"), picture.name if picture else T("黑场"), "")]
-        else:
-            scene = next((s for s in p.scenes() if s.start <= time < s.end), None) or p.scenes()[-1]
-            rows = [(T("片段"), scene.clip.file.name, f"{brief(scene.start)}–{brief(scene.end)}")]
-            if len(p.lanes) > 1:
-                cut = p.cut_at(time)
-                wanted = cut.video if cut else 1
-                rows.append((T("视频源"), T("视频 {}", scene.video), " · ".join(
-                    ([T("切换点 {}", brief(cut.start, 3))] if cut else [])
-                    + ([T("视频 {} 无画面", wanted)] if scene.video != wanted else []))))
-        self.query_one("#scene").update(Content("\n").join(Content.assemble(
-            ("┃ ", "$line"), ("> " if i else "  ", "bold $orchid"), (set_cell_size(name, label_width()), "$text" if i else "$secondary"),
-            (value, "$mint" if i else "$text"), (f"  {note}", "$muted")) for i, (name, value, note) in enumerate(rows)))
+        pick = next((f"{T('选段')} {i:02} {k.name}".strip() for i, k in enumerate(p.picks, 1) if k.start <= time < k.end), "")
+        scene = next((s for s in p.scenes() if s.start <= time < s.end), None)
+        if scene:
+            name = scene.clip.file.name if len(p.lanes) < 2 else T("视频 {}", scene.video) + self.lost(scene)
+            return " · ".join(filter(None, (pick, name)))
+        picture = p.visuals()[self.gap - 1][2] if self.gap else None
+        return " · ".join(filter(None, (pick, T("空档") if p.videos else "", picture.name if picture else T("黑场"))))
+
+    @property
+    def playing(self):
+        return bool(self.live and self.live.alive and not self.live.paused)
+
+    def show_scene(self):
+        hinted = bool(self.gap), self.listed
+        if self.hinted != hinted:  # 进出空档、换了列表时，底部的按键不同
+            self.hinted = hinted
+            self.show_keys()
+        self.query_one("#parts").display = bool(self.listed)
+        time, kind, i = self.edge
+        name, note = self.edge_name(kind, i) if self.on_edge else ("", self.place)
+        self.query_one("#edge").update(Content.assemble(
+            (brief(time if name else self.cursor_time, 3), "$text"), (f"  {name}" if name else "", "$secondary"), (f"  {note}", "$muted")))
         self.query_one("#timeline").refresh(layout=True)
+        self.query_one("#parts").refresh()
         self.query_one("#waves").refresh()
-        self.query_one("#track").note = self.stamp(time)
+        self.query_one("#track").note = self.stamp(self.cursor_time)
         self.query_one("#track").refresh()
 
+    def tune(self, time, kind, message="", note=""):
+        """kind 这种边界改到了 time：保存。停着时光标跟过去；播放中不打断，光标不动。"""
+        stepped = self.stepped
+        if not self.playing:
+            self.move_cursor(time)
+        self.stepped = stepped
+        self.tuned = next((e[1:] for e in self.project.edges() if e[1] == kind and abs(e[0] - time) < 0.002), None)
+        self.save()
+        self.write((message or f"{self.edge_name(*self.tuned)[0]} {brief(time, 3)}") + note)
+        self.show_scene()
+
+    @property
+    def on_edge(self):
+        """光标停在边界上；播放中光标一直在走，算在刚过去的边界上。"""
+        return self.page == TIMELINE and (self.playing or abs(self.edge[0] - self.cursor_time) < 0.002)
+
+    @property
+    def canvas(self):
+        return self.query_one("#waves" if self.page == LEVELS else "#timeline")
+
+    def nudge(self, seconds):
+        """移动光标；在边界上时移动的是边界，连续按合成一步撤销。放大后每次移动得少，最少五分之一。"""
+        seconds *= max(0.2, self.canvas.scale)
+        if not self.on_edge:
+            self.move_cursor(self.cursor_time + seconds)
+            return
+        _, kind, i = self.edge
+        time = self.project.move_edge(kind, i, seconds)
+        self.stepping = ("edge", kind, i)
+        self.tune(time, kind)
+        self.stepping = None
+
+    def trim(self, side):
+        """从光标处开始（side 为 0）或到光标处结束；在已有的一段之外再标就是新的选段。"""
+        now = self.live.time if self.playing else self.cursor_time
+        time = self.project.mark_out(now) if side else self.project.mark_in(now)
+        self.tune(time, "out" if side else "in", note=self.moved(time - now))
+
+    def delete_pick(self):
+        i = self.row_at
+        self.project.unmark(i)
+        self.tuned = None
+        self.save()
+        self.write(T("已删除选段 {:02}", i + 1))
+        self.show_scene()
+
+    def name_pick(self, i, name):
+        self.project.picks[i].name = " ".join(name.split())
+        self.save()
+        self.show_scene()
+
+    def name_picks(self, text):
+        """粘贴的名单：一行填当前选段，多行从第一段起依次填；去掉行首的编号。"""
+        names = [re.sub(r"^\d+\s*[.、．)）]\s*", "", line.strip()) for line in text.splitlines() if line.strip()]
+        picks = self.project.picks
+        for pick, name in zip(picks[self.row_at:] if len(names) == 1 else picks, names):
+            pick.name = " ".join(name.split())
+        self.save()
+        self.write(T("已填写 {} 个名称", min(len(names), len(picks)))
+                   + (T("，多出 {} 行", len(names) - len(picks)) if len(names) > len(picks) else ""))
+        self.show_scene()
+
+    def moved(self, seconds):
+        return T("  对齐到关键帧，偏移 {:+.2f} 秒", seconds) if abs(seconds) >= 0.02 else ""
+
     def action_scene(self):
-        """回车：编辑光标处的空档、画面或视频源。"""
+        """回车：列着选段时填名称，否则编辑光标处的空档、画面或视频源。"""
         p, gap = self.project, self.gap
-        if gap:
+        if self.listed == "picks":
+            i = self.row_at
+            self.push_screen(Ask(f"{T('选段')} {i + 1:02}", T("名称，用作文件名"), partial(self.name_pick, i), p.picks[i].name))
+        elif gap:
             picture = p.visuals()[gap - 1][2]
             options = [("black", T("黑场"), ""), ("image", T("图片…"), picture.name if picture else "")]
             if not p.videos:
@@ -1053,20 +1216,19 @@ class BootlegApp(App):
         p = self.project
         if video not in p.lanes:
             raise BootlegError(T("没有视频 {}", video))
-        time = p.switch(self.cursor_time, video)
-        moved = time - self.cursor_time
-        self.save()
-        self.write(T("切换点 {}  视频 {}", brief(time, 3), video)
-                   + (T("  对齐到关键帧，偏移 {:+.2f} 秒", moved) if abs(moved) >= 0.02 else ""))
-        self.move_cursor(time + 1e-6)
+        now = self.live.time if self.playing else self.cursor_time
+        time = p.switch(now, video)
+        self.tune(time, "part", T("切换点 {}  视频 {}", brief(time, 3), video) + self.moved(time - now))
 
     def action_unswitch(self):
-        p = self.project
-        cut = p.cut_at(self.cursor_time) if len(p.lanes) > 1 else None
+        p, time = self.project, self.cursor_time
+        if self.tuned and self.tuned == self.edge[1:]:  # 刚切换过，光标可能还没到
+            time = max(time, self.edge[0])
+        cut = p.cut_at(time) if len(p.lanes) > 1 else None
         if cut is None:
             self.write(T("光标处没有切换点"))
             return
-        p.unswitch(self.cursor_time)
+        p.unswitch(time)
         self.save()
         self.write(T("已删除切换点 {}", brief(cut.start, 3)))
         self.show_scene()
@@ -1192,10 +1354,13 @@ class BootlegApp(App):
             Row(label=T("容器")),
             Row("format", T("格式"), p.extension.upper()) if p.sound_only else
             self.choice("format", T("格式"), [(f, f.upper()) for f in FORMATS], p.format, partial(self.set_export, "format")),
+            self.choice("merge", T("输出"), [(False, T("逐段")), (True, T("合并范围"))], e.merge, partial(self.set_export, "merge"),
+                        T("{} 个文件 · 共 {}", len(p.picks), brief(sum(k.end - k.start for k in p.picks))) if p.split else
+                        f"{brief(p.range[0])}–{brief(p.range[1])}") if p.picks else
             Row("range", T("范围"), f"{brief(parse_time(e.start or '0'))}–{brief(parse_time(e.end) if e.end else p.end)}",
                 enter=lambda: self.edit("options", f"{e.start or '0:00'} - {e.end or brief(p.end)}", self.set_range), typed=True),
-            Row("output", T("路径"), short(self.target), enter=lambda: self.edit(
-                "options", str(self.target), self.set_output)),
+            Row("output", T("路径"), short(self.target.with_suffix("")) + "/" if p.split else short(self.target), enter=lambda: self.edit(
+                "options", str(self.target.with_suffix("") if p.split else self.target), self.set_output)),
         ])
         self.show_estimate()
 
@@ -1362,15 +1527,16 @@ class BootlegApp(App):
         p = self.project
         try:
             options = self.export_options()
-            pipeline.summary(p, **options)  # 检查设置
-            size, extra = pipeline.needs(p, **options)
+            check, needs = (pipeline.picks_summary, pipeline.picks_needs) if p.split else (pipeline.summary, pipeline.needs)
+            check(p, **options)  # 检查设置
+            size, extra = needs(p, **options)
         except BootlegError as e:
             self.query_one("#estimate").update(Content.assemble((str(e), "$coral")))
             return
         parts = [T("约 {}", render.show_size(size))]
         if options.get("video") and p.videos:
-            start, stop = options["start"] or 0.0, min(options["end"] or p.end, p.end)
-            seconds = render.encode_time(p, start, stop, Video(**options["video"]), options["fast"])
+            ranges = [(k.start, k.end) for k in p.picks] if p.split else [(options["start"] or 0.0, min(options["end"] or p.end, p.end))]
+            seconds = sum(render.encode_time(p, *span, Video(**options["video"]), options["fast"]) for span in ranges)
             parts.append(T("约 {:.1f} 小时", seconds / 3600) if seconds >= 7200 else
                          T("约 {} 分钟", round(seconds / 60)) if seconds >= 90 else T("约 {} 秒", max(1, round(seconds))))
         if extra >= 1e8:
@@ -1462,6 +1628,8 @@ class BootlegApp(App):
         if "\\" in text and (folder := Path(text.replace("\\", ""))).is_dir():  # 从访达拖入的文件夹
             path = folder
         path = path.absolute()
+        if self.project.split and path.suffix.lower()[1:] not in (*FORMATS, "wav", "flac", "m4a"):  # 填的是文件夹
+            path = path.with_name(f"{path.name}.{self.project.extension}")
         if path.is_dir():
             path /= self.project.default_output.name
         suffix = path.suffix.lower()[1:]
@@ -1488,18 +1656,20 @@ class BootlegApp(App):
             if (p.cut_only and not p.sound_only and not p.export.video and not p.export.sound
                     and options["start"] is None and options["end"] is None):
                 raise BootlegError(T("未设定范围，输出与源文件相同"))
-            pipeline.summary(p, **options)  # 先发现设置错误，免得白问一次覆盖
+            (pipeline.picks_summary if p.split else pipeline.summary)(p, **options)  # 先发现设置错误，免得白问一次覆盖
         except BootlegError as e:
             self.write(str(e), "coral")
             return
-        if output.exists() and not await self.push_screen_wait(
-                Confirm(T("文件已存在，是否覆盖？\n{}", short(output)), T("覆盖"))):
+        old = [path for _, path in p.pick_files(output) if path.exists()] if p.split else []
+        if (old or not p.split and output.exists()) and not await self.push_screen_wait(Confirm(
+                T("{} 个文件已存在，是否覆盖？\n{}", len(old), short(old[0].parent)) if old else
+                T("文件已存在，是否覆盖？\n{}", short(output)), T("覆盖"))):
             return
-        lack = pipeline.shortage(p, **options)
+        lack = pipeline.shortage(p, split=p.split, **options)
         if lack and not await self.push_screen_wait(Confirm(lack, T("仍然导出"))):
             return
         if not self.busy:
-            self.start_job(T("导出"), lambda log, on_progress: pipeline.export(
+            self.start_job(T("导出"), lambda log, on_progress: (pipeline.export_picks if p.split else pipeline.export)(
                 p, overwrite=True, log=log, run=self.runner(on_progress), force=True, **options), self.exported)
 
     def exported(self, output):
@@ -1593,6 +1763,7 @@ class BootlegApp(App):
         if self.live:  # 上一个窗口刚被关掉
             self.live.close()
         self.live, self.presses, self.stale = live, 0, True
+        live.forward("1", "2", "3", "4", "i", "o", *MOVES)
         live.play()
         self.ticker.resume()
         self.write(T("预览    空格暂停，a 切换音轨，左右方向键快进快退，q 关闭"))
@@ -1622,6 +1793,13 @@ class BootlegApp(App):
                 self.update_window(live, copy.deepcopy(self.project), self.preview_folder.name, options)
             except BootlegError:  # 混音还没设置完，先不变
                 pass
+        while live.typed and len(self.screen_stack) == 1 and not self.editing:
+            key = live.typed.pop(0)
+            if key.isdigit():
+                self.attempt(self.switch, int(key))
+            else:
+                move = self.canvas.action_move if "T" in key else self.nudge  # 方向键
+                self.attempt(*{"i": (self.trim, 0), "o": (self.trim, 1)}.get(key) or (move, MOVES[key]))
         # 正在选择或输入时光标不动，切换点才会落在打开选单时的位置
         time = live.moved
         if time is not None and time != self.cursor_time and len(self.screen_stack) == 1 and not self.editing:

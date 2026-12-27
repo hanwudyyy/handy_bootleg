@@ -189,6 +189,9 @@ async def test_audio_only_flow(files):
         await pick(app, pilot, "并入上一段")
         assert len(app.project.pictures) == 2 and app.gap == 2
         assert_palette(app)
+        app.move_cursor(10)  # 不在边界上，底部写明是哪张画面
+        await pilot.pause()
+        assert str(app.query_one("#edge").render()) == "0:10.000  poster.png"
 
         app.go(tui.EXPORT)
         await change(app, pilot, "vcodec", "H.264")

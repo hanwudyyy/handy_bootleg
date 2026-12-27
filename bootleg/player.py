@@ -19,8 +19,10 @@ SILENT = {"sample_fmt": "s16", "sample_rate": 48000, "channels": 2}
 PCM = {"u8": "pcm_u8", "s16": "pcm_s16le", "s32": "pcm_s32le", "flt": "pcm_f32le", "dbl": "pcm_f64le"}
 FILL_SECONDS, FILL_FPS = 60, 10  # 黑场和图片做成一小段视频，不够长就重复
 OPTIONS = ["--no-config", "--idle=yes", "--force-window=yes", "--keep-open=yes", "--pause=yes", "--hr-seek=yes",
+           "--hr-seek-demuxer-offset=0.01",  # 正好跳到关键帧时，刚载入后可能越过它停到下一个
            "--hwdec=auto-safe", "--hwdec-software-fallback=60",  # 跳转后头几帧解不出是正常的，不要因此改用软件解码
-           "--focus-on=never", "--ontop=yes", "--autofit=50%", "--auto-window-resize=no"]
+           "--focus-on=never", "--ontop=yes", "--autofit=50%", "--auto-window-resize=no",
+           "--osc=no", "--osd-bar=no"]  # 不显示进度条，位置看时间线
 
 
 def available():
@@ -164,6 +166,7 @@ class Player:
         self.target = None  # 跳转以后还没有播放过：要去的地方，画面停在离它最近的一帧
         self.failed = False
         self.pressed = 0  # 在播放窗口里按了几次 a
+        self.typed = []  # 在播放窗口里按的、要由界面处理的键
         self.list = self.sound = self.tracks = None
         self.lock, self.sending = threading.RLock(), threading.Lock()  # 播放列表很长，发到一半时别的命令不能插进来
         self.aligned = None  # 混音里的各条音轨是从哪一刻对齐的
@@ -211,6 +214,8 @@ class Player:
                 self.seek(data)
         elif event == "client-message" and message["args"] == ["next-track"]:
             self.pressed += 1
+        elif event == "client-message" and message["args"][0] == "key":
+            self.typed.append(message["args"][1])
         elif event == "end-file" and message.get("reason") == "error":
             self.failed = True
         elif event == "file-loaded":
@@ -322,6 +327,11 @@ class Player:
     def play(self, on=True):
         self.paused = not on
         self.send("set_property", "pause", not on)
+
+    def forward(self, *keys):
+        """播放窗口在前面时，这些键也交给界面；按住时连续送。"""
+        for key in keys:
+            self.send("keybind", key, f"repeatable script-message key {key}")
 
     def say(self, text):
         self.send("show-text", text, 1500)

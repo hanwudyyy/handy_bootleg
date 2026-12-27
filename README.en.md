@@ -60,10 +60,16 @@ There are four pages; switch with Tab / Shift+Tab. Everything can be done from t
    A selected file shows its start position, format and number of matching windows. Space plays an alignment check; Enter reassigns it, sets its start position or removes it from the project.
    Files that could not be matched are marked Unmatched; set the start position or remove them before continuing.
 2. **Levels**: waveforms of the left and right channels, with clipping in red. Gain, balance and declipping are adjusted below: ←→ changes by 0.5 dB, typing a digit replaces the value, A sets it to auto.
-3. **Timeline**: where the video and each mic start and end. Switch between videos here when there are several; see [Several cameras](#several-cameras).
+3. **Timeline**: the output, each video and the sound of each mic on top. Below, a list appears as needed: parts when there are multiple videos or gaps, and selections when there are any; when both exist, switch with V. With one video and no selections, there is no list.
+   ↑↓ move to the previous or next boundary: every part, and the start or end of each selection; the cursor follows. The bottom line shows the exact time of the cursor and the boundary it is on, or the selection and video it is in. Switch between videos here when there are several; see [Several cameras](#several-cameras).
+   The cursor moves in four steps: Shift+`,` `.` 0.2 s, `,` `.` 1 s, ←→ 5 s, Shift+←→ 30 s. When zoomed in so that one cell is less than 5 s, the steps shrink in proportion and ←→ moves exactly one cell. The keys also work in the player window.
+   When the cursor is on a boundary, `,` `.` (with or without Shift) move the boundary with it; during playback they move the boundary just passed, without interrupting playback.
+   Without re-encoding, selection starts and switches stay on keyframes and move by at least one keyframe; re-encoded or converted video and the end move by the steps above.
+   I and O can mark multiple places, including during playback. One mark trims the start and end; the second mark creates a selection. Within a selection, I and O change its start and end; between selections, I starts a new selection and O extends the previous one. Enter fills in the name; pasting multiple lines fills all names in order. Delete removes the current selection.
    With the cursor in a gap, drag an image in, or press Enter to choose black or an image. The same image can be used in several places. When gaps share one cell, N steps through them.
    Without video, set the pictures here: move the cursor, press Enter, choose Split at the cursor, then drag in an image. Several images can be used.
 4. **Export**: three groups, Video, Audio and Container; see [Re-encoding](#re-encoding) and [Output formats](#output-formats). ←→ changes a value and Enter lists all choices. Grey parameters describe the source and cannot be changed. A system notification appears when the export is done.
+   When there are selections, an additional Output row offers Separate files (one per selection in one folder, named `01 name.mov`; encoding and level settings are shared) or One file (from the start of the first selection to the end of the last, retaining unselected parts in between).
    - **Video**: the codec is No re-encoding (default, copied), H.265, H.264 or Off. With H.265 or H.264 you can change the encoder, bit depth, resolution, frame rate and bitrate. When the clips differ in format, the files to be converted are listed.
    - **Audio**: PCM, lossless compression (FLAC in MKV, ALAC in MOV and MP4) or AAC, in the format of the source by default. With a single video and no recording, the sound can also be copied.
    - **Container**: MOV (default), MKV or MP4. When Video is Off, the audio codec decides: PCM gives WAV, FLAC gives FLAC, ALAC and AAC give M4A.
@@ -71,8 +77,8 @@ There are four pages; switch with Tab / Shift+Tab. Everything can be done from t
 | Key | Action |
 |---|---|
 | Tab, Shift+Tab | Cycle forward or backward through pages. Each page remembers its focus. Tab does not submit dialogs |
-| ↑ ↓ | Cycle through items. On the timeline, jump to the previous or next clip boundary, gap boundary or camera switch |
-| ← → | Change the current item; move the cursor on the timeline and waveform, 10 cells at a time with Shift |
+| ↑ ↓ | Cycle through items. On the timeline, move to the previous or next boundary |
+| ← → | Change the current item; move the cursor on the timeline and waveform by 5 s, or 30 s with Shift; less when zoomed in |
 | Enter | Edit or confirm. Numeric values are selected when editing starts |
 | 0–9 | Replace gain, channel balance, video bitrate, mix gain or export range. Press Enter to confirm |
 | Space | On the Files page, check the alignment: 5 seconds each at the start, middle and end, original on the left, recording on the right; no echo means they are aligned. On other pages, play and pause at the cursor; see [Preview](#preview). In the player, A switches tracks and Q closes |
@@ -80,10 +86,12 @@ There are four pages; switch with Tab / Shift+Tab. Everything can be done from t
 | Ctrl+Z | Undo, repeatable; consecutive ←→ on one item count as one step. Changes made before the interface was closed cannot be undone |
 | A | Files: add files; Levels: set the current item to auto |
 | N | Timeline: next gap (next picture when there is no video); Levels: next clipping |
-| 1–4 | Timeline: switch to that video from the cursor |
-| Delete | Files: remove from the project, keeping the file; Timeline: remove the switch in effect at the cursor |
+| 1–4 | Timeline: switch to that video from the cursor, also during playback |
+| I, O | Timeline: mark the start or end of a selection; one mark trims the output |
+| V | Timeline: switch between the selection and part lists |
+| Delete | Files: remove from the project, keeping the file; Timeline: remove the current selection or switch |
 | + - | Timeline and Levels: zoom |
-| `,` `.` | Timeline and Levels: move back or forward one second |
+| `,` `.` | Timeline and Levels: move the cursor by 1 s, or 0.2 s with Shift; on the timeline, a boundary under the cursor moves with it |
 | G | Timeline and Levels: jump to a time such as `42:10` or `1:02:03.5` |
 | T | Appearance: system, dark, light |
 | L | Log |
@@ -209,6 +217,8 @@ bootleg export show.toml -o final.mkv --audio mic1 --attach original mic2       
 bootleg export show.toml -o final.mkv --mix mic1=0 mic2=-3
 ```
 
+- With selections, `bootleg export show.toml` exports one file per selection by default; `--merge` merges them into one file. Giving `--start` or `--end` exports one file.
+- `bootleg info show.toml` lists the selections. There is currently no command to mark selections; mark them in the interface, or write `[[pick]]` in the project file with `start` and `end` in seconds and `name` as the name.
 - **Range**: from the start of the first clip to the end of the last (without video, the range of all recordings). `--start` / `--end` trim it further; the start also moves back to a keyframe.
 - **Breaks in the recording** are silent by default; `--fill original` fills them with the video's original sound (with several videos, the next one is used where video 1 has no sound).
 - **Automatically split recordings**: when a recorder splits one show into consecutive files, this is detected and the files are joined sample-accurately, without audible seams.
@@ -239,7 +249,8 @@ bootleg switch show.toml 14:10 --remove    # remove the switch in effect at 14:1
 ```
 
 - **Video 1 is used by default**. Where it has no picture, another video that has one is used; only where none has one is there a gap.
-- **A picture can only start at a keyframe**: the switch moves to the nearest keyframe of the new video, usually less than half a second away; the interface and the command line show the actual time.
+- **Switching during playback**: press 1–4 while playing to switch at the playback position without interrupting it; if you were late, move the switch earlier with `,`. The keys also work in the player window.
+- **A picture can only start at a keyframe** (except when re-encoding): the switch moves to the nearest keyframe of the new video, usually less than half a second away; the interface and the command line show the actual time.
   When another video fills in automatically, the previous one ends slightly early, at a keyframe of the other, with no black in between. It ends at most 5 seconds early when keyframes are far apart;
   beyond that, the next keyframe is used and the time in between is treated as a gap.
 - **Open-GOP keyframes cannot be used as a start** (players would show the surrounding frames in the wrong order). A more distant one is used; if there is none, the switch is not made and a message is shown.

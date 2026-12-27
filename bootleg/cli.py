@@ -6,7 +6,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from rich.cells import set_cell_size
+from rich.cells import cell_len, set_cell_size
 
 from . import compress, ffmpeg, findings, lang, levels, pipeline, player, project, render, settings, wave
 from .lang import T
@@ -25,6 +25,8 @@ def format_time(seconds):
 
 
 def print_info(path):
+    if Path(path).suffix.lower() == ".toml":
+        return print_project(project.load(path))
     media = ffmpeg.probe(path)
     print(media.path)
     print(T("  容器  {}", media.format))
@@ -182,6 +184,7 @@ def _add_project_commands(commands):
                         help=T("附带的其他音轨，可在播放器里切换；none 为不附带"))
     export.add_argument("--start", type=parse_time, metavar="TIME", help=T("起始时间，以时间线为准"))
     export.add_argument("--end", type=parse_time, metavar="TIME", help=T("结束时间，以时间线为准"))
+    export.add_argument("--merge", action="store_true", help=T("从第一段开头到最后一段结尾导出成一个文件"))
     export.add_argument("--dry-run", action="store_true", help=T("只打印 ffmpeg 命令"))
     export.add_argument("-y", "--overwrite", action="store_true", help=T("覆盖已有输出文件"))
     export.add_argument("--force", action="store_true", help=T("磁盘空间不够时仍然继续"))
@@ -304,6 +307,10 @@ def print_project(p):
                         video, format_time(max(0, clip.position)), format_time(clip.end), clip.file.name, clip.matching))
         print(T("成片"))
     print_scenes(p)
+    if p.picks:
+        print(T("选段"))
+        for i, pick in enumerate(p.picks, 1):
+            print(f"  {i:02}  {format_time(pick.start)} → {format_time(pick.end)}  {pick.name}".rstrip())
     for track in p.tracks:
         print(f"{T(project.TRACK_NAMES[track])} {track}")
         if track not in project.ORIGINALS:
@@ -426,10 +433,14 @@ def run_project_command(command, args):
         _compression(p, args)
         options = _options(p, args)
         output = Path(args["output"] or p.default_output)
+        split = p.split and not args["merge"] and args["start"] is None and args["end"] is None
         levels.measure_all(p)
-        for name, text in pipeline.summary(p, output, **options):
-            print(f"{set_cell_size(name, 12 if lang.current == 'en' else 8)}{text}")
-        pipeline.export(p, output, args["overwrite"], args["dry_run"], force=args["force"], **options)
+        export, summary = (pipeline.export_picks, pipeline.picks_summary) if split else (pipeline.export, pipeline.summary)
+        rows = summary(p, output, **options)
+        width = max(cell_len(name) for name, _ in rows) + 2 if split else 12 if lang.current == "en" else 8
+        for name, text in rows:
+            print(f"{set_cell_size(name, width)}{text}")
+        export(p, output, args["overwrite"], args["dry_run"], force=args["force"], **options)
 
 
 def change_clip(p, file, track, position, remove):

@@ -1,6 +1,6 @@
 """界面用的配色、控件和弹窗。页面内容和操作在 tui.py。
 
-每种颜色只管一件事：lavender 标题和视频，glacier 音频，orchid 按键正在作用的地方（指针、箭头、光标、当前按钮），
+每种颜色只管一件事：lavender 标题和视频（iris 是它深一档，相邻的视频源用来区分），glacier 音频，orchid 按键正在作用的地方（指针、箭头、光标、当前按钮），
 mint 当前的值、已勾选、完成，amber 需要注意，coral 错误和削波。
 """
 
@@ -42,10 +42,10 @@ SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 PALETTES = {
     "dark": dict(canvas="#141318", surface="#1E1C25", line="#393442", text="#EAE6F0", secondary="#A19BAE",
-                 muted="#706A7E", lavender="#B69CFF", orchid="#F18BC3", mint="#82D8B5", amber="#E9BF80",
+                 muted="#706A7E", lavender="#B69CFF", iris="#8E78CC", orchid="#F18BC3", mint="#82D8B5", amber="#E9BF80",
                  coral="#F08091", glacier="#8DBCE8", sel="#2A2635", ink="#141318"),
     "light": dict(canvas="#F7F4EF", surface="#EDE9E5", line="#D5CEDA", text="#312B3A", secondary="#5F576B",
-                  muted="#82798C", lavender="#7952BD", orchid="#B44483", mint="#287D60", amber="#94621C",
+                  muted="#82798C", lavender="#7952BD", iris="#5B3A96", orchid="#B44483", mint="#287D60", amber="#94621C",
                   coral="#B94259", glacier="#386DA5", sel="#E9E0F4", ink="#F7F4EF"),
 }
 THEMES = [
@@ -447,8 +447,8 @@ class Canvas(Widget, can_focus=True):
     """共用光标和缩放的绘图区。子类的 lines() 返回 [(左侧文字, 逐格内容, 逐格样式)]。"""
 
     BINDINGS = [
-        Binding("left", "move(-1)"), Binding("right", "move(1)"),
-        Binding("shift+left", "move(-10)"), Binding("shift+right", "move(10)"),
+        Binding("left", "move(-5)"), Binding("right", "move(5)"),
+        Binding("shift+left", "move(-30)"), Binding("shift+right", "move(30)"),
         Binding("home", "move(-1000000)"), Binding("end", "move(1000000)"),
     ]
 
@@ -464,9 +464,14 @@ class Canvas(Widget, can_focus=True):
         start, end = self.app.view
         return int((time - start) / (end - start) * self.columns)
 
-    def action_move(self, steps):
+    @property
+    def scale(self):
+        """放大到一格不足 5 秒时，各档按比例缩小：左右键一次正好一格。"""
         start, end = self.app.view
-        self.app.move_cursor(self.app.cursor_time + steps * (end - start) / self.columns, self.reach)
+        return min(1.0, (end - start) / self.columns / 5)
+
+    def action_move(self, seconds):
+        self.app.move_cursor(self.app.cursor_time + seconds * self.scale)
 
     def on_click(self, event):
         start, end = self.app.view
@@ -488,8 +493,11 @@ class Canvas(Widget, can_focus=True):
         text = self.app.stamp(self.app.cursor_time)
         put(time[0], max(0, min(width - len(text), cursor - len(text) // 2)), text)
         put(axis[0], 0, wave.axis(*self.app.view, width))
+        return self.paint([*rows, ("", time[0], [self.cursor_style] * width), ("", *axis)])
+
+    def paint(self, rows):
         out = []
-        for label, line, styles in (*rows, ("", time[0], [self.cursor_style] * width), ("", *axis)):
+        for label, line, styles in rows:
             parts = [(set_cell_size(label, self.margin), "$secondary")]
             for ch, style in zip(line, styles):
                 if parts[-1][1] == style:
@@ -500,8 +508,26 @@ class Canvas(Widget, can_focus=True):
         return Content("\n").join(out)
 
 
+STEPS = (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600)  # 秒；刻度的间隔
+
+
+def brief(seconds, digits=0):
+    """0:12.340、42:10、1:24:45。"""
+    seconds, sign = round(abs(seconds), digits), "-" if round(seconds, digits) < 0 else ""
+    hours, minutes, rest = int(seconds // 3600), int(seconds // 60 % 60), seconds % 60
+    rest = f"{rest:0{digits + 3 if digits else 2}.{digits}f}"
+    return f"{sign}{hours}:{minutes:02}:{rest}" if hours else f"{sign}{minutes}:{rest}"
+
+
 class Timeline(Canvas):
+    """刻度，输出，各路视频，各个机位的声音；放大时最后一行标出现在看的是全长的哪一部分。"""
+
     BINDINGS = [Binding("enter", "app.scene"), Binding("up", "edge(-1)"), Binding("down", "edge(1)")]
+
+    def __init__(self, *args, **options):
+        super().__init__(*args, **options)
+        self.room = 0  # 这一页有多高，排版时得知；画的时候要用同一个数
+        self.waves = {}  # {音轨: (画的是什么, 各行)}，光标移动时不用重算
 
     @property
     def reach(self):
@@ -509,43 +535,141 @@ class Timeline(Canvas):
         start, end = self.app.view
         return (end - start) / self.columns / 2
 
-    def lines(self, p, width):
-        out, several = [], len(p.lanes) > 1
-        for video, clips in p.lanes.items() if several else ():
-            lane = blank(width)
-            for clip in clips:
-                self.block(*lane, clip.position, clip.end, clip.file.stem, "sel", "text")
-            out.append((T("视频 {}", video), *lane))
-        line, styles = blank(width)
-        for scene in p.scenes():
-            self.block(line, styles, scene.start, scene.end,
-                       T("视频 {}", scene.video) if several else scene.clip.file.stem, "lavender", "ink")
-        here = self.app.gap
-        for number, (a, b, picture) in enumerate(p.visuals(), 1):
-            if picture:
-                self.block(line, styles, a, b, picture.name, "line", "text")
-            elif span := self.span(a, b):
-                low, high = span
-                line[low:high] = "╌" * (high - low)
-                styles[low:high] = ["$text" if number == here else "$muted"] * (high - low)
-        out.append((T("输出") if several else T("视频") if p.videos else T("画面"), line, styles))
-        for track in p.tracks:
-            if track not in ORIGINALS:
-                lane = blank(width)
-                for clip in p.clips(track):
-                    self.block(*lane, clip.to_timeline(0), clip.to_timeline(clip.media.duration),
-                               clip.file.stem, "sel", "glacier")
-                out.append((track_name(track), *lane))
-        if self.size.height > len(out) + 2:  # 放得下就隔行，见 get_content_height
-            out = [row for lane in out for row in (lane, ("", *blank(width)))]
-        return out
+    def plan(self, height):
+        """(每个机位几行, 轨道之间是否空一行)：先保证下面的列表有几行，再给波形和间隔；列表放得下，多出来的都给波形。"""
+        p, listed = self.app.project, self.app.query_one("#parts").count
+        mics = sum(t not in ORIGINALS for t in p.tracks)
+        lanes = 1 + len(p.lanes) * (len(p.lanes) > 1)
+        spare = max(0, height - 2 - lanes - mics - min(listed, 6))
+        rows = 1 + min(2, spare // mics) if mics else 0
+        spare -= (rows - 1) * mics if mics else 0
+        spaced = spare >= lanes + mics  # 各轨道之间，以及与列表之间
+        if spaced and mics:
+            rows += min(6, max(0, spare - lanes - mics - max(0, listed - 5)) // mics)
+        return rows, spaced
 
     def get_content_height(self, container, viewport, width):
         if not self.app.ready:
             return 1
         p = self.app.project
-        count = max(1, len(p.lanes) + (len(p.lanes) > 1)) + sum(t not in ORIGINALS for t in p.tracks)
-        return 2 * count + 2 if 2 * count + 5 <= container.height else count + 2
+        self.room = container.height
+        rows, spaced = self.plan(self.room)
+        mics = sum(t not in ORIGINALS for t in p.tracks)
+        lanes = 1 + len(p.lanes) * (len(p.lanes) > 1)
+        return 2 + lanes + mics * rows + (lanes + mics) * spaced
+
+    def render(self):
+        if not self.app.ready or self.size.height < 4:
+            return Content("")
+        p, width = self.app.project, self.columns
+        rows, spaced = self.plan(self.room)
+        out = [self.output(p, width)]
+        for video, clips in p.lanes.items() if len(p.lanes) > 1 else ():
+            lane = blank(width)
+            for clip in clips:
+                self.block(*lane, clip.position, clip.end, clip.file.stem, "sel", "text")
+            out.append([(T("视频 {}", video), *lane)])
+        out += [self.sound(p, track, width, rows) for track in p.tracks if track not in ORIGINALS]
+        lines = [row for i, lane in enumerate(out) for row in [("", *blank(width))] * (spaced and i > 0) + lane]
+        cursor = min(width - 1, max(0, self.column(self.app.cursor_time)))
+        for _, line, styles in lines:
+            self.mark(line, styles, cursor)
+        return self.paint([self.ticks(width, cursor), *lines, self.whole(p, width)])
+
+    def mark(self, line, styles, at):
+        """光标：空处画细线；正好在名称的字上时只反衬那个字。"""
+        at -= line[at] == ""  # 全角字的后一半
+        ground = styles[at].partition(" on ")[2]
+        if line[at] in " ▊╌" or "⠀" <= line[at] <= "⣿":
+            line[at] = "│"
+            styles[at] = "$orchid" if not ground else f"${'ink' if ground in ('$lavender', '$iris') else 'orchid'} on {ground}"
+        else:
+            styles[at] = "$ink on $orchid"
+
+    def ticks(self, width, cursor):
+        """整分、整秒的刻度，和光标处的时间。"""
+        start, end = self.app.view
+        line, styles = blank(width, "$muted")
+        step = next((s for s in STEPS if s / (end - start) * width >= 11), STEPS[-1])
+        for time in range(-int(-start // step) * step, int(end) + 1, step):
+            text = f"╷{brief(time)}"
+            if self.column(time) + len(text) <= width:
+                put(line, self.column(time), text)
+        text = f" {self.app.stamp(self.app.cursor_time)} "
+        at = max(0, min(width - len(text), cursor - len(text) // 2))
+        while at and line[at - 1] not in " ":  # 不留下半截刻度
+            at -= 1
+            line[at] = " "
+        at = max(0, min(width - len(text), cursor - len(text) // 2))
+        rest = at + len(text)
+        while rest < width and line[rest] not in " ╷":
+            line[rest] = " "
+            rest += 1
+        put(line, at, text)
+        styles[at:at + len(text)] = ["$orchid"] * len(text)
+        return "", line, styles
+
+    def whole(self, p, width):
+        line, styles = blank(width, "$line")
+        start, end = self.app.view
+        if end - start > p.end - 0.001:
+            return "", line, styles
+        line[:] = "─" * width
+        low = min(width - 1, int(start / p.end * width))
+        high = max(low + 1, round(end / p.end * width))
+        line[low:high], styles[low:high] = "━" * (high - low), ["$secondary"] * (high - low)
+        at = min(width - 1, int(self.app.cursor_time / p.end * width))
+        line[at], styles[at] = "┃", "$orchid"
+        return T("全长"), line, styles
+
+    def output(self, p, width):
+        """成片的每一段，或每个选段，标着列表里的编号；不导出的部分是暗的。"""
+        several, listed = len(p.lanes) > 1, self.app.listed
+        line, styles = blank(width)
+        for scene in p.scenes():
+            self.block(line, styles, scene.start, scene.end, "", "sel", "muted")
+        parts, labels = p.parts(), {}
+        for start, end, title in [(k.start, k.end, f"{n} {k.name}".strip()) for n, k in numbered(p.picks)] or [(*p.range, "")]:
+            for i, (a, b, scene, picture) in enumerate(parts):
+                a, b = max(a, start), min(b, end)
+                if b - a < 0.001:
+                    continue
+                name = scene.clip.file.stem if scene and not several else picture.name if picture else ""
+                number = str(i + 1) if listed == "parts" and labels.setdefault(i, start) == start else ""
+                if listed == "picks":
+                    number, _, name = title.partition(" ")
+                    title = ""
+                if scene:
+                    self.block(line, styles, a, b, name, "iris" if scene.video % 2 == 0 else "lavender", "ink", number)
+                elif picture:
+                    self.block(line, styles, a, b, name, "line", "text", number)
+                elif span := self.span(a, b):
+                    low, high = span
+                    line[low:high] = "╌" * (high - low)
+                    styles[low:high] = ["$secondary"] * (high - low)
+                    label = number or ("" if listed else T("黑场"))  # 没有列表时，写明是什么画面
+                    if label and high - low > cell_len(label) + 1:
+                        put(line, low + 1, label)
+        return [(T("输出") if several else T("视频") if p.videos else T("画面"), line, styles)]
+
+    def sound(self, p, track, width, rows):
+        """机位的声音，有录音的地方有底色。"""
+        clips = p.clips(track)
+        key = (self.app.view, width, rows, p.levels[track].declip, [(c.file, c.zero, c.drift) for c in clips])
+        if self.waves.get(track, [None])[0] != key:
+            lines = list(wave.braille(levels.loudness(p, track, *self.app.view, width * 2), rows))
+            self.waves[track] = key, lines
+        out = []
+        for i, row in enumerate(self.waves[track][1]):
+            line, styles = blank(width)
+            for clip in clips:
+                if span := self.span(clip.to_timeline(0), clip.to_timeline(clip.media.duration)):
+                    low, high = span
+                    line[low:high], styles[low:high] = row[low:high], ["$glacier on $sel"] * (high - low)
+                    if high - low > 1 and clip is not clips[-1]:
+                        line[high - 1], styles[high - 1] = "▊", "$sel"
+            out.append((track_name(track) if i == (rows - 1) // 2 else "", line, styles))
+        return out
 
     def span(self, start, end):
         """占用的列；再短也占一格，不在画面里则为 None。"""
@@ -555,8 +679,8 @@ class Timeline(Canvas):
         high = min(self.columns, max(self.column(end), self.column(start) + 1))
         return (low, high) if high > low else None
 
-    def block(self, line, styles, start, end, name, color, ink):
-        """画一段素材；末尾留一道细缝，与下一段分开。"""
+    def block(self, line, styles, start, end, name, color, ink, number=""):
+        """画一段素材；末尾留一道细缝，与下一段分开。窄得放不下名称时只写编号。"""
         if not (span := self.span(start, end)):
             return
         low, high = span
@@ -564,15 +688,19 @@ class Timeline(Canvas):
         styles[low:high] = [f"${ink} on ${color}"] * (high - low)
         if high - low > 1:
             line[high - 1], styles[high - 1] = "▊", f"${color}"
-        room = high - low - 3
-        if room >= min(4, cell_len(name)):
+        room, number = high - low - 3, str(number)
+        if number and room < len(number) + 5:
+            name = ""
+        name = f"{number} {name}".strip()
+        if name and room >= min(4, cell_len(name)):
             put(line, low + 1, name if cell_len(name) <= room else set_cell_size(name, room - 1) + "…")
+        elif number and high - low > len(number):
+            put(line, low, number)
 
     def action_edge(self, step):
-        """跳到上一处或下一处边界：片段、空档的开头，切换点，以及开头和结尾。"""
-        p, now = self.app.project, self.app.cursor_time
-        edges = {0.0, p.end, *(s.start for s in p.scenes()), *(a for a, *_ in p.visuals()), *(c.start for c in p.cuts)}
-        rest = [t for t in edges if (t - now) * step > 0.001]
+        """上一处、下一处边界：各段和选段的开头、结尾。"""
+        now = self.app.cursor_time
+        rest = [t for t, *_ in self.app.project.edges() if (t - now) * step > 0.001]
         if rest:
             self.app.move_cursor(min(rest, key=lambda t: abs(t - now)))
 
@@ -583,6 +711,63 @@ class Timeline(Canvas):
             number = self.app.gap % len(gaps) + 1 if self.app.gap else next(
                 (i for i, (a, *_) in enumerate(gaps, 1) if a > self.app.cursor_time), 1)
             self.app.move_cursor(gaps[number - 1][0])
+
+
+def numbered(picks):
+    """[(编号, 选段)]，编号至少两位。"""
+    return [(f"{i:0{max(2, len(str(len(picks))))}}", pick) for i, pick in enumerate(picks, 1)]
+
+
+class Parts(Widget):
+    """选段或段落的列表，跟着光标走；都有时在第一行写明是哪一种。焦点一直在时间线上。"""
+
+    @property
+    def rows(self):
+        """[(开始, 时长, 编号, 名称, 名称的颜色)]。"""
+        p = self.app.project
+        if self.app.listed == "picks":
+            return [(k.start, k.end - k.start, n, k.name or T("未命名"), "text" if k.name else "muted") for n, k in numbered(p.picks)]
+        several, parts = len(p.lanes) > 1, p.parts()
+        return [(a, b - a, str(i).rjust(len(str(len(parts)))),
+                 (T("视频 {}", scene.video) if several else scene.clip.file.name) if scene else picture.name if picture else T("黑场"),
+                 "text" if scene else "muted") for i, (a, b, scene, picture) in enumerate(parts, 1)]
+
+    @property
+    def count(self):
+        """完整显示要几行；没有可列的为 0。"""
+        return len(self.rows) + self.app.both if self.app.listed else 0
+
+    @property
+    def top(self):
+        """第一行显示第几项：当前项尽量在中间。"""
+        height = self.size.height - self.app.both
+        return max(0, min(self.app.row_at - height // 2, len(self.rows) - height))
+
+    def on_click(self, event):
+        at = event.y - self.app.both
+        if at < 0:
+            self.app.swap_list()
+        elif at + self.top < len(self.rows):
+            self.app.move_cursor(self.rows[at + self.top][0])
+
+    def render(self):
+        if not self.app.ready or not self.app.listed or not self.size.height:
+            return Content("")
+        out, rows, top = [], self.rows, self.top
+        if self.app.both:
+            out.append(Content.assemble("  ", *(part for kind, name in (("picks", T("选段")), ("parts", T("段落"))) for part in (
+                (f" {name} ", "bold $lavender on $sel" if kind == self.app.listed else "$secondary"), " ")), ("  v ", "$secondary"), (T("切换"), "$muted")))
+        width = min(max(cell_len(row[3]) for row in rows), max(8, self.size.width - 30))
+        for i in range(top, min(len(rows), top + self.size.height - len(out))):
+            start, length, number, name, tone = rows[i]
+            now = i == self.app.row_at
+            if cell_len(name) > width:
+                name = set_cell_size(name, width - 1) + "…"
+            out.append(Content.assemble(
+                ("> " if now else "  ", "bold $orchid"), (f"{number}  ", "$muted"),
+                (set_cell_size(name, width + 2), "$mint" if now else f"${tone}"),
+                (f"{brief(start):>8}", "$text" if now else "$secondary"), (f"{brief(length):>9}", "$muted")))
+        return Content("\n").join(out)
 
 
 class Waves(Canvas):
@@ -625,7 +810,8 @@ def keys(*pairs):
 
 WIDE = {"question_mark": "fullwidth_question_mark", "plus": "fullwidth_plus_sign", "equals_sign": "fullwidth_equals_sign",
         "minus": "fullwidth_hyphen_minus", "slash": "ideographic_comma", "comma": "fullwidth_comma",
-        "full_stop": "ideographic_full_stop"}
+        "full_stop": "ideographic_full_stop",
+        "less_than_sign": "left_double_angle_bracket", "greater_than_sign": "right_double_angle_bracket"}
 
 
 def bind(keys, action):
@@ -722,21 +908,21 @@ class Report(Dialog):
 class Ask(Dialog):
     """填写一项；apply 不接受时留在框里，下面写明原因。"""
 
-    def __init__(self, title, note, apply):
+    def __init__(self, title, note, apply, value=""):
         super().__init__()
-        self.heading, self.note, self.apply = title, note, apply
+        self.heading, self.note, self.apply, self.value = title, note, apply, value
 
     def compose(self):
         with Vertical(classes="dialog small"):
             yield Label(heading(self.heading))
-            yield Field(id="answer")
+            yield Field(self.value, id="answer")
             yield Static(Content.styled(self.note, "$muted"), id="note")
             yield Static(keys((T("回车"), T("确定")), ("esc", T("取消"))), classes="keys")
 
     def on_input_submitted(self, event):
         event.stop()
         try:
-            if text := event.value.strip():
+            if (text := event.value.strip()) or self.value:
                 self.apply(text)
             self.dismiss(None)
         except BootlegError as e:

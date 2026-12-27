@@ -14,7 +14,7 @@ from test_project import folder, source  # noqa: F401
 from test_tui import SIZE, drop, files, finish, reach, screen_text, write  # noqa: F401
 
 CHINESE = re.compile("[一-鿿，。、；：（）？“”]")
-INTERNAL = {r"[/\s,，]+"}  # 不给用户看的
+INTERNAL = {r"[/\s,，]+", r"^\d+\s*[.、．)）]\s*"}  # 不给用户看的
 
 
 def test_complete():

@@ -185,7 +185,7 @@ async def test_whole_flow(files, source, size):
         app.move_cursor(0)
         await pilot.press("n")
         await pilot.pause()
-        assert abs(app.cursor_time - 30) < 0.01 and app.gap == 1 and "0:30–0:45 · 0:15" in screen_text(app)
+        assert abs(app.cursor_time - 30) < 0.01 and app.gap == 1 and all(x in screen_text(app) for x in ("0:30.000  空档  黑场 · 0:15", "> 2  黑场"))
         await drop(app, pilot, files / "poster.png")
         assert app.project.gap_picture(1).name == "poster.png" and "poster.png" in screen_text(app)
         assert_palette(app)

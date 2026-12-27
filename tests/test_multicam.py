@@ -410,7 +410,7 @@ async def test_switching_in_the_ui(show, source, size):
         app.go(tui.TIMELINE)
         await pilot.pause()
         text = screen_text(app)
-        assert "视频 1" in text and "视频 2" in text and " P " in text and "输出" in text and "0:00:00" in text
+        assert "视频 1" in text and "视频 2" in text and " P " in text and "输出" in text and "╷0:30" in text
         assert_palette(app)
         app.move_cursor(35)
         await pilot.pause()
@@ -467,7 +467,7 @@ async def test_single_camera_cannot_switch(show):
         app.go(tui.TIMELINE)
         await pilot.press("2")
         assert "没有视频 2" in app.messages[-1]
-        assert "视频源" not in screen_text(app) and "输出" not in screen_text(app)
+        assert "输出" not in screen_text(app)
 
 
 @pytest.mark.parametrize("size", [SIZE, (80, 24)])
@@ -485,7 +485,7 @@ async def test_everything_at_once(show, tmp_path, size):
         app.go(tui.TIMELINE)
         await pilot.pause()
         text = screen_text(app)
-        assert all(x in text for x in ("视频 4", "输出", "机位 4", "0:00:00", "视频源"))
+        assert all(x in text for x in ("视频 4", "输出", "机位 4", "╷0:30", "0:00.000  开头"))
         assert_palette(app)
         app.go(tui.LEVELS)
         await pilot.pause()

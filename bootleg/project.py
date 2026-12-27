@@ -33,6 +33,7 @@ TRACK_NAMES = {"original": "原声", "mic1": "机位1", "mic2": "机位2", "mic3
                "original2": "原声2", "original3": "原声3", "original4": "原声4"}
 GAP = 0.5  # 秒；短于此的画面空档直接停在上一帧，不插入画面
 OVERLAP = 0.05  # 秒；同一路的画面重叠超过此值视为位置有误
+SHORTEST = 0.1  # 秒；成片、选段、一张画面最短多长
 EARLY = 5.0  # 秒；为了从关键帧接入，前一段最多提前这么久结束，再远就等下一个关键帧
 PARALLEL = 1.0  # 秒；两个文件重叠超过此值，说明来自不同机位
 SEAMLESS = 0.02  # 秒；两个录音首尾相距小于此值，说明是录音机自动分段，按无缝衔接处理
@@ -70,11 +71,11 @@ class Clip:
     def _keyframes(self):
         return {}
 
-    def keyframes(self, time):
+    def keyframes(self, time, joined=True):
         """时间线上 time 前后最近的关键帧，见 ffmpeg.keyframes_around。界面反复用到，记住结果。"""
-        key = round(self.to_file(time), 4)
+        key = round(self.to_file(time), 4), joined
         if key not in self._keyframes:
-            self._keyframes[key] = ffmpeg.keyframes_around(self.media, key)
+            self._keyframes[key] = ffmpeg.keyframes_around(self.media, *key)
         return tuple(None if t is None else self.to_timeline(t) for t in self._keyframes[key])
 
     @property
@@ -134,6 +135,18 @@ def parse_time(text):
     return seconds
 
 
+def _ceil(seconds):
+    """进位到毫秒，免得比关键帧早一点点而退到前一个。"""
+    return math.ceil(seconds * 1000 - 0.0005) / 1000
+
+
+def _stamp(seconds):
+    """写进导出范围的时间，如 1:02:03.500。"""
+    minutes, rest = divmod(round(seconds, 3), 60)
+    hours, minutes = divmod(int(minutes), 60)
+    return (f"{hours}:{minutes:02}" if hours else str(minutes)) + f":{rest:06.3f}"
+
+
 @dataclass
 class Level:
     gain: float = 0.0
@@ -157,6 +170,15 @@ class Cut:
 
     start: float
     video: int
+
+
+@dataclass
+class Pick:
+    """选段：时间线上 [start, end)，可以单独导出成一个文件。"""
+
+    start: float
+    end: float
+    name: str = ""
 
 
 @dataclass
@@ -186,6 +208,7 @@ class Export:
     end: str = ""
     format: str = ""  # 空表示没有特意选过；wav 表示只要声音
     fast: bool = True  # 画面需要编码时速度优先
+    merge: bool = False  # 有选段时，从第一段开头到最后一段结尾导出成一个文件；否则每段一个
     video: dict = field(default_factory=dict)  # 重编码，compress.Video 的各项；空表示原样复制
     sound: dict = field(default_factory=dict)  # 重编码，compress.Sound 的各项；空表示按原声和容器决定
 
@@ -207,6 +230,7 @@ class Project:
     video3: list = field(default_factory=list)
     video4: list = field(default_factory=list)
     cuts: list = field(default_factory=list)
+    picks: list = field(default_factory=list)  # 选段，按时间排列、互不重叠；只有一段时不用它，用导出范围
 
     def __post_init__(self):
         for track in TRACKS:
@@ -258,7 +282,7 @@ class Project:
         """成片的画面：[Scene]，按时间排列。
 
         每一刻用切换点指定的那一路；它没有画面时，按 1 到 4 的顺序用有画面的。
-        从文件中间接入时只能从关键帧开始，前一段就用到那个关键帧为止。
+        从文件中间接入时只能从关键帧开始，前一段就用到那个关键帧为止；要重新编码的不受限制。
         """
         lanes = self.lanes
         if len(lanes) < 2:
@@ -282,13 +306,12 @@ class Project:
                         wanted.append(Scene(a, b, lane, clip))
                     break
         out = []
-        standard = look(self.reference)
         for scene in wanted:
             last = out[-1] if out and out[-1].end >= scene.start - 1e-6 else None
             if last and last.clip is scene.clip:  # 中间那段太短，没能切走
                 last.end = scene.end
                 continue
-            if scene.start > scene.clip.position and look(scene.clip) == standard:
+            if scene.start > scene.clip.position and not self._encoded(scene.clip):
                 # 前一段最多能往后延长到 spare，往前不能退过它的开头
                 spare, floor = ((until[id(last.clip)], max(last.start, scene.start - EARLY)) if last
                                 else (scene.start, scene.start - 0.001))
@@ -331,6 +354,225 @@ class Project:
         """取消 time 处生效的切换点，前一段延续下来。"""
         self.cuts.remove(self.cut_at(time))
         self._tidy_cuts()
+
+    def _encoded(self, clip):
+        """导出时要重新编码，画面可以从任意位置开始。"""
+        return bool(self.export.video) or look(clip) != look(self.reference)
+
+    # ---- 裁切开头结尾，微调边界 ----
+
+    @property
+    def range(self):
+        """成片在时间线上的 (开始, 结束)；素材变了、保存的范围不再成立时为全长。有选段时从第一段开头到最后一段结尾。"""
+        if self.picks:
+            return self.picks[0].start, self.picks[-1].end
+        start = parse_time(self.export.start or "0")
+        end = min(parse_time(self.export.end), self.end) if self.export.end else self.end
+        return (start, end) if start < end else (0.0, self.end)
+
+    def parts(self):
+        """成片依次的每一段：[(开始, 结束, Scene 或 None, 图片路径或 None)]，已按导出范围裁好。"""
+        start, end = self.range
+        parts = [(s.start, s.end, s, None) for s in self.scenes()] + [(a, b, None, image) for a, b, image in self.visuals()]
+        return sorted(((max(a, start), min(b, end), scene, image) for a, b, scene, image in parts
+                       if a < end - 0.001 and b > start + 0.001), key=lambda part: part[0])
+
+    def trim_start(self, time):
+        """成片从 time 开始；原样复制时挪到最近的关键帧。返回实际的开始时间。"""
+        self._set_range(self._entry(time, 0.0, self.range[1]), self.range[1])
+        return self.range[0]
+
+    def trim_end(self, time):
+        """成片到 time 为止，不必在关键帧上。"""
+        self._set_range(self.range[0], time)
+        return self.range[1]
+
+    def _entry(self, time, low, high):
+        """[low, high) 里离 time 最近的、成片可以开始的时间；原样复制的画面要在关键帧上。"""
+        scene = next((s for s in self.scenes() if s.start <= time < s.end), None)
+        choices = [time]
+        if scene and not self._encoded(scene.clip):
+            choices = [scene.start, *(t for t in scene.clip.keyframes(time, False)
+                                      if t is not None and scene.start < t < scene.end)]
+        choices = [t for t in map(_ceil, choices) if low <= t <= high - SHORTEST + 1e-6 and time < high]
+        if not choices:
+            raise BootlegError(T("开始须早于结束"))
+        return min(choices, key=lambda t: abs(t - time))
+
+    def _set_range(self, start, end):
+        """保存裁切范围。"""
+        start, end = max(0.0, _ceil(start)), min(end, self.end)
+        if start > end - SHORTEST + 1e-6:
+            raise BootlegError(T("开始须早于结束"))
+        self.export.start = _stamp(start) if start else ""
+        self.export.end = _stamp(end) if end < self.end - 0.001 else ""
+
+    # 选段：I、O 标记。只标过一处时就是导出范围，标到第二处才成为选段
+
+    def mark_in(self, time):
+        """从 time 开始一段：在某一段里面时改它的开头，在外面时新开一段，到下一段或结尾为止。返回实际的时间。"""
+        if not self.picks:
+            start, end = self.range
+            if time < end or end >= self.end:
+                return self.trim_start(time)
+            picks = [Pick(start, end)]
+        else:
+            picks = self.picks
+        inside = next((p for p in picks if p.start <= time < p.end), None)
+        low = max((p.end for p in picks if p is not inside and p.end <= time), default=0.0)
+        high = inside.end if inside else min((p.start for p in picks if p.start > time), default=self.end)
+        start = self._entry(time, low, high)
+        if inside:
+            inside.start = start
+        else:
+            self.export.start = self.export.end = ""
+            self.picks = sorted([*picks, Pick(start, high)], key=lambda p: p.start)
+        return start
+
+    def mark_out(self, time):
+        """到 time 为止：改它所在的一段的结尾；在两段之间时改前一段的。"""
+        if not self.picks:
+            return self.trim_end(time)
+        pick = max((p for p in self.picks if p.start <= time), key=lambda p: p.start, default=None)
+        if pick is None or time < pick.start + SHORTEST - 1e-6:
+            raise BootlegError(T("开始须早于结束"))
+        pick.end = min(time, self.end)
+        return pick.end
+
+    def unmark(self, index):
+        """去掉第 index 个选段；只剩一段时变回导出范围。"""
+        del self.picks[index]
+        self._tidy_picks()
+
+    def _tidy_picks(self):
+        """素材变了：超出总长的选段截短或去掉。"""
+        for pick in self.picks:
+            pick.start, pick.end = max(0.0, pick.start), min(pick.end, self.end)
+        self.picks = [p for p in self.picks if p.end - p.start > SHORTEST - 1e-6]
+        if len(self.picks) == 1:
+            pick, self.picks = self.picks[0], []
+            self._set_range(pick.start, pick.end)
+
+    @property
+    def split(self):
+        """导出时每个选段一个文件。"""
+        return bool(self.picks) and not self.export.merge
+
+    def pick_files(self, output):
+        """每个选段一个文件时，各自的路径：放在与 output 同名的文件夹里，编号加名称。[(Pick, 路径)]"""
+        folder, digits = output.with_suffix(""), max(2, len(str(len(self.picks))))
+        names = [f"{i:0{digits}} {re.sub(r'[/:]+', '-', pick.name)[:80]}".strip() for i, pick in enumerate(self.picks, 1)]
+        return [(pick, folder / f"{name}{output.suffix}") for pick, name in zip(self.picks, names)]
+
+    def edges(self):
+        """可以停留和微调的边界，按时间排列：[(时间, 种类, 编号)]。
+
+        种类：in、out 是选段（没有选段时是成片）的开头、结尾，part 是 parts() 里除第一段以外各段的开头。
+        """
+        ranges = [(p.start, p.end) for p in self.picks] or [self.range]
+        found = [(t, kind, i) for i, pair in enumerate(ranges) for t, kind in zip(pair, ("in", "out"))]
+        found += [(part[0], "part", i) for i, part in enumerate(self.parts()) if i]
+        return sorted(found, key=lambda e: (e[0], ("out", "in", "part").index(e[1])))
+
+    def move_edge(self, kind, index, step):
+        """边界移动 step 秒，见 _step；返回新的时间。"""
+        if kind == "part":
+            return self.nudge(self.parts()[index][0], step)
+        if not self.picks:
+            return self._nudge_start(step) if kind == "in" else self.nudge_end(step)
+        pick = self.picks[index]
+        if kind == "in":
+            low, high = self.picks[index - 1].end if index else 0.0, pick.end - SHORTEST
+            time = _ceil(self._shift(pick.start, step))
+        else:
+            low, high = pick.start + SHORTEST, self.picks[index + 1].start if index + 1 < len(self.picks) else self.end
+            time = pick.end + step
+            if step > 0 and pick.end < high:
+                time = min(time, high)
+        if not low - 1e-6 <= time <= high + 1e-6 or time == getattr(pick, "start" if kind == "in" else "end"):
+            raise BootlegError(T("已到边界，不能继续移动"))
+        setattr(pick, "start" if kind == "in" else "end", time)
+        return time
+
+    def nudge_end(self, step):
+        """结尾移动 step 秒。"""
+        end = self.range[1]
+        if step > 0 and end >= self.end:
+            raise BootlegError(T("已到边界，不能继续移动"))
+        return self.trim_end(end + step)
+
+    def nudge(self, start, step):
+        """parts() 里从 start 开始的那一段，开头移动 step 秒，见 _step；返回新的开始时间。
+
+        第一段移动的是裁切位置，之后的是切换点；一路素材本来的起止不能移动。
+        """
+        parts = self.parts()
+        n = next(i for i, part in enumerate(parts) if abs(part[0] - start) < 0.001)
+        if n == 0 and not self.picks:
+            return self._nudge_start(step)
+        scene = parts[n][2]
+        if not self.videos:
+            time = start + step
+            if parts[n - 1][0] + SHORTEST - 1e-6 < time < parts[n][1] - SHORTEST + 1e-6:
+                next(p for p in self.pictures if p.start == start).start = time
+                return time
+        elif scene:
+            time = self._step(scene.clip, scene.start, step)
+            if time is not None and self._move_cut(scene.start, time):
+                return time
+        raise BootlegError(T("已到边界，不能继续移动"))
+
+    def _step(self, clip, time, step, joined=True):
+        """从 time 移动 step 秒；原样复制的画面移到那附近的关键帧，至少移动一个。没有更多关键帧时为 None。"""
+        if self._encoded(clip):
+            return time + step
+        aim = min(max(time + step, clip.position), clip.end)
+        near = clip.keyframes(aim, joined) + clip.keyframes(time if step > 0 else time - 0.002, joined)
+        return min((t for t in near if t is not None and (t - time) * step > 0 and abs(t - time) > 0.002),
+                   key=lambda t: abs(t - aim), default=None)
+
+    def _nudge_start(self, step):
+        start, end = self.range
+        if step < 0 and start == 0:
+            raise BootlegError(T("已到边界，不能继续移动"))
+        self._set_range(self._shift(start, step), end)
+        return self.range[0]
+
+    def _shift(self, start, step):
+        """成片的开头从 start 移动 step 秒；一次最多移到所在画面的头尾。"""
+        scene = next((s for s in self.scenes() if (s.start <= start < s.end if step > 0 else
+                                                   s.start < start - 0.001 <= s.end)), None)
+        time = self._step(scene.clip, start, step, False) if scene else start + step
+        if scene:
+            time = min(scene.end if time is None else time, scene.end) if step > 0 else max(time or 0.0, scene.start)
+        return time
+
+    def _move_cut(self, start, time):
+        """把 start 处的换画面挪到 time，其他段落都不变；做不到则什么也不改，返回 False。"""
+        old, before = self.cuts, self.scenes()
+        n = next(i for i, s in enumerate(before) if s.start == start)
+        scene, last = before[n], before[n - 1] if n else None
+        if not last or start - last.end >= GAP or not last.start + 0.001 < time < scene.end - 0.001:
+            return False
+        near = sorted((c for c in old if c.video == scene.video and last.start < c.start < scene.end),
+                      key=lambda c: abs(c.start - start))
+        tries = [[c for c in old if c is not cut] for cut in near]
+        # 没有切换点、自动换过来的：补上切换点，这一段之后仍按原来的选择
+        cut = self.cut_at(start)
+        wanted = cut.video if cut else 1
+        tries.append(old + [Cut(start, last.video)] * (time > start)
+                     + [Cut(scene.end, wanted)] * (scene.video != wanted and n + 1 < len(before)
+                                                  and not any(start < c.start <= scene.end for c in old)))
+        want = [(s.clip, time if i == n else s.start) for i, s in enumerate(before)]
+        for cuts in tries:
+            self.cuts = cuts + [Cut(time, scene.video)]
+            self._tidy_cuts()
+            after = self.scenes()
+            if (len(after) == len(want) and time - after[n - 1].end < 0.05
+                    and all(s.clip is clip and abs(s.start - t) < 0.002 for s, (clip, t) in zip(after, want))):
+                return True
+        self.cuts = old
+        return False
 
     def _tidy_cuts(self):
         """按时间排好；与前一个切换点相同的已经多余。"""
@@ -495,8 +737,8 @@ class Project:
         return dict(
             audio=audio, mix=mix, fill=saved.fill, fast=saved.fast,
             attach=[] if sound_only else [t for t in tracks if t != audio and t in saved.attach],
-            start=parse_time(saved.start) if saved.start else None,
-            end=parse_time(saved.end) if saved.end else None,
+            start=self.range[0] or None if self.picks else parse_time(saved.start) if saved.start else None,
+            end=self.range[1] if self.picks else parse_time(saved.end) if saved.end else None,
             **{k: v for k, v in (("video", not sound_only and saved.video), ("sound", saved.sound)) if v})
 
     def check(self):
@@ -511,6 +753,8 @@ class Project:
                 clip.position -= shift
             for cut in self.cuts:
                 cut.start -= shift
+            for pick in self.picks:
+                pick.start, pick.end = pick.start - shift, pick.end - shift
         for clips in self.lanes.values():
             for a, b in zip(clips, clips[1:]):
                 overlap = a.end - b.position
@@ -519,6 +763,7 @@ class Project:
                                          "请放到不同的视频轨", a.file.name, b.file.name, overlap))
         if self.videos and self.converted and self.reference.media.video["codec_name"] not in CONVERTIBLE:
             raise BootlegError(T("各段视频规格不同，又都不是能转换的编码（H.264、H.265、ProRes、MJPEG）"))
+        self._tidy_picks()
 
     @property
     def formats(self):
@@ -596,6 +841,10 @@ class Project:
             lines += ["", T("# 画面切换：从 start（秒）起用第几路视频，直到下一个切换点")]
             for cut in self.cuts:
                 lines += ["[[cut]]", f"start = {cut.start:.6f}", f"video = {cut.video}"]
+        if self.picks:
+            lines += ["", T("# 选段：start 到 end（秒），各自导出成一个文件")]
+            for pick in self.picks:
+                lines += ["[[pick]]", f"start = {pick.start:.6f}", f"end = {pick.end:.6f}", f"name = {_toml(pick.name)}"]
         for track, level in self.levels.items():
             if level != Level():
                 lines += ["", f"[levels.{track}]"]
@@ -647,7 +896,7 @@ def load(path, text=None):
         if (export.audio not in ("", *TRACKS, "mix") or export.format not in ("", "mkv", "mp4", "mov", "wav")
                 or (set(export.attach) | set(export.mix)) - set(TRACKS)
                 or not isinstance(export.start, str) or not isinstance(export.end, str)
-                or not isinstance(export.fast, bool)):
+                or not isinstance(export.fast, bool) or not isinstance(export.merge, bool)):
             raise ValueError(T("[export] 的内容无效"))
         Video(**export.video), Sound(**export.sound)  # 检查内容
         pictures = [Picture(float(x["start"]), str(x.get("image", "black")))
@@ -655,12 +904,16 @@ def load(path, text=None):
         cuts = sorted((Cut(float(x["start"]), x["video"]) for x in data.get("cut", [])), key=lambda c: c.start)
         if any(c.video not in range(1, len(VIDEOS) + 1) for c in cuts):
             raise ValueError(T("[[cut]] 的 video 只能是 1 到 4"))
+        picks = sorted((Pick(float(x["start"]), float(x["end"]), str(x.get("name", ""))) for x in data.get("pick", [])),
+                       key=lambda p: p.start)
+        if any(a.end <= a.start or b and b.start < a.end - 1e-6 for a, b in itertools.zip_longest(picks, picks[1:])):
+            raise ValueError(T("[[pick]] 的 end 须晚于 start，各段不能重叠"))
     except (tomllib.TOMLDecodeError, AttributeError, KeyError, TypeError, ValueError) as e:
         raise BootlegError(T("无法读取工程文件 {}：{}", path, e)) from e
     if not any(clips.values()) or set(levels) - set(TRACKS):
         raise BootlegError(T("工程文件 {} 没有素材，或 levels 中有未知音轨", path))
     return Project(path, **clips, levels=levels, gaps=gaps, export=export, pictures=pictures,
-                   size=str(data.get("size", "auto")), cuts=cuts)
+                   size=str(data.get("size", "auto")), cuts=cuts, picks=picks)
 
 
 # ---- 对齐 ----
@@ -818,6 +1071,8 @@ def locate(project, log=print, on_progress=lambda fraction: None):
                 clip.position += shift
         for cut in project.cuts:
             cut.start += shift
+        for pick in project.picks:
+            pick.start, pick.end = pick.start + shift, pick.end + shift
         error = max(abs(u[i] * a + v[i] - u[j] * b - v[j]) for i, j, ps in edges for a, b in ps)
         if error > 0.02:
             log(T("注意    各文件的对齐结果互相矛盾，最大相差 {:.0f} ms，请用预览仔细核对", error * 1000))

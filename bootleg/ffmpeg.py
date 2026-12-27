@@ -178,11 +178,12 @@ def _entries(media, begin, end):
     return [int(x.split(",")[2]) * num / den - media.start_time for x in out if x[0] != "#"]
 
 
-def keyframes_around(media, time):
-    """time 前后最近的、能从中间接入的关键帧：(正好或之前, 之后)，秒，从文件开头算起；没有则为 None。"""
+def keyframes_around(media, time, joined=True):
+    """time 前后最近的关键帧：(正好或之前, 之后)，秒，从文件开头算起；没有则为 None。joined 时只算能接在别的画面后面的。"""
     before = after = None
     for reach in (2, 30, 300):
-        times = _entries(media, time - reach, time + reach)
+        times = _entries(media, time - reach, time + reach) if joined else [
+            t for t, key in _packets(media, time - reach, time + reach) if key]
         before = max((t for t in times if t <= time + 0.001), default=None)
         after = min((t for t in times if t > time + 0.001), default=None)
         if before is not None and (after is not None or time + reach >= media.duration):

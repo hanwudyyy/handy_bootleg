@@ -219,9 +219,18 @@ async def test_switching_while_playing(two_cameras):
         await pilot.press("escape", "2")
         await ticks(pilot, lambda: live.list != before and live.settled)
         cut = app.project.cuts[-1].start
+        assert abs(app.cursor_time - at) < 3  # 没有跳到别处
         await ticks(pilot, lambda: app.cursor_time > cut + 0.3)
         assert app.cursor_time < cut + 5 and not live.paused
-        await pilot.press("ctrl+z")
+        # 微调刚才的切换点：不管光标过没过去，都不打断播放
+        for key, forwarded in ((",", False), (".", True), (".", True)):
+            was, shown = app.project.cuts[-1].start, live.list
+            live.send("keypress", key) if forwarded else await pilot.press("comma")  # 在播放窗口里按也一样
+            await ticks(pilot, lambda: live.list != shown and live.settled)
+            assert abs(abs(app.project.cuts[-1].start - was) - 2) < 0.01 and not live.paused
+            assert abs(app.cursor_time - app.project.cuts[-1].start) > 0.05
+        app.project.cuts.clear()
+        app.save()
         await ticks(pilot, lambda: live.list == before)
         await pilot.press("f7")  # 试听对齐时播放窗口先停
         assert live.paused

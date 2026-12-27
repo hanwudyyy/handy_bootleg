@@ -344,6 +344,10 @@ ENGLISH = {
         "Note    The alignments of the files contradict each other by up to {:.0f} ms; check carefully with the preview",
     "注意    {} 对不上，请手动填写位置": "Note    {} could not be matched; set its position manually",
     "{} 与 {}": "{} and {}",
+    "已到边界，不能继续移动": "At the edge; cannot move further",
+    "# 选段：start 到 end（秒），各自导出成一个文件": "# Selections: from start to end (seconds), each exported to its own file",
+    "[[pick]] 的 end 须晚于 start，各段不能重叠": "In [[pick]], end must be later than start and selections cannot overlap",
+    "开始须早于结束": "The start must be before the end",
     "没有第 {} 个空档（共 {} 个）": "There is no gap {} (total: {})",
     "有几个文件都叫 {}，请写完整路径": "Several files are named {}; give the full path",
     "工程里没有 {}。现有：{}": "{} is not in the project. Available: {}",
@@ -465,7 +469,6 @@ ENGLISH = {
     "  tab  shift+tab    下一页、上一页，首尾相接\n"
     "  ↑ ↓               选择，首尾相接\n"
     "  ← →               更改当前项；时间线和波形上移动光标\n"
-    "  shift+← →         每次移动 10 格\n"
     "  回车              编辑、确定\n"
     "  0–9               直接输入当前项的数值\n"
     "  esc               取消编辑；处理中则取消任务\n"
@@ -486,14 +489,20 @@ ENGLISH = {
     "  n                 下一处削波\n"
     "\n"
     "时间线\n"
-    "  ↑ ↓               上一处、下一处边界：片段、空档、切换点\n"
+    "  ↑ ↓               上一处、下一处边界\n"
+    "  1–4               从光标处切换到该路视频，播放中也可以\n"
+    "  i  o              从光标处开始、到光标处结束；可标多个选段\n"
+    "  ,  .              光标在边界上时，边界一起移动\n"
+    "                    播放中移动刚过的边界；无重编码按关键帧\n"
+    "  v                 列表：选段、段落\n"
+    "  回车              编辑选段名称、空档画面、视频源\n"
     "  n                 下一空档\n"
-    "  1–4               从光标处切换到该路视频\n"
-    "  delete            删除光标处生效的切换点\n"
+    "  delete            删除列表中当前的选段或切换点\n"
     "\n"
     "电平、时间线\n"
+    "  ,  .              移动 1 秒，加 shift 为 0.2 秒\n"
+    "  ← →               移动 5 秒，加 shift 为 30 秒；放大后减小\n"
     "  + -               缩放\n"
-    "  ,  .              移动 1 秒\n"
     "  g                 跳到指定时间\n"
     "  home  end         开头、结尾\n"
     "\n"
@@ -504,7 +513,6 @@ ENGLISH = {
     "  tab  shift+tab    Next page, previous page; wraps around\n"
     "  ↑ ↓               Select; wraps around\n"
     "  ← →               Change the item; move the cursor\n"
-    "  shift+← →         Move by 10 cells\n"
     "  enter             Edit, confirm\n"
     "  0–9               Type a value for the current item\n"
     "  esc               Cancel editing; cancel the task\n"
@@ -525,14 +533,20 @@ ENGLISH = {
     "  n                 Next clipping\n"
     "\n"
     "Timeline\n"
-    "  ↑ ↓               Previous, next edge: clip, gap, switch\n"
+    "  ↑ ↓               Previous, next edge\n"
+    "  1–4               Switch to that video; also while playing\n"
+    "  i  o              Start, end here; mark several selections\n"
+    "  ,  .              On an edge, move the edge with the cursor\n"
+    "                    Playing: the last edge passed; by keyframe\n"
+    "  v                 List: selections, parts\n"
+    "  enter             Edit selection name, gap picture, video\n"
     "  n                 Next gap\n"
-    "  1–4               Switch to that video at the cursor\n"
-    "  delete            Remove the switch at the cursor\n"
+    "  delete            Remove the listed selection or switch\n"
     "\n"
     "Levels, Timeline\n"
+    "  ,  .              Move 1 s; with shift, 0.2 s\n"
+    "  ← →               Move 5 s; with shift, 30 s; less zoomed in\n"
     "  + -               Zoom\n"
-    "  ,  .              Move by 1 second\n"
     "  g                 Go to a time\n"
     "  home  end         Start, end\n"
     "\n"
@@ -610,7 +624,6 @@ ENGLISH = {
     "{} 个文件未匹配，需指定起始位置或移出工程": "Unmatched files: {}. Set the start position or remove them",
     "工程保存失败：{}": "Cannot save the project: {}",
     "无法撤销：{}": "Cannot undo: {}",
-    "片段": "Clip",
     "图片…": "Image…",
     "视频源 · 从 {} 起": "Video source · from {}",
     "光标处没有可编辑的内容": "Nothing to edit at the cursor",
@@ -640,9 +653,6 @@ ENGLISH = {
     "反相": "Inverted",
     "图片只能放在时间线的空档": "Images can only be placed in gaps on the timeline",
     "图片只能放在时间线页": "Images can only be placed on the Timeline page",
-    "填充": "Fill",
-    "内容": "Content",
-    "视频源": "Video source",
     "视频 {}": "Video {}",
     "{} 处削波": "Clipping: {}",
     "无削波": "No clipping",
@@ -676,20 +686,46 @@ ENGLISH = {
     "覆盖": "Overwrite",
     "仍然导出": "Export anyway",
     "编辑": "Edit",
+    "段落": "Parts",
+    "切换": "Switch",
+    "微调": "Nudge",
+    "标记": "Mark",
+    "裁切": "Trim",
+    "播放": "Play",
     "移动": "Move",
     "缩放": "Zoom",
     "空格": "space",
     "换页": "Page",
     "工程文件已存在，是否覆盖？\n{}": "The project file already exists. Overwrite it?\n{}",
     "并入上一段": "Merge with the previous",
-    "边界": "Edge",
     "输入": "Type",
     "跳到": "Go to",
     "时间，如 42:10 或 1:02:03.5": "Time, e.g. 42:10 or 1:02:03.5",
     "下一处削波": "Next clipping",
     "试听": "Listen",
-    "切换点 {}": "Switch at {}",
-    "视频 {} 无画面": "Video {} has no picture",
+    "切换点": "Switch",
+    "结尾": "End",
+    "裁切 {}": "Trimmed {}",
+    "开头": "Start",
+    "边界": "Edge",
+    "素材": "Clip",
+    "自动切换": "Automatic switch",
+    "视频 {} → {}": "Video {} → {}",
+    " · 视频 {} 无画面": " · Video {} has no picture",
+    "选段": "Selection",
+    "名称": "Name",
+    "名称，用作文件名": "Name, used as the file name",
+    "未命名": "Untitled",
+    "已删除选段 {:02}": "Removed selection {:02}",
+    "已填写 {} 个名称": "Filled in {} names",
+    "，多出 {} 行": ", {} lines left over",
+    "逐段": "Separate files",
+    "合并范围": "One file",
+    "{} 个文件 · 共 {}": "{} files · {} in total",
+    "{} 个文件已存在，是否覆盖？\n{}": "{} files already exist. Overwrite them?\n{}",
+    "选段 {:02}/{:02} {}": "Selection {:02}/{:02} {}",
+    "从第一段开头到最后一段结尾导出成一个文件": "Export one file from the start of the first selection to the end of the last",
+    "全长": "Whole",
     "调整": "Adjust",
     "更改": "Change",
 

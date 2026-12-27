@@ -4,9 +4,9 @@ import shutil
 import subprocess
 
 import pytest
-from textual.events import Key
+from textual.events import Key, Paste
 
-from bootleg import ffmpeg, tui
+from bootleg import ffmpeg, project, tui
 from test_multicam import cameras, show, source  # noqa: F401
 from test_tui import (
     SIZE, aligned, assert_palette, change, file_menu, finish, pick, reach, row, screen_text, type_in, write,
@@ -268,7 +268,7 @@ async def test_moving_along_the_timeline(show):
         await aligned(app, pilot, show, "A.mp4", "C.mp4", "mic.wav")
         app.go(tui.TIMELINE)
         p = app.project
-        edges = sorted({0.0, p.end, *(s.start for s in p.scenes()), *(a for a, *_ in p.visuals())})
+        edges = [*(a for a, *_ in p.parts()), p.end]
         assert len(edges) > 3
         await press(pilot, "home")
         seen = [app.cursor_time]
@@ -279,8 +279,9 @@ async def test_moving_along_the_timeline(show):
         for t in edges[-2::-1]:
             await press(pilot, "up")
             assert app.cursor_time == pytest.approx(t)
-        await press(pilot, "full_stop", "full_stop", "，")  # 中文逗号也算
-        assert app.cursor_time == pytest.approx(1)
+        await press(pilot, "tab", "tab", "tab", "full_stop", "full_stop", "，")  # 电平页；中文逗号也算
+        assert app.page == tui.LEVELS and app.cursor_time == pytest.approx(max(0.2, app.canvas.scale))
+        await press(pilot, "tab")
         await press(pilot, "g", *"0:x", "enter")
         assert isinstance(app.screen, tui.Ask) and "无效时间" in screen_text(app)
         await press(pilot, *["backspace"] * 3, *"0：07.5", "enter")
@@ -323,3 +324,203 @@ async def test_picker_keys(show, monkeypatch):
         assert tree.path == show.parent and app.focused is tree
         await press(pilot, "escape")
         assert len(app.screen_stack) == 1
+
+
+def lines(app):
+    return app.query_one("#parts").render().plain.splitlines()
+
+
+def edge(app):
+    return app.query_one("#edge").render().plain
+
+
+async def test_segments_and_trimming(show):
+    """列表跟着光标；I、O 裁切开头结尾，逗号句号微调光标处或前面最近的边界，连续按算一步撤销。"""
+    app = tui.BootlegApp()
+    async with app.run_test(size=SIZE) as pilot:
+        await aligned(app, pilot, show, "A.mp4", "B.mp4", "C.mp4", "P.mp4", "mic.wav")  # A 0–30，P 20–85，B 45–75，C 75–95
+        app.go(tui.TIMELINE)
+        await press(pilot, "home")
+        p = app.project
+        assert [(s.clip.file.stem, round(a)) for a, _, s, _ in p.parts()] == [("A", 0), ("P", 30), ("B", 45), ("C", 75)]
+        assert [line.split() for line in lines(app)] == [
+            [">", "1", "视频", "1", "0:00", "0:30"], ["2", "视频", "2", "0:30", "0:15"],
+            ["3", "视频", "1", "0:45", "0:30"], ["4", "视频", "1", "1:15", "0:20"]]
+        assert edge(app).split() == ["0:00.000", "开头"]
+        await press(pilot, "down")
+        assert lines(app)[1].startswith("> 2") and "自动切换  视频 1 → 2 · 视频 1 无画面" in edge(app)
+        await press(pilot, "comma")  # 自动换过来的，也能提前
+        assert app.cursor_time == pytest.approx(28, abs=0.01) and app.row_at == 1 and edge(app).startswith("0:28.000  切换点")
+        await press(pilot, "，", "。", "full_stop")
+        assert app.cursor_time == pytest.approx(30, abs=0.01)
+        await press(pilot, "comma", "comma", "ctrl+z")
+        await finish(app, pilot)
+        p = app.project
+        assert not p.cuts and p.parts()[1][0] == pytest.approx(30, abs=0.01)
+
+        app.move_cursor(11.7)
+        await press(pilot, "i")
+        assert p.range[0] == pytest.approx(12, abs=0.002) and "偏移 +0.30 秒" in app.messages[-1]
+        assert app.row_at == 0 and edge(app) == "0:12.000  开头  裁切 0:12.000"
+        await press(pilot, "full_stop")
+        assert app.cursor_time == p.range[0] == pytest.approx(14, abs=0.002)
+        app.move_cursor(90)
+        await press(pilot, "o", "comma", "comma")
+        end = 90 - 2 * max(0.2, app.canvas.scale)
+        assert app.cursor_time == p.range[1] == pytest.approx(end, abs=0.002)
+        assert "结尾  裁切" in edge(app)
+        app.go(tui.EXPORT)
+        await pilot.pause()
+        assert row(app, "range").value == "0:14–1:30"
+        app.go(tui.TIMELINE)
+        app.move_cursor(3)  # 裁掉的部分
+        await press(pilot, "o")
+        assert "开始须早于结束" in app.messages[-1] and p.range[1] == pytest.approx(end, abs=0.002)
+        await press(pilot, "home", "i", "end", "o")
+        assert p.range == (0, p.end) and not p.export.start and not p.export.end
+        assert_palette(app)
+
+
+async def test_cursor_steps(show):
+    """逗号句号 1 秒，加 shift 为 0.2 秒；左右键 5 秒，加 shift 为 30 秒；放大后按比例减小；在边界上时逗号句号带着边界走。"""
+    app = tui.BootlegApp()
+    async with app.run_test(size=(80, 24)) as pilot:
+        await aligned(app, pilot, show, "A.mp4", "B.mp4", "C.mp4", "P.mp4", "mic.wav")
+        app.go(tui.TIMELINE)
+        await pilot.pause()
+        app.view = (0.0, 10.0 * app.canvas.columns)  # 一格 10 秒
+        app.move_cursor(40)
+        text = app.project.text()
+        for keys, want in ((["full_stop"], 41), (["》"], 41.2), (["less_than_sign", "，"], 40), (["right"], 45), (["shift+left"], 15), (["greater_than_sign"], 15.2)):
+            await press(pilot, *keys)
+            assert app.cursor_time == pytest.approx(want), keys
+        assert app.project.text() == text and edge(app) == "0:15.200  视频 1"  # 不在边界上，只移动光标
+        app.move_cursor(app.project.parts()[1][0])
+        await press(pilot, "less_than_sign")
+        assert app.project.cuts and app.cursor_time == app.project.parts()[1][0] == pytest.approx(28, abs=0.01)
+        await press(pilot, "right", "comma")
+        assert app.project.parts()[1][0] == pytest.approx(28, abs=0.01) and app.cursor_time == pytest.approx(32, abs=0.01)
+        app.view = (30.0, 30.0 + app.canvas.columns)  # 一格 1 秒
+        for key, step in (("right", 1), ("shift+left", -6), ("full_stop", 0.2), ("greater_than_sign", 0.04)):
+            before = app.cursor_time
+            await press(pilot, key)
+            assert app.cursor_time - before == pytest.approx(step, abs=0.001), key
+        app.go(tui.LEVELS)
+        await pilot.pause()
+        app.view = (0.0, 10.0 * app.canvas.columns)
+        app.move_cursor(app.project.parts()[1][0])
+        await press(pilot, "full_stop")  # 电平页没有边界
+        assert app.cursor_time == pytest.approx(29, abs=0.01) and app.project.parts()[1][0] == pytest.approx(28, abs=0.01)
+
+
+async def test_several_selections(show):
+    """I、O 标多处就是选段：V 换列表，回车填名称，粘贴名单，微调不越过相邻的，删除到剩一段时变回裁切。"""
+    app = tui.BootlegApp()
+    async with app.run_test(size=SIZE) as pilot:
+        await aligned(app, pilot, show, "A.mp4", "B.mp4", "C.mp4", "P.mp4", "mic.wav")
+        app.go(tui.TIMELINE)
+        await press(pilot, "end", "V")
+        assert app.listed == "parts" and not app.both  # 没有选段，V 不起作用
+        for start, end in ((4, 25), (33, 50), (60, 90)):
+            app.move_cursor(start)
+            await press(pilot, "i")
+            app.move_cursor(end)
+            await press(pilot, "o")
+        p = app.project
+        near = [(k.start, k.end) for k in p.picks]
+        assert near == [pytest.approx(x, abs=1.001) for x in ((4, 25), (33, 50), (60, 90))]
+        assert app.listed == "picks" and "选段" in lines(app)[0] and "段落" in lines(app)[0]
+        assert [line.split()[-3] for line in lines(app)[1:]] == ["未命名"] * 3 and lines(app)[3].startswith("> 03")
+        assert "选段 03 结尾" in edge(app)
+
+        app.move_cursor(40)
+        await press(pilot, "enter")
+        await press(pilot, *"song", "enter")
+        assert p.picks[1].name == "song" and "02 song" in screen_text(app)
+        app.post_message(Paste("1. First\n02、第二首\nThird\n多的一行"))
+        await pilot.pause()
+        assert [k.name for k in p.picks] == ["First", "第二首", "Third"] and "多出 1 行" in app.messages[-1]
+        app.move_cursor(40)
+        app.post_message(Paste("Only this"))
+        await pilot.pause()
+        assert [k.name for k in p.picks] == ["First", "Only this", "Third"]
+        await press(pilot, "enter")
+        app.screen.query_one("#answer").value = ""
+        await press(pilot, "enter")
+        assert p.picks[1].name == ""
+
+        app.move_cursor(p.picks[1].end)
+        await press(pilot, "comma")
+        assert p.picks[1].end == app.cursor_time == pytest.approx(near[1][1] - max(0.2, app.canvas.scale), abs=0.002)
+        await press(pilot, "up")
+        assert app.cursor_time < near[1][1] - 1
+
+        app.move_cursor(40)
+        await press(pilot, "v")
+        assert app.listed == "parts" and lines(app)[1:] and "视频 2" in "".join(lines(app))
+        assert_palette(app)
+        cuts = len(p.cuts)
+        await press(pilot, "v", "delete")
+        assert [k.name for k in p.picks] == ["First", "Third"] and len(p.cuts) == cuts
+        app.move_cursor(70)
+        await press(pilot, "delete")
+        assert not p.picks and p.range == pytest.approx(near[0]) and not app.listed  # 只剩一段视频
+        await press(pilot, "ctrl+z")
+        await finish(app, pilot)
+        assert [k.name for k in app.project.picks] == ["First", "Third"]
+
+
+async def test_one_video_has_no_list(show):
+    """一段视频、没有选段：没有列表，声音画得更高。"""
+    app = tui.BootlegApp()
+    async with app.run_test(size=SIZE) as pilot:
+        await aligned(app, pilot, show, "A.mp4", "mic.wav")
+        app.go(tui.TIMELINE)
+        await pilot.pause()
+        assert not app.listed and not app.query_one("#parts").display
+        assert app.query_one("#timeline").plan(app.query_one("#timeline").room)[0] > 5
+        assert edge(app).split() == ["0:00.000", "开头"]
+        for start, end in ((2, 8), (12, 20)):
+            app.move_cursor(start)
+            await press(pilot, "i")
+            app.move_cursor(end)
+            await press(pilot, "o")
+        assert app.listed == "picks" and not app.both and len(lines(app)) == 2
+
+
+async def test_exporting_selections(show):
+    """导出页：逐段是一个文件夹，合并范围是一个文件；已有的文件先问一次。"""
+    app = tui.BootlegApp()
+    async with app.run_test(size=SIZE) as pilot:
+        await aligned(app, pilot, show, "A.mp4", "B.mp4", "C.mp4", "P.mp4", "mic.wav")
+        p = app.project
+        p.picks = [project.Pick(4, 10, "One"), project.Pick(40, 50)]
+        app.go(tui.EXPORT)
+        await pilot.pause()
+        assert row(app, "merge").value == "逐段" and row(app, "merge").note == "2 个文件 · 共 0:16"
+        assert row(app, "output").value.endswith("_synced/") and not any(r.id == "range" for r in app.query_one("#options").items)
+        app.set_output(str(show / "Live 2.5"))
+        assert app.target == show / "Live 2.5.mov" and row(app, "output").value.endswith("Live 2.5/")
+        await press(pilot, "f6")
+        await finish(app, pilot)
+        folder = show / "Live 2.5"
+        assert sorted(f.name for f in folder.iterdir()) == ["01 One.mov", "02.mov"] and app.outputs == [folder]
+        assert ffmpeg.probe(folder / "01 One.mov").duration == pytest.approx(6, abs=0.1)
+        await press(pilot, "f6")
+        assert "2 个文件已存在" in screen_text(app)
+        await press(pilot, "escape")
+        await reach(app, pilot, "merge")
+        await press(pilot, "right")
+        assert p.export.merge and row(app, "merge").value == "合并范围" and row(app, "merge").note == "0:04–0:50"
+        assert row(app, "output").value.endswith("Live 2.5.mov")
+
+
+async def test_segments_can_be_clicked(show):
+    app = tui.BootlegApp()
+    async with app.run_test(size=(80, 24)) as pilot:
+        await aligned(app, pilot, show, "A.mp4", "B.mp4", "C.mp4", "P.mp4", "mic.wav")
+        app.go(tui.TIMELINE)
+        await pilot.pause()
+        await pilot.click("#parts", offset=(6, 2))
+        assert app.row_at == 2 and app.cursor_time == app.project.parts()[2][0]
+        assert app.focused.id == "timeline"

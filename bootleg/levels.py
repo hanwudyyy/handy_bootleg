@@ -194,6 +194,22 @@ def adjust(project, track, gain=None, balance=None, left=None, right=None, decli
     return level
 
 
+def loudness(project, track, start, end, count, log=print):
+    """时间线 [start, end) 分成 count 格，返回每格声音的大小，1 为这条音轨里响的段落；用来看出哪里是歌、哪里是间隙。"""
+    out, top = np.zeros(count), 0.0
+    edges = np.linspace(start, end, count + 1)
+    for clip in project.clips(track):
+        m = measure(project, clip, project.levels[track].declip, log)
+        total = np.concatenate([[0.0], np.cumsum(m.peaks.max(axis=1), dtype=float)])
+        second = max(1, round(m.rate))
+        top = max(top, np.percentile(np.diff(total[::second]), 95) / second if len(total) > second else total[-1] / len(total))
+        index = ((clip.to_file(edges) - m.start) * m.rate).astype(int)
+        low, high = index[:-1].clip(0, len(m.peaks)), (index[1:] + 1).clip(0, len(m.peaks))
+        some = high > low
+        out[some] = np.maximum(out[some], (total[high] - total[low])[some] / (high - low)[some])
+    return out / (top or 1.0)
+
+
 def envelope(project, track, start, end, count, log=print):
     """时间线 [start, end) 分成 count 格，返回处理后的峰值 (count, 2) 和削顶标记 (count,)。"""
     level = project.levels[track]
