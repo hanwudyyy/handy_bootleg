@@ -7,6 +7,12 @@ The video stream is copied, not re-encoded. There are two exceptions: when the c
 and you can choose to [re-encode](#re-encoding) when exporting.
 Without video, export the audio alone, or combine it with black or images to make a video.
 
+![Timeline: the output, two videos and two mics, with the selections below](docs/en-timeline.png)
+
+The show and songs in the pictures are fictional.
+
+The Go version has the same features and aligns faster; it is in the [`go` branch](../../tree/go).
+
 ## Installation
 
 Requires Python ≥ 3.11, FFmpeg (including `ffprobe` and `ffplay`) and [mpv](https://mpv.io) (tested with 0.42):
@@ -74,7 +80,13 @@ There are four pages; switch with Tab / Shift+Tab. Everything can be done from t
    After aligning, the **alignment result** is shown once: how many files were aligned, which tracks exceed 0 dBFS, and how many gaps the picture has.
    A selected file shows its start position, format and number of matching windows. Space plays an alignment check; Enter reassigns it, sets its start position or removes it from the project.
    Files that could not be matched are marked Unmatched; set the start position or remove them before continuing.
+
+   ![Files page: everything aligned](docs/en-files.png)
+
 2. **Levels**: waveforms of the left and right channels, with clipping in red. Gain, balance and declipping are adjusted below: ←→ changes by 0.5 dB, typing a digit replaces the value, A sets it to auto.
+
+   ![Levels page: left and right waveforms and gain](docs/en-levels.png)
+
 3. **Timeline**: the output, each video and the sound of each mic on top. Below, a list appears as needed: parts when there are multiple videos or gaps, and selections when there are any; when both exist, switch with V. With one video and no selections, there is no list.
    ↑↓ move to the previous or next boundary: every part, and the start or end of each selection; the cursor follows. The bottom line shows the exact time of the cursor and the boundary it is on, or the selection and video it is in. Switch between videos here when there are several; see [Several cameras](#several-cameras).
    The cursor moves in four steps: Shift+`,` `.` 0.2 s, `,` `.` 1 s, ←→ 5 s, Shift+←→ 30 s. When zoomed in so that one cell is less than 5 s, the steps shrink in proportion and ←→ moves exactly one cell. The keys also work in the player window.
@@ -88,6 +100,8 @@ There are four pages; switch with Tab / Shift+Tab. Everything can be done from t
    - **Video**: the codec is No re-encoding (default, copied), H.265, H.264 or Off. With H.265 or H.264 you can change the encoder, bit depth, resolution, frame rate and bitrate. When the clips differ in format, the files to be converted are listed.
    - **Audio**: PCM, lossless compression (FLAC in MKV, ALAC in MOV and MP4) or AAC, in the format of the source by default. With a single video and no recording, the sound can also be copied.
    - **Container**: MOV (default), MKV or MP4. When Video is Off, the audio codec decides: PCM gives WAV, FLAC gives FLAC, ALAC and AAC give M4A.
+
+   ![Export page: Video, Audio and Container](docs/en-export.png)
 
 | Key | Action |
 |---|---|
