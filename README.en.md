@@ -7,7 +7,11 @@ The video stream is copied, not re-encoded. There are two exceptions: when the c
 and you can choose to [re-encode](#re-encoding) when exporting.
 Without video, export the audio alone, or combine it with black or images to make a video.
 
-This is the `go` branch, which contains only the Go version. The Python version is in the `python` branch; its command is `bootleg-py`, and `git show python:README.en.md` shows its documentation.
+![Timeline: the output, two videos and two mics, with the selections below](docs/en-timeline.png)
+
+The show and songs in the pictures are fictional.
+
+This is the `go` branch, which contains only the Go version. The Python version is in the `python` branch; its command is `bootleg-py`, and its documentation is in [that branch](../../tree/python).
 
 ## Relation to the Python version
 
@@ -79,7 +83,13 @@ There are four pages; switch with Tab / Shift+Tab. Everything can be done from t
    In the file list, ← moves up one level. In the path field, Esc returns to the list. Press Esc again to close the picker.
    The first time, you are asked for the project folder. The alignment result is shown once. With a file selected, Space plays an alignment check; Enter reassigns it, sets its start position or removes it from the project.
    For files that could not be matched, set the start position or remove them before continuing. When no files have been added, this page lists recent projects and settings.
+
+   ![Files page: everything aligned](docs/en-files.png)
+
 2. **Levels**: waveforms of the left and right channels, with clipping in red. Gain, balance and declipping are adjusted below.
+
+   ![Levels page: left and right waveforms and gain](docs/en-levels.png)
+
 3. **Timeline**: the output, each video and the sound of each mic on top. Below, a list appears as needed: parts when there are multiple videos or gaps, and selections when there are any; when both exist, switch with V. With one video and no selections, there is no list.
    ↑↓ move to the previous or next boundary: every part, and the start or end of each selection; the cursor follows. The bottom line shows the exact time of the cursor and the boundary it is on, or the selection and video it is in. Switch between videos here when there are several.
    The cursor moves in four steps: Shift+`,` `.` 0.2 s, `,` `.` 1 s, ←→ 5 s, Shift+←→ 30 s. When zoomed in so that one cell is less than 5 s, the steps shrink in proportion and ←→ moves exactly one cell. The keys also work in the player window.
@@ -89,6 +99,8 @@ There are four pages; switch with Tab / Shift+Tab. Everything can be done from t
    Drag an image into a gap; set the pictures here when there is no video.
 4. **Export**: three groups, Video, Audio and Container. Video can be No re-encoding, H.265, H.264 or Off (audio only); audio keeps the format of the source by default. Grey parameters describe the source and cannot be changed.
    When there are selections, an additional Output row offers Separate files (one per selection in one folder, named `01 name.mov`; encoding and level settings are shared) or One file (from the start of the first selection to the end of the last, retaining unselected parts in between).
+
+   ![Export page: Video, Audio and Container](docs/en-export.png)
 
 | Key | Action |
 |---|---|
